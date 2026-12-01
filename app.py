@@ -12,8 +12,6 @@ from flask_login import (LoginManager, current_user, login_required,
                          login_user, logout_user)
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from sqlalchemy import text
-
 from config import Config
 from models import Calculation, PrinterFile, PrinterProfile, Settings, User, db
 from utils.calc_helpers import _float, _recalculate
@@ -768,15 +766,10 @@ def api_ftp_test():
 @app.route('/api/ftp/sync', methods=['POST'])
 @login_required
 def api_ftp_sync():
-    import threading
-    from utils.ftp_sync import sync_printer_files
-
-    def run_sync():
-        sync_printer_files(app)
-
-    app.logger.info("FTP sync triggered manually")
-    t = threading.Thread(target=run_sync, daemon=True)
-    t.start()
+    # Der Sync läuft im (einzigen) Hintergrund-Worker – ggf. in einem anderen Prozess.
+    from utils.worker import request_sync
+    request_sync()
+    app.logger.info("FTP sync requested manually")
     return jsonify({'status': 'ok', 'message': 'Sync gestartet'})
 
 
@@ -1053,41 +1046,17 @@ def _calc_to_dict(calc):
 
 # ── Init ─────────────────────────────────────────────────────────────────
 
-with app.app_context():
-    os.makedirs(os.path.join(app.root_path, 'instance'), exist_ok=True)
-    # SQLite on SMB/NFS: disable WAL mode
-    with db.engine.connect() as c:
-        c.execute(text("PRAGMA journal_mode=DELETE"))
-        c.commit()
-    db.create_all()
-    # Migrate existing databases
-    with db.engine.connect() as conn:
-        for stmt in [
-            "ALTER TABLE calculation ADD COLUMN status VARCHAR(20) DEFAULT 'confirmed' NOT NULL",
-            "ALTER TABLE settings ADD COLUMN api_key VARCHAR(64) DEFAULT ''",
-            "ALTER TABLE settings ADD COLUMN slicer_default_user_id INTEGER",
-            "ALTER TABLE settings ADD COLUMN ftp_host VARCHAR(256) DEFAULT ''",
-            "ALTER TABLE settings ADD COLUMN ftp_access_code VARCHAR(256) DEFAULT ''",
-            "ALTER TABLE settings ADD COLUMN ftp_sync_enabled BOOLEAN DEFAULT 0",
-            "ALTER TABLE calculation ADD COLUMN preview_images JSON DEFAULT '[]'",
-            "ALTER TABLE calculation ADD COLUMN filaments JSON DEFAULT '[]'",
-            "ALTER TABLE printer_file ADD COLUMN modified_at DATETIME",
-            "ALTER TABLE printer_file ADD COLUMN preview_image TEXT",
-            "ALTER TABLE printer_file ADD COLUMN preview_images JSON DEFAULT '[]'",
-            "ALTER TABLE printer_file ADD COLUMN printing_time_hours INTEGER DEFAULT 0",
-            "ALTER TABLE printer_file ADD COLUMN printing_time_minutes INTEGER DEFAULT 0",
-            "ALTER TABLE printer_file ADD COLUMN filament_weight_grams FLOAT DEFAULT 0",
-            "ALTER TABLE printer_file ADD COLUMN filament_type VARCHAR(50) DEFAULT ''",
-        ]:
-            try:
-                conn.execute(text(stmt))
-                conn.commit()
-            except Exception:
-                conn.rollback()
+from utils.migrations import init_database  # noqa: E402
 
-# Start PrintSync worker thread
-from utils.ftp_sync import start_sync_worker
-start_sync_worker(app)
+# Schema anlegen/migrieren. Schlägt das fehl, bricht der Start ab (kein stilles Weiterlaufen).
+init_database(app, db)
+
+# Hintergrund-Worker (FTP-Sync, später MQTT). Läuft systemweit nur einmal (Dateisperre).
+# ftp_worker.py setzt PCC_WORKER_MODE=standalone und startet den Worker selbst,
+# CLI-Werkzeuge (manage_users.py) setzen PCC_WORKER_MODE=off.
+if os.environ.get('PCC_WORKER_MODE', 'auto') == 'auto':
+    from utils.worker import start_worker_thread
+    start_worker_thread(app, process_name='web')
 
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=5002)

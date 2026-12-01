@@ -266,26 +266,3 @@ def sync_printer_files(app):
 
         logger.info("FTP sync completed: %d new files, %d total on printer", new_count, len(remote_files))
         return {'status': 'ok', 'new_files': new_count, 'total_files': len(remote_files)}
-
-
-def start_sync_worker(app):
-    """Start background thread that syncs every 5 minutes."""
-    import threading
-    import time
-
-    def worker():
-        time.sleep(10)
-        while True:
-            with app.app_context():
-                settings = Settings.query.first()
-                if settings and settings.ftp_sync_enabled and settings.ftp_host:
-                    try:
-                        result = sync_printer_files(app)
-                        logger.info(f"FTP sync: {result}")
-                    except Exception as e:
-                        logger.error(f"FTP sync error: {e}")
-            time.sleep(300)
-
-    t = threading.Thread(target=worker, daemon=True, name='ftp-sync-worker')
-    t.start()
-    return t

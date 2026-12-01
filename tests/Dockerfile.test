@@ -1,0 +1,10 @@
+# Test-Image für Unit-/Integrationstests (pytest) mit Mosquitto als Drucker-Simulator.
+ARG PYTHON_VERSION=3.13
+FROM python:${PYTHON_VERSION}-slim
+RUN apt-get update && apt-get install -y --no-install-recommends mosquitto openssl git \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY requirements.txt requirements-dev.txt ./
+RUN pip install --no-cache-dir -r requirements-dev.txt
+ENV PYTHONDONTWRITEBYTECODE=1 PATH="/usr/sbin:${PATH}"
+CMD ["python", "-m", "pytest", "-q"]

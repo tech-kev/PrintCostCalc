@@ -1,0 +1,153 @@
+"""Migrationen: alte DBs werden ohne Datenverlust hochgezogen, mit Backup."""
+import glob
+import os
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+from flask import Flask
+
+from tests.conftest import FIXTURES, ROOT
+
+LEGACY_TABLES = ['user', 'settings', 'printer_profile', 'calculation', 'printer_file']
+
+
+def _load_sql(db_path, sql_file):
+    conn = sqlite3.connect(db_path)
+    with open(sql_file, encoding='utf-8') as f:
+        conn.executescript(f.read())
+    conn.commit()
+    conn.close()
+
+
+def _dump(db_path, tables):
+    conn = sqlite3.connect(db_path)
+    out = {}
+    for t in tables:
+        cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')]
+        rows = conn.execute(f'SELECT * FROM "{t}" ORDER BY id').fetchall()
+        out[t] = [dict(zip(cols, r)) for r in rows]
+    conn.close()
+    return out
+
+
+def _run_init(instance_dir, db_path):
+    """init_database in einer frischen Flask-App (wie ein App-Start)."""
+    from models import db
+    from utils.migrations import init_database
+    app = Flask('migtest')
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///' + db_path
+    app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+    app.config['INSTANCE_DIR'] = instance_dir
+    db.init_app(app)
+    result = init_database(app, db)
+    with app.app_context():
+        db.engine.dispose()
+    return result
+
+
+def _versions(db_path):
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute('SELECT version FROM schema_version ORDER BY version').fetchall()
+    conn.close()
+    return [r[0] for r in rows]
+
+
+@pytest.mark.parametrize('fixture', ['db_v1_0_1.sql', 'db_main.sql', 'db_pre_alter.sql'])
+def test_upgrade_keeps_data_and_creates_backup(tmp_path, fixture):
+    from utils.migrations import latest_version
+    sql = os.path.join(FIXTURES, fixture)
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _load_sql(db_path, sql)
+    before = _dump(db_path, LEGACY_TABLES)
+
+    res = _run_init(str(instance), db_path)
+    assert res['from'] == 0 and res['to'] == latest_version()
+
+    after = _dump(db_path, LEGACY_TABLES)
+    for table, rows in before.items():
+        assert len(after[table]) == len(rows), table
+        for old, new in zip(rows, after[table]):
+            for col, val in old.items():
+                assert new[col] == val, (table, col)
+
+    assert _versions(db_path) == list(range(1, latest_version() + 1))
+    backups = glob.glob(str(instance / 'backups' / 'printcostcalc_*_v0.db'))
+    assert len(backups) == 1
+    # Backup enthält die alten Daten
+    assert _dump(backups[0], LEGACY_TABLES) == before
+
+    conn = sqlite3.connect(db_path)
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(settings)')}
+    pf_cols = {r[1] for r in conn.execute('PRAGMA table_info(printer_file)')}
+    conn.close()
+    assert 'worker_state' in tables and 'schema_version' in tables
+    assert {'ftp_host', 'ftp_access_code', 'ftp_sync_enabled'} <= cols
+    assert {'preview_images', 'filament_type', 'modified_at'} <= pf_cols
+
+    # Zweiter Start: keine Änderung, kein weiteres Backup
+    snapshot = _dump(db_path, LEGACY_TABLES)
+    res2 = _run_init(str(instance), db_path)
+    assert res2['from'] == latest_version()
+    assert _dump(db_path, LEGACY_TABLES) == snapshot
+    assert _versions(db_path) == list(range(1, latest_version() + 1))
+    assert len(glob.glob(str(instance / 'backups' / '*.db'))) == 1
+
+
+def test_fresh_database_has_no_backup(tmp_path):
+    from utils.migrations import latest_version
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    res = _run_init(str(instance), db_path)
+    assert res['fresh'] is True
+    assert _versions(db_path) == list(range(1, latest_version() + 1))
+    assert not glob.glob(str(instance / 'backups' / '*.db'))
+
+
+def test_backup_rotation_keeps_last_10(tmp_path):
+    from utils.migrations import backup_sqlite
+    db_path = str(tmp_path / 'x.db')
+    sqlite3.connect(db_path).close()
+    bdir = str(tmp_path / 'backups')
+    for i in range(13):
+        backup_sqlite(db_path, bdir, f'v{i}')
+    assert len(glob.glob(os.path.join(bdir, 'printcostcalc_*.db'))) == 10
+
+
+def test_failed_migration_aborts(tmp_path, monkeypatch):
+    from utils import migrations
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _load_sql(db_path, os.path.join(FIXTURES, 'db_v1_0_1.sql'))
+
+    def boom(conn):
+        raise RuntimeError('kaputt')
+    monkeypatch.setattr(migrations, 'MIGRATIONS', migrations.MIGRATIONS + [(99, 'Testfehler', boom)])
+    with pytest.raises(migrations.MigrationError):
+        _run_init(str(instance), db_path)
+    # alle Schritte vor dem Fehler sind eingetragen, der kaputte nicht
+    assert 99 not in _versions(db_path)
+
+
+def test_app_start_aborts_on_migration_error(tmp_path):
+    """Ein Migrationsfehler bricht den App-Start (Import von app) mit Fehler ab."""
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = instance / 'printcostcalc.db'
+    # Kaputte DB: ein Index belegt den Namen einer neuen Tabelle → Anlegen schlägt fehl
+    conn = sqlite3.connect(db_path)
+    conn.executescript("CREATE TABLE user (id INTEGER PRIMARY KEY, username VARCHAR(80), password_hash VARCHAR(256), is_admin BOOLEAN, created_at DATETIME);"
+                       "CREATE TABLE dummy (x INTEGER); CREATE INDEX worker_state ON dummy(x);")
+    conn.close()
+    env = dict(os.environ, DATABASE_URL='sqlite:///' + str(db_path), PCC_INSTANCE_DIR=str(instance),
+               PCC_WORKER_MODE='off')
+    proc = subprocess.run([sys.executable, '-c', 'import app'], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0
+    assert 'MigrationError' in proc.stderr or 'fehlgeschlagen' in proc.stderr

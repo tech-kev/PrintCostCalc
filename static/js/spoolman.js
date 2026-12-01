@@ -98,7 +98,7 @@ document.addEventListener('DOMContentLoaded', function () {
             tr.style.cursor = 'pointer';
             tr.innerHTML =
                 '<td><span class="spool-color" style="background-color:' +
-                (spool.color_hex ? '#' + spool.color_hex : '#ccc') + '"></span></td>' +
+                (spool.color_hex ? '#' + spool.color_hex : 'transparent') + '"></span></td>' +
                 '<td>' + escHtml(spool.name) + '</td>' +
                 '<td>' + escHtml(spool.material) + '</td>' +
                 '<td>' + escHtml(spool.location || '') + '</td>' +

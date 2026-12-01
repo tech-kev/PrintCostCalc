@@ -1,0 +1,14 @@
+{# Gemeinsame Template-Makros #}
+{% macro theme_menu(extra_class='') %}
+<div class="dropdown theme-menu {{ extra_class }}" data-theme-toggle>
+    <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown"
+            aria-expanded="false" title="Darstellung" id="themeToggleBtn">
+        <i class="bi bi-circle-half" data-theme-icon></i><span class="d-lg-none ms-1">Darstellung</span>
+    </button>
+    <ul class="dropdown-menu dropdown-menu-end">
+        <li><button class="dropdown-item" type="button" data-theme-value="light"><i class="bi bi-sun"></i> Hell</button></li>
+        <li><button class="dropdown-item" type="button" data-theme-value="dark"><i class="bi bi-moon-stars"></i> Dunkel</button></li>
+        <li><button class="dropdown-item" type="button" data-theme-value="auto"><i class="bi bi-circle-half"></i> System</button></li>
+    </ul>
+</div>
+{% endmacro %}

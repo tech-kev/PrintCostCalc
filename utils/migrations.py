@@ -1,0 +1,232 @@
+"""Versionierte, idempotente Datenbank-Migrationen.
+
+Ablauf beim App-Start (init_database):
+  1. Sperre instance/migrate.lock (Web- und Worker-Prozess starten ggf. gleichzeitig)
+  2. aktuelle Version aus schema_version lesen (fehlt die Tabelle: Version 0)
+  3. sind Migrationen offen und existiert schon eine DB: SQLite-Backup nach
+     instance/backups/printcostcalc_<zeitstempel>_v<alt>.db (die letzten 10 bleiben)
+  4. fehlende Tabellen anlegen (create_all), dann offene Migrationen der Reihe nach
+  5. jede erfolgreiche Migration wird in schema_version eingetragen
+
+Jeder Schritt prüft per SQLAlchemy-inspect, ob es etwas zu tun gibt, statt Fehler
+zu schlucken. Schlägt ein Schritt fehl, wird der Start abgebrochen (MigrationError).
+"""
+import glob
+import logging
+import os
+import sqlite3
+from datetime import datetime, timezone
+
+from sqlalchemy import inspect, text
+
+from utils.locks import file_lock
+
+logger = logging.getLogger(__name__)
+
+BACKUP_KEEP = 10
+
+
+class MigrationError(RuntimeError):
+    pass
+
+
+# ── Hilfsfunktionen für Migrationsschritte ───────────────────────────────
+
+def _columns(conn, table):
+    return {c['name'] for c in inspect(conn).get_columns(table)}
+
+
+def _tables(conn):
+    return set(inspect(conn).get_table_names())
+
+
+def add_column_if_missing(conn, table, column, ddl):
+    if table not in _tables(conn):
+        return False
+    if column in _columns(conn, table):
+        return False
+    conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {column} {ddl}'))
+    logger.info("Migration: Spalte %s.%s angelegt", table, column)
+    return True
+
+
+def create_tables_if_missing(conn, *models):
+    existing = _tables(conn)
+    for model in models:
+        if model.__table__.name not in existing:
+            model.__table__.create(bind=conn, checkfirst=True)
+            logger.info("Migration: Tabelle %s angelegt", model.__table__.name)
+
+
+# ── Migrationsschritte ───────────────────────────────────────────────────
+
+def _m001_legacy_columns(conn):
+    """Bisherige ALTER-TABLE-Liste aus app.py (bis v1.0.1)."""
+    for table, column, ddl in [
+        ('calculation', 'status', "VARCHAR(20) DEFAULT 'confirmed' NOT NULL"),
+        ('settings', 'api_key', "VARCHAR(64) DEFAULT ''"),
+        ('settings', 'slicer_default_user_id', 'INTEGER'),
+        ('settings', 'ftp_host', "VARCHAR(256) DEFAULT ''"),
+        ('settings', 'ftp_access_code', "VARCHAR(256) DEFAULT ''"),
+        ('settings', 'ftp_sync_enabled', 'BOOLEAN DEFAULT 0'),
+        ('calculation', 'preview_images', "JSON DEFAULT '[]'"),
+        ('calculation', 'filaments', "JSON DEFAULT '[]'"),
+        ('printer_file', 'modified_at', 'DATETIME'),
+        ('printer_file', 'preview_image', 'TEXT'),
+        ('printer_file', 'preview_images', "JSON DEFAULT '[]'"),
+        ('printer_file', 'printing_time_hours', 'INTEGER DEFAULT 0'),
+        ('printer_file', 'printing_time_minutes', 'INTEGER DEFAULT 0'),
+        ('printer_file', 'filament_weight_grams', 'FLOAT DEFAULT 0'),
+        ('printer_file', 'filament_type', "VARCHAR(50) DEFAULT ''"),
+    ]:
+        add_column_if_missing(conn, table, column, ddl)
+
+
+def _m002_worker_state(conn):
+    from models import WorkerState
+    create_tables_if_missing(conn, WorkerState)
+
+
+MIGRATIONS = [
+    (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
+    (2, 'Worker-Status', _m002_worker_state),
+]
+
+
+def latest_version():
+    return MIGRATIONS[-1][0]
+
+
+# ── schema_version ───────────────────────────────────────────────────────
+
+def _ensure_version_table(conn):
+    conn.execute(text(
+        'CREATE TABLE IF NOT EXISTS schema_version ('
+        ' version INTEGER PRIMARY KEY,'
+        ' description VARCHAR(200),'
+        ' applied_at VARCHAR(40))'))
+
+
+def get_version(conn):
+    if 'schema_version' not in _tables(conn):
+        return 0
+    row = conn.execute(text('SELECT MAX(version) FROM schema_version')).first()
+    return int(row[0] or 0)
+
+
+def _set_version(conn, version, description):
+    conn.execute(text(
+        'INSERT INTO schema_version (version, description, applied_at) VALUES (:v, :d, :t)'),
+        {'v': version, 'd': description, 't': datetime.now(timezone.utc).isoformat()})
+
+
+# ── Backup ───────────────────────────────────────────────────────────────
+
+def sqlite_path(engine):
+    if engine.url.get_backend_name() != 'sqlite':
+        return None
+    db = engine.url.database
+    if not db or db == ':memory:':
+        return None
+    return os.path.abspath(db)
+
+
+def backup_sqlite(db_path, backup_dir, label, keep=BACKUP_KEEP):
+    """Konsistente Kopie per sqlite3-Backup-API. Gibt den Pfad zurück."""
+    os.makedirs(backup_dir, exist_ok=True)
+    ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+    target = os.path.join(backup_dir, f'printcostcalc_{ts}_{label}.db')
+    n = 1
+    while os.path.exists(target):
+        target = os.path.join(backup_dir, f'printcostcalc_{ts}_{label}_{n}.db')
+        n += 1
+    src = sqlite3.connect(db_path)
+    try:
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    rotate_backups(backup_dir, keep)
+    return target
+
+
+def rotate_backups(backup_dir, keep=BACKUP_KEEP):
+    files = sorted(glob.glob(os.path.join(backup_dir, 'printcostcalc_*.db')),
+                   key=lambda p: (os.path.getmtime(p), p))
+    for old in files[:-keep] if keep > 0 else files:
+        try:
+            os.remove(old)
+            logger.info("Altes Backup entfernt: %s", old)
+        except OSError as e:
+            logger.warning("Backup %s konnte nicht entfernt werden: %s", old, e)
+
+
+# ── Einstieg ─────────────────────────────────────────────────────────────
+
+def init_database(app, db):
+    """Schema anlegen/aktualisieren. Wirft MigrationError bei Fehlern."""
+    instance_dir = app.config.get('INSTANCE_DIR') or os.path.join(app.root_path, 'instance')
+    os.makedirs(instance_dir, exist_ok=True)
+    lock_path = os.path.join(instance_dir, 'migrate.lock')
+
+    with app.app_context(), file_lock(lock_path):
+        engine = db.engine
+        is_sqlite = engine.url.get_backend_name() == 'sqlite'
+        if is_sqlite:
+            # SQLite auf SMB/NFS: kein WAL
+            with engine.connect() as c:
+                c.execute(text('PRAGMA journal_mode=DELETE'))
+                c.commit()
+
+        with engine.connect() as conn:
+            current = get_version(conn)
+            tables = _tables(conn)
+        latest = latest_version()
+        fresh = not (tables & {'user', 'settings', 'calculation', 'printer_profile', 'printer_file'})
+
+        if current > latest:
+            logger.warning("Datenbank hat Schema-Version %s, diese Programmversion kennt nur bis %s. "
+                           "Wurde auf eine ältere Version zurückgewechselt?", current, latest)
+
+        if current < latest and not fresh:
+            db_path = sqlite_path(engine)
+            if db_path and os.path.exists(db_path):
+                try:
+                    target = backup_sqlite(db_path, os.path.join(instance_dir, 'backups'), f'v{current}')
+                    logger.info("Datenbank-Backup vor Migration v%s → v%s: %s", current, latest, target)
+                except Exception as e:
+                    logger.critical("Backup vor der Migration fehlgeschlagen: %s", e)
+                    raise MigrationError(f'Backup vor der Migration fehlgeschlagen: {e}') from e
+            elif not is_sqlite:
+                logger.info("Keine automatische Sicherung für %s-Datenbanken – bitte selbst sichern.",
+                            engine.url.get_backend_name())
+
+        try:
+            db.create_all()
+        except Exception as e:
+            logger.critical("Tabellen konnten nicht angelegt werden: %s", e)
+            raise MigrationError(f'create_all fehlgeschlagen: {e}') from e
+
+        with engine.connect() as conn:
+            _ensure_version_table(conn)
+            conn.commit()
+
+        for version, description, step in MIGRATIONS:
+            if version <= current:
+                continue
+            logger.info("Migration %s: %s", version, description)
+            try:
+                with engine.begin() as conn:
+                    step(conn)
+                    _set_version(conn, version, description)
+            except Exception as e:
+                logger.critical("Migration %s (%s) fehlgeschlagen: %s – Start wird abgebrochen.",
+                                version, description, e, exc_info=True)
+                raise MigrationError(f'Migration {version} ({description}) fehlgeschlagen: {e}') from e
+
+        if current < latest:
+            logger.info("Datenbank-Schema ist jetzt auf Version %s", latest)
+        return {'from': current, 'to': max(current, latest), 'fresh': fresh}

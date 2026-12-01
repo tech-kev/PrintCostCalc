@@ -3,8 +3,9 @@
 :root {
     --accent: #f07040;
     --accent-hover: #d85e30;
-    --section-bg: #f0f0f0;
-    --section-border: #e0e0e0;
+    --accent-rgb: 240, 112, 64;
+    --section-bg: var(--bs-tertiary-bg);
+    --section-border: var(--bs-border-color);
 }
 
 /* Accent buttons */
@@ -43,7 +44,7 @@
 }
 
 .section-block-accent {
-    background: #fff8f5;
+    background: rgba(var(--accent-rgb), 0.07);
     border-color: var(--accent);
 }
 
@@ -51,7 +52,7 @@
     margin-bottom: 16px;
     font-size: 1.1rem;
     font-weight: 600;
-    color: #333;
+    color: var(--bs-emphasis-color);
 }
 
 .section-header {
@@ -92,7 +93,7 @@ div:not(.section-disabled) {
     background: var(--accent);
 }
 .accent-range::-webkit-slider-runnable-track {
-    background: #ddd;
+    background: var(--bs-secondary-bg);
     border-radius: 4px;
     height: 6px;
 }
@@ -101,7 +102,7 @@ div:not(.section-disabled) {
 .cost-display {
     text-align: right;
     font-size: 0.95rem;
-    color: #555;
+    color: var(--bs-secondary-color);
     padding-top: 8px;
     border-top: 1px solid var(--section-border);
     margin-top: 8px;
@@ -116,8 +117,8 @@ div:not(.section-disabled) {
 
 /* Offline banner */
 .offline-banner {
-    background-color: #ffc107;
-    color: #333;
+    background-color: var(--bs-warning);
+    color: #212529;
     font-weight: 500;
     z-index: 1050;
 }
@@ -142,7 +143,7 @@ div:not(.section-disabled) {
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    border: 1px solid #ccc;
+    border: 1px solid var(--bs-border-color);
     vertical-align: middle;
 }
 
@@ -153,7 +154,7 @@ div:not(.section-disabled) {
 
 /* Card & table tweaks */
 .card {
-    border: 1px solid #e0e0e0;
+    border: 1px solid var(--bs-border-color-translucent);
 }
 
 .table > thead {
@@ -163,7 +164,7 @@ div:not(.section-disabled) {
 /* Form focus accent */
 .form-control:focus, .form-select:focus {
     border-color: var(--accent);
-    box-shadow: 0 0 0 0.2rem rgba(240, 112, 64, 0.25);
+    box-shadow: 0 0 0 0.2rem rgba(var(--accent-rgb), 0.25);
 }
 
 /* Responsive tweaks */
@@ -196,4 +197,17 @@ div:not(.section-disabled) {
 .filament-row {
     background: var(--section-bg);
     border: 1px solid var(--section-border);
+}
+
+/* Theme-Umschalter */
+.theme-menu .dropdown-item.active,
+.theme-menu .dropdown-item:active {
+    background-color: var(--accent);
+    color: #fff;
+}
+.theme-toggle-floating {
+    position: fixed;
+    top: 0.75rem;
+    right: 0.75rem;
+    z-index: 1030;
 }

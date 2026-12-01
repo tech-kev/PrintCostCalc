@@ -124,3 +124,32 @@ class PrinterFile(db.Model):
     filament_type = db.Column(db.String(50), default='')
 
     calculation = db.relationship('Calculation', backref='printer_file')
+
+
+class WorkerState(db.Model):
+    """Zustand des Hintergrund-Workers (eine Zeile, id=1).
+
+    Liegt in der DB, weil die Weboberfläche in einem anderen Prozess laufen kann
+    als der Worker (Installer: printcostcalc.service + printsync.service).
+    """
+    __tablename__ = 'worker_state'
+    id = db.Column(db.Integer, primary_key=True)
+    pid = db.Column(db.Integer, nullable=True)
+    hostname = db.Column(db.String(255), default='')
+    process_name = db.Column(db.String(64), default='')
+    started_at = db.Column(db.DateTime, nullable=True)
+    heartbeat_at = db.Column(db.DateTime, nullable=True)
+    last_sync_at = db.Column(db.DateTime, nullable=True)
+    last_sync_result = db.Column(db.String(500), default='')
+    last_error = db.Column(db.Text, default='')
+    last_error_at = db.Column(db.DateTime, nullable=True)
+    sync_requested_at = db.Column(db.DateTime, nullable=True)
+    sync_started_at = db.Column(db.DateTime, nullable=True)
+    # MQTT (Druckerüberwachung)
+    mqtt_status = db.Column(db.String(32), default='aus')
+    mqtt_error = db.Column(db.Text, default='')
+    mqtt_connected_since = db.Column(db.DateTime, nullable=True)
+    mqtt_last_message_at = db.Column(db.DateTime, nullable=True)
+    mqtt_next_retry_at = db.Column(db.DateTime, nullable=True)
+    printer_state = db.Column(db.JSON, default=dict)
+

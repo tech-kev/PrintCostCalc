@@ -25,6 +25,17 @@ set -euo pipefail
 VERBOSE=false
 for arg in "$@"; do case $arg in -v|--verbose) VERBOSE=true ;; esac; done
 
+# ── Nicht-interaktiver Modus ─────────────────────────────────────────────────
+# PCC_NONINTERACTIVE=1   keine Rückfragen (z. B. für Automatisierung/Tests)
+# PCC_INSTALL_DIR        Installationsverzeichnis   (Standard: /opt/printcostcalc)
+# PCC_PORT               Port                       (Standard: 5002)
+# PCC_REPO_URL           Git-Repository             (Standard: GitHub)
+# PCC_BRANCH             Branch oder Tag            (Standard: main)
+NONINTERACTIVE=false
+case "${PCC_NONINTERACTIVE:-0}" in 1|true|yes|ja) NONINTERACTIVE=true ;; esac
+GIT_REPO_URL="${PCC_REPO_URL:-https://github.com/tech-kev/PrintCostCalc.git}"
+GIT_BRANCH="${PCC_BRANCH:-main}"
+
 # ── Colors & Formatting ──────────────────────────────────────────────────────
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -104,6 +115,11 @@ ask() {
     local prompt=$1
     local default=$2
     local var_name=$3
+    if $NONINTERACTIVE; then
+        printf -v "$var_name" '%s' "$default"
+        echo -e "  ${BOLD}${prompt}${NC}: ${default}"
+        return
+    fi
     if [[ -n "$default" ]]; then
         echo -ne "  ${BOLD}${prompt}${NC} ${DIM}[${default}]${NC}: "
     else
@@ -119,7 +135,7 @@ if [[ $EUID -ne 0 ]]; then
     fail "Dieses Script muss als root ausgeführt werden. Versuche: ${BOLD}sudo bash install.sh${NC}"
 fi
 
-clear
+if [[ -t 1 ]] && ! $NONINTERACTIVE; then clear || true; fi
 echo ""
 echo -e "  ${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
 echo -e "  ${CYAN}║${NC}                                                          ${CYAN}║${NC}"
@@ -131,6 +147,10 @@ echo -e "  ${CYAN}╚═══════════════════�
 echo ""
 if $VERBOSE; then
     info "Verbose-Modus aktiv"
+    echo ""
+fi
+if $NONINTERACTIVE; then
+    info "Nicht-interaktiver Modus (PCC_NONINTERACTIVE=1)"
     echo ""
 fi
 
@@ -157,11 +177,13 @@ success "Paketmanager: ${BOLD}${PKG_MANAGER}${NC}"
 
 step "Konfiguration"
 
-INSTALL_DIR_DEFAULT="/opt/printcostcalc"
+INSTALL_DIR_DEFAULT="${PCC_INSTALL_DIR:-/opt/printcostcalc}"
 ask "Installationsverzeichnis" "$INSTALL_DIR_DEFAULT" INSTALL_DIR
-ask "Port" "5002" PORT
+ask "Port" "${PCC_PORT:-5002}" PORT
 
-GIT_REPO_URL="https://github.com/tech-kev/PrintCostCalc.git"
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+    fail "Ungültiger Port: ${PORT}"
+fi
 
 # Generate secret key
 SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_hex(32))" 2>/dev/null || openssl rand -hex 32)
@@ -172,13 +194,16 @@ echo ""
 echo -e "  ${DIM}┌─────────────────────────────────────────────────────┐${NC}"
 echo -e "  ${DIM}│${NC}  Verzeichnis:  ${BOLD}${INSTALL_DIR}${NC}"
 echo -e "  ${DIM}│${NC}  Port:         ${BOLD}${PORT}${NC}"
+echo -e "  ${DIM}│${NC}  Quelle:       ${BOLD}${GIT_REPO_URL}${NC} (${GIT_BRANCH})"
 echo -e "  ${DIM}└─────────────────────────────────────────────────────┘${NC}"
 echo ""
-echo -ne "  ${BOLD}Installation starten? [J/n]${NC}: "
-read -r confirm < /dev/tty
-if [[ "${confirm,,}" == "n" ]]; then
-    info "Installation abgebrochen."
-    exit 0
+if ! $NONINTERACTIVE; then
+    echo -ne "  ${BOLD}Installation starten? [J/n]${NC}: "
+    read -r confirm < /dev/tty
+    if [[ "${confirm,,}" == "n" ]]; then
+        info "Installation abgebrochen."
+        exit 0
+    fi
 fi
 
 # ── Step 1: System Dependencies ──────────────────────────────────────────────
@@ -188,9 +213,9 @@ step "Schritt 1/5 — Systemabhängigkeiten installieren" 1
 _task_install_packages() {
     $PKG_UPDATE
     if [[ "$PKG_MANAGER" == "apt" ]]; then
-        $PKG_INSTALL python3 python3-pip python3-venv python3-dev git build-essential libffi-dev libssl-dev
+        $PKG_INSTALL python3 python3-pip python3-venv python3-dev git build-essential libffi-dev libssl-dev sudo
     else
-        $PKG_INSTALL python3 python3-pip python3-devel git gcc libffi-devel openssl-devel
+        $PKG_INSTALL python3 python3-pip python3-devel git gcc libffi-devel openssl-devel sudo
     fi
 }
 run_task "Installiere Systempakete..." _task_install_packages
@@ -229,7 +254,12 @@ fi
 if [[ -d "$INSTALL_DIR/.git" ]]; then
     info "Verzeichnis existiert, aktualisiere..."
     cd "$INSTALL_DIR"
-    sudo -u printcostcalc git pull --quiet 2>/dev/null || git pull --quiet
+    git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null || true
+    git fetch --quiet --tags origin
+    git checkout --quiet "$GIT_BRANCH"
+    if git symbolic-ref -q HEAD >/dev/null; then
+        git pull --quiet --ff-only origin "$GIT_BRANCH"
+    fi
     success "Repository aktualisiert"
 elif [[ -d "$INSTALL_DIR" && -f "$INSTALL_DIR/app.py" ]]; then
     warn "Verzeichnis existiert, nutze vorhandene Dateien"
@@ -237,7 +267,7 @@ else
     [[ -d "$INSTALL_DIR" ]] && rmdir "$INSTALL_DIR" 2>/dev/null || true
 
     info "Klone Repository..."
-    CLONE_ERR=$(GIT_TERMINAL_PROMPT=0 git clone "$GIT_REPO_URL" "$INSTALL_DIR" 2>&1) && success "Repository geklont" || {
+    CLONE_ERR=$(GIT_TERMINAL_PROMPT=0 git clone --branch "$GIT_BRANCH" "$GIT_REPO_URL" "$INSTALL_DIR" 2>&1) && success "Repository geklont (${GIT_BRANCH})" || {
         warn "git clone fehlgeschlagen: ${CLONE_ERR}"
         if [[ -n "$LOCAL_SRC" ]]; then
             info "Nutze lokales Verzeichnis (${LOCAL_SRC})..."
@@ -251,7 +281,7 @@ else
     }
 fi
 
-mkdir -p "$INSTALL_DIR"/{instance,logs}
+mkdir -p "$INSTALL_DIR"/{instance,logs} "$INSTALL_DIR/instance/backups"
 chown -R printcostcalc:printcostcalc "$INSTALL_DIR"
 success "Verzeichnisstruktur erstellt"
 
@@ -362,7 +392,11 @@ systemctl enable --quiet printsync
 systemctl restart printcostcalc
 systemctl restart printsync
 
-sleep 2
+# Auf den Start warten (beim ersten Start laufen ggf. Datenbank-Migrationen)
+for _ in $(seq 1 30); do
+    systemctl is-active --quiet printcostcalc && systemctl is-active --quiet printsync && break
+    sleep 1
+done
 if systemctl is-active --quiet printcostcalc; then
     success "PrintCostCalc gestartet"
 else
@@ -371,6 +405,8 @@ fi
 
 if systemctl is-active --quiet printsync; then
     success "PrintSync gestartet"
+else
+    warn "PrintSync möglicherweise nicht gestartet. Prüfe: ${BOLD}journalctl -u printsync -n 50${NC}"
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────────────
@@ -390,11 +426,12 @@ echo -e "  ${BOLD}Befehle:${NC}"
 echo -e "    ${DIM}Status:${NC}    systemctl status printcostcalc"
 echo -e "    ${DIM}Logs:${NC}      journalctl -u printcostcalc -f"
 echo -e "    ${DIM}Neustart:${NC}  systemctl restart printcostcalc"
-echo -e "    ${DIM}Update:${NC}    cd ${INSTALL_DIR} && git pull && systemctl restart printcostcalc"
+echo -e "    ${DIM}Update:${NC}    sudo bash ${INSTALL_DIR}/update.sh"
 echo ""
 echo -e "  ${BOLD}Dateien:${NC}"
 echo -e "    ${DIM}Config:${NC}    ${INSTALL_DIR}/.env"
 echo -e "    ${DIM}Datenbank:${NC} ${INSTALL_DIR}/instance/"
+echo -e "    ${DIM}Backups:${NC}   ${INSTALL_DIR}/instance/backups/"
 echo -e "    ${DIM}Logs:${NC}      ${INSTALL_DIR}/logs/"
 echo ""
 echo -e "  ${DIM}────────────────────────────────────────────────────────${NC}"

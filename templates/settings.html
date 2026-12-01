@@ -173,7 +173,10 @@ document.getElementById('syncNow').addEventListener('click', function() {
         .then(function(r) { return r.json(); })
         .then(function(data) {
             if (data.status === 'ok') {
-                result.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> ' + data.new_files + ' neue Dateien, ' + data.total_files + ' gesamt.</span>';
+                var msg = (data.new_files !== undefined)
+                    ? data.new_files + ' neue Dateien, ' + data.total_files + ' gesamt.'
+                    : 'Sync gestartet – läuft im Hintergrund.';
+                result.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> ' + msg + '</span>';
             } else {
                 result.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> ' + (data.message || 'Fehler') + '</span>';
             }
