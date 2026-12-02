@@ -261,6 +261,9 @@ def apply_event(event, job, spools=None):
 
 # ── Verbindung ───────────────────────────────────────────────────────────
 
+_UNSET = object()
+
+
 class MqttService:
     """Hält die MQTT-Verbindung im Worker-Prozess. tick() wird regelmäßig vom Worker aufgerufen."""
 
@@ -272,7 +275,7 @@ class MqttService:
         self.port = port
         self.tls_factory = tls_factory
         self.write_interval = write_interval
-        self._config = None
+        self._config = _UNSET      # erster tick() schreibt den Status immer (alter Stand in der DB)
         self._thread = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -409,7 +412,7 @@ class MqttService:
                 logger.warning("MQTT getrennt: %s – neuer Versuch in %.0f s", msg, backoff)
             stop.wait(backoff)
             backoff = min(self.backoff_max, backoff * 2)
-        self._status('aus' if self._config is None else 'getrennt', None)
+        self._status('getrennt' if self._config not in (None, _UNSET) else 'aus', None)
 
     # Berichte verarbeiten
     def handle_report(self, payload):

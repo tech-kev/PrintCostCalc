@@ -228,6 +228,12 @@ def test_connection_limit_and_reconnect(certs, tmp_path, flask_app, mqtt_setting
 
 def test_disabled_and_unconfigured(flask_app, mqtt_settings):
     from utils.bambu_mqtt import MqttService
+    from utils.worker import update_state
+    # veralteter Status aus einem früheren Lauf wird beim ersten tick() korrigiert
+    update_state(flask_app, mqtt_status='verbunden')
+    mqtt_settings(enabled=False)
+    MqttService(flask_app).tick()
+    assert state(flask_app)[0] == 'aus'
     svc = MqttService(flask_app)
     mqtt_settings(serial='')
     svc.tick()
