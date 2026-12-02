@@ -57,3 +57,30 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
 <img src="{{ url_for('plan.preview', plate_id=plate.id, v=(plate.file.parsed_at.strftime('%Y%m%d%H%M%S') if plate.file.parsed_at else '0')) }}" class="{{ cls }}" alt="Plate {{ plate.plate_index }}"{% if lazy %} loading="lazy"{% endif %}>
 {%- endif -%}
 {%- endmacro %}
+
+{% macro project_badge(project) -%}
+{%- if project -%}
+<span class="badge bg-body-secondary text-body border fw-normal" title="Projekt"><i class="bi bi-folder"></i> {{ project.name }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro pin_controls(st, last) -%}
+{%- if st.pinned -%}
+<button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="pin_move" data-dir="up" data-entry-id="{{ st.id }}" title="Fixierte Position nach vorne" {{ 'disabled' if st.n == 1 }}><i class="bi bi-arrow-up"></i></button>
+<button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="pin_move" data-dir="down" data-entry-id="{{ st.id }}" title="Fixierte Position nach hinten" {{ 'disabled' if last }}><i class="bi bi-arrow-down"></i></button>
+<button class="btn btn-sm btn-primary" data-action="queue" data-queue-action="pin" data-entry-id="{{ st.id }}" data-position="" title="Fixierung lösen"><i class="bi bi-pin-angle-fill"></i></button>
+{%- else -%}
+<button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="pin" data-entry-id="{{ st.id }}" data-position="{{ st.n }}" title="An Position {{ st.n }} fixieren – der Planer verschiebt den Druck dann nicht mehr"><i class="bi bi-pin-angle"></i></button>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro plate_edit_button(plate, label, cls='btn btn-sm btn-link p-0 text-body-secondary', text='') -%}
+<button type="button" class="{{ cls }}" data-action="plate-edit" title="Anzahl, Ausschuss, Kommentar"
+        data-plate='{{ {"id": plate.id, "label": label, "quantity": plate.quantity or 1, "printed": plate.printed_count or 0, "scrap": plate.scrap_count or 0, "note": plate.note or ""}|tojson|forceescape }}'><i class="bi bi-pencil-square"></i>{{ ' ' ~ text if text }}</button>
+{%- endmacro %}
+
+{% macro copies_badge(plate) -%}
+{%- if (plate.quantity or 1) > 1 or plate.scrap_count -%}
+<span class="badge bg-body-secondary text-body border" title="gedruckt / Anzahl{{ ' · Ausschuss' if plate.scrap_count }}">{{ plate.printed_count or 0 }}/{{ plate.quantity or 1 }}{% if plate.scrap_count %} · {{ plate.scrap_count }}× Ausschuss{% endif %}</span>
+{%- endif -%}
+{%- endmacro %}

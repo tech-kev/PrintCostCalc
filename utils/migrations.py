@@ -146,12 +146,50 @@ def _m005_planung_feedback(conn):
     conn.execute(text('UPDATE plan_project SET archived = 0'))
 
 
+def _m006_mengen_zweitspule(conn):
+    add_column_if_missing(conn, 'plan_plate', 'note', "TEXT DEFAULT ''")
+    add_column_if_missing(conn, 'plan_plate', 'quantity', 'INTEGER DEFAULT 1 NOT NULL')
+    add_column_if_missing(conn, 'plan_plate', 'printed_count', 'INTEGER DEFAULT 0 NOT NULL')
+    add_column_if_missing(conn, 'plan_plate', 'scrap_count', 'INTEGER DEFAULT 0 NOT NULL')
+    add_column_if_missing(conn, 'plan_plate_filament', 'backup_spool_id', 'INTEGER')
+    add_column_if_missing(conn, 'plan_print_event', 'dismissed', 'BOOLEAN DEFAULT 0 NOT NULL')
+    add_column_if_missing(conn, 'settings', 'plan_replacements', "JSON DEFAULT '{}'")
+    conn.execute(text("UPDATE plan_plate SET printed_count = 1 WHERE status = 'gedruckt'"))
+    # Interne Kalibrierdrucke des Druckers sind kein Fehler
+    conn.execute(text("UPDATE plan_print_event SET dismissed = 1 WHERE kind = 'unmatched' "
+                      "AND (subtask_name LIKE 'auto_cali%' OR gcode_file LIKE '%auto_cali%')"))
+    # Plan-Einträge: ein Eintrag pro Exemplar → Unique(queue, plate) entfällt (SQLite: Tabelle neu anlegen)
+    if conn.dialect.name != 'sqlite':
+        for column, ddl in [('skipped', 'BOOLEAN DEFAULT FALSE NOT NULL'), ('planned_start', 'TIMESTAMP'),
+                            ('planned_end', 'TIMESTAMP')]:
+            add_column_if_missing(conn, 'plan_queue_entry', column, ddl)
+        conn.execute(text('ALTER TABLE plan_queue_entry DROP CONSTRAINT IF EXISTS uq_plan_queue_plate'))
+        return
+    conn.execute(text(
+        'CREATE TABLE plan_queue_entry_new ('
+        ' id INTEGER NOT NULL PRIMARY KEY,'
+        ' queue_id INTEGER NOT NULL REFERENCES plan_queue (id),'
+        ' plate_id INTEGER NOT NULL REFERENCES plan_plate (id),'
+        ' position INTEGER NOT NULL DEFAULT 0,'
+        ' pin_position INTEGER,'
+        ' skipped BOOLEAN NOT NULL DEFAULT 0,'
+        ' planned_start DATETIME,'
+        ' planned_end DATETIME,'
+        ' added_at DATETIME)'))
+    conn.execute(text(
+        'INSERT INTO plan_queue_entry_new (id, queue_id, plate_id, position, pin_position, added_at) '
+        'SELECT id, queue_id, plate_id, position, pin_position, added_at FROM plan_queue_entry'))
+    conn.execute(text('DROP TABLE plan_queue_entry'))
+    conn.execute(text('ALTER TABLE plan_queue_entry_new RENAME TO plan_queue_entry'))
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
     (3, 'Druckplanung: Tabellen, Einstellungen, bestehende Dateien übernehmen', _m003_druckplanung),
     (4, 'Druckplanung: Zähler für Einlese-Versuche', _m004_parse_attempts),
     (5, 'Druckplanung: Abwesenheiten, fixierte Positionen, kein Auto-Archiv', _m005_planung_feedback),
+    (6, 'Druckplanung: Anzahl/Ausschuss/Kommentar, Zweitspule, Wechselspulen, Plan pro Exemplar', _m006_mengen_zweitspule),
 ]
 
 

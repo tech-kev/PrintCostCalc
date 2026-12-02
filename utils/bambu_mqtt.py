@@ -231,8 +231,11 @@ def apply_event(event, job, spools=None):
         msg = reason or 'Plate nicht gefunden'
         logger.warning("Druck nicht zuordenbar (%s): subtask_name=%r gcode_file=%r – %s",
                        event, job.get('subtask_name'), job.get('gcode_file'), msg)
+        names = f"{job.get('subtask_name') or ''} {job.get('gcode_file') or ''}"
         db.session.add(PlanPrintEvent(kind='unmatched', subtask_name=job.get('subtask_name') or '',
-                                      gcode_file=job.get('gcode_file') or '', message=f'{event}: {msg}'))
+                                      gcode_file=job.get('gcode_file') or '', message=f'{event}: {msg}',
+                                      # interne Kalibrierdrucke des Druckers sind kein Problem
+                                      dismissed='auto_cali' in names))
         db.session.commit()
         return None
 

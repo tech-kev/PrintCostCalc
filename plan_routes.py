@@ -47,6 +47,12 @@ def _spools():
     return spools, err
 
 
+def _open_events():
+    """Letzte Ereignisse für den Kopf; erledigte "nicht zuordenbar"-Hinweise ausgeblendet."""
+    return (PlanPrintEvent.query.filter(PlanPrintEvent.dismissed.is_(False))
+            .order_by(PlanPrintEvent.id.desc()).limit(5).all())
+
+
 def _spools_fresh():
     """Spulen holen und weggefallene Zuordnungen (archivierte/gelöschte Spulen) neu berechnen."""
     spools, err = _spools()
@@ -98,7 +104,7 @@ def overview():
     spools, spool_err = _spools_fresh()
     data = view.overview(project_sel, flt)
     ws = _worker_state()
-    events = PlanPrintEvent.query.order_by(PlanPrintEvent.id.desc()).limit(5).all()
+    events = _open_events()
     open_plates = [p for p in view.available_plates()]
     forecast = store.forecast_by_spool(open_plates, view.spool_map(spools), spools,
                                        s.plan_color_unsure or 25.0) if spools else []
@@ -108,7 +114,8 @@ def overview():
             sel_project = db.session.get(PlanProject, int(project_sel))
         except ValueError:
             sel_project = None
-    return render_template('plan_overview.html', settings=s, data=data, project_sel=project_sel,
+    finish = {pid: dt for pid, dt in view.project_finish_times(s).items()}
+    return render_template('plan_overview.html', settings=s, data=data, project_sel=project_sel, finish=finish,
                            sel_project=sel_project, flt=flt, filters=view.FILTERS,
                            spool_by_id=view.spool_map(spools), spool_err=spool_err, ws=ws,
                            events=events, stats_for=store.file_stats, forecast=forecast,
@@ -127,7 +134,7 @@ def planner():
     except Exception:
         logger.exception("Planberechnung fehlgeschlagen")
         raise
-    events = PlanPrintEvent.query.order_by(PlanPrintEvent.id.desc()).limit(5).all()
+    events = _open_events()
     return render_template('plan_planner.html', settings=s, d=data, ws=ws, spools=spools,
                            spool_by_id=view.spool_map(spools), spool_err=spool_err, events=events,
                            plate_label=view.plate_label, effective_priority=store.effective_priority,
@@ -142,7 +149,7 @@ def todo():
     spools, spool_err = _spools_fresh()
     ws = _worker_state()
     data = view.build_planner(s, ws, spools, spool_err)
-    events = PlanPrintEvent.query.order_by(PlanPrintEvent.id.desc()).limit(5).all()
+    events = _open_events()
     return render_template('plan_todo.html', settings=s, d=data, ws=ws, spool_err=spool_err, events=events,
                            spool_by_id=view.spool_map(spools), plate_label=view.plate_label,
                            to_local=lambda dt: view.to_local(dt, s))
@@ -300,9 +307,58 @@ def plate_update(pid):
         # Manuell gestartet (z. B. ohne MQTT): andere "druckt" beenden
         for other in PlanPlate.query.filter(PlanPlate.status == 'druckt', PlanPlate.id != p.id).all():
             store.set_plate_status(other, 'gedruckt')
-    store.set_plate_status(p, status)
+    store.set_plate_status(p, status, all_copies=bool(d.get('all_copies', status == 'gedruckt')))
     if status == 'druckt' and d.get('ams_after') is not None:
         _ams_apply_keys(d.get('ams_after'))
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok'})
+
+
+@bp.route('/api/plan/plates/<int:pid>/counts', methods=['POST'])
+@login_required
+def plate_counts(pid):
+    """Anzahl, gedruckte Exemplare, Kommentar; action 'printed' (+1 gedruckt) bzw. 'scrap' (Ausschuss)."""
+    p = db.session.get(PlanPlate, pid) or abort(404)
+    d = _json()
+    try:
+        if d.get('action') == 'printed':
+            store.set_plate_status(p, 'gedruckt')
+        elif d.get('action') == 'scrap':
+            store.plate_scrap(p)
+        store.plate_set_counts(p, quantity=d.get('quantity'), printed=d.get('printed'), note=d.get('note'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Ungültige Zahl'}), 400
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok', 'quantity': p.quantity, 'printed': p.printed_count, 'scrap': p.scrap_count,
+                    'plate_status': p.status})
+
+
+@bp.route('/api/plan/events/dismiss', methods=['POST'])
+@login_required
+def events_dismiss():
+    d = _json()
+    q = PlanPrintEvent.query.filter(PlanPrintEvent.kind == 'unmatched', PlanPrintEvent.dismissed.is_(False))
+    if d.get('id'):
+        q = q.filter(PlanPrintEvent.id == int(d['id']))
+    n = 0
+    for e in q.all():
+        e.dismissed = True
+        n += 1
+    db.session.commit()
+    return jsonify({'status': 'ok', 'count': n})
+
+
+@bp.route('/api/plan/replacement', methods=['POST'])
+@login_required
+def replacement_set():
+    """Wechselspule für eine Spule festlegen (oder mit replacement_id=null wieder automatisch)."""
+    d = _json()
+    try:
+        store.set_replacement_override(int(d.get('spool_id')), int(d['replacement_id']) if d.get('replacement_id') else None)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Ungültige Spule'}), 400
     store.get_queue().updated_at = store.utcnow()
     db.session.commit()
     return jsonify({'status': 'ok'})
@@ -352,6 +408,7 @@ def _spool_row(sp, filament=None):
         'remaining': sp.get('remaining_weight'), 'delta_e': d,
         'material_ok': filament is None or material_key(sp.get('material')) == material_key(filament.material),
         'refill': sp.get('refill'), 'verpackt': sp.get('verpackt'),
+        'vendor': sp.get('vendor') or '', 'color_name': color_name((sp.get('colors') or [''])[0]),
         'needs_reel': needs_empty_reel(sp), 'reel_type': sp.get('reel_type'),
     }
 
@@ -396,6 +453,7 @@ def filament_detail(fid):
         'match_state': f.match_state, 'match_label': MATCH_LABELS.get(f.match_state, ('', '', ''))[0],
         'delta_e': f.match_delta_e,
         'spool_id': f.spoolman_spool_id, 'location': f.spool_location,
+        'backup_spool_id': f.backup_spool_id,
         'spool_gone': bool(f.spoolman_spool_id and (live is None or live.get('archived'))),
         'siblings': siblings,
         'suggestions': [dict(x, name=by_id[x['spool_id']]['name'], colors=by_id[x['spool_id']].get('colors'),
@@ -418,15 +476,20 @@ def filament_detail(fid):
 @login_required
 def filament_assign(fid):
     f = db.session.get(PlanPlateFilament, fid) or abort(404)
-    spool_id = _json().get('spool_id')
+    d = _json()
+    spool_id = d.get('spool_id')
     if spool_id in (None, '', 0):
         store.assign_spool(f, None)
     else:
         spools, err = _spools()
         sp = view.spool_map(spools).get(int(spool_id))
-        if not sp:
+        if not sp or sp.get('archived'):
             return jsonify({'error': err or 'Spule nicht gefunden'}), 404
-        store.assign_spool(f, sp)
+        if int(spool_id) != f.spoolman_spool_id or f.match_state != 'manuell':
+            store.assign_spool(f, sp)
+        if 'backup_spool_id' in d:
+            store.set_backup_spool(f, d.get('backup_spool_id') or None)
+    store.get_queue().updated_at = store.utcnow()
     db.session.commit()
     return jsonify({'status': 'ok', 'match_state': f.match_state})
 
@@ -438,10 +501,11 @@ def filament_assign(fid):
 def queue_action():
     d = _json()
     action = d.get('action')
+    ids = [int(x) for x in d.get('entry_ids') or []]
     if action == 'add':
         n = store.queue_add([int(x) for x in d.get('plate_ids') or []])
     elif action == 'remove':
-        n = store.queue_remove([int(x) for x in d.get('plate_ids') or []])
+        n = store.queue_remove(ids)
     elif action == 'add_all':
         n = store.queue_add([p.id for p in view.available_plates()])
     elif action == 'add_project':
@@ -454,15 +518,14 @@ def queue_action():
         n = store.queue_add([p.id for p in sel])
     elif action == 'pin':
         pos = d.get('position')
-        n = int(store.queue_set_pin(int(d.get('plate_id')), int(pos) if pos not in (None, '') else None))
+        n = int(store.queue_set_pin(int(d.get('entry_id')), int(pos) if pos not in (None, '') else None))
     elif action == 'pin_move':
-        e = next((x for x in store.get_queue().entries if x.plate_id == int(d.get('plate_id'))), None)
+        e = store.queue_entry(d.get('entry_id'))
         if e is None or not e.pin_position:
-            return jsonify({'error': 'Plate ist nicht fixiert'}), 400
-        n = int(store.queue_set_pin(e.plate_id, max(1, e.pin_position + (-1 if d.get('dir') == 'up' else 1))))
-    elif action == 'clear_done':
-        q = store.get_queue()
-        n = store.queue_remove([e.plate_id for e in q.entries if e.plate and e.plate.status == 'gedruckt'])
+            return jsonify({'error': 'Eintrag ist nicht fixiert'}), 400
+        n = int(store.queue_set_pin(e.id, max(1, e.pin_position + (-1 if d.get('dir') == 'up' else 1))))
+    elif action in ('skip', 'unskip'):
+        n = int(store.queue_set_skipped(int(d.get('entry_id')), action == 'skip'))
     else:
         return jsonify({'error': 'Unbekannte Aktion'}), 400
     return jsonify({'status': 'ok', 'count': n})

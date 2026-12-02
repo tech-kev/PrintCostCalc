@@ -59,7 +59,8 @@ with app.app_context():
     s.ftp_access_code = 'DUMMYCODE'
     s.plan_mode = 'nacht'
     s.plan_absences = [{'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:30', 'end': '05:00'},
-                       {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00'}]
+                       {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00',
+                        'no_change_before': True}]
     db.session.add(s)
     db.session.commit()
     projects = {}
@@ -81,7 +82,6 @@ with app.app_context():
         plan_file.project_id = projects[project].id if project else None
         db.session.commit()
         plate_ids += [p.id for p in plan_file.plates]
-    queue_add(plate_ids[:8])
     # Kalibrierung ausblenden, Benchy als gedruckt
     from utils.plan_store import set_plate_status
     for f in PrinterFile.query.all():
@@ -89,5 +89,9 @@ with app.app_context():
             f.plan_file.archived = True
         if f.filename == '/benchy.gcode.3mf':
             set_plate_status(f.plan_file.plates[0], 'gedruckt')
+        if f.filename == '/4_orange-kugel.gcode.3mf':
+            f.plan_file.plates[0].quantity = 4
+            f.plan_file.plates[0].note = 'Aufhänger nach dem Druck einkleben'
     db.session.commit()
+    queue_add(plate_ids[:8])
     print('Demo-Daten angelegt:', len(FILES), 'Dateien')

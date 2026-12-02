@@ -130,10 +130,10 @@ def plate_label(plate):
 
 
 def available_plates():
-    """Alle offenen (auch abgebrochenen) Plates nicht archivierter Dateien."""
+    """Plates nicht ausgeblendeter Dateien mit noch offenen Exemplaren."""
     plates = (PlanPlate.query.join(PlanFile)
-              .filter(PlanFile.archived.is_(False), PlanPlate.status.in_(store.OPEN_STATES)).all())
-    return plates
+              .filter(PlanFile.archived.is_(False), PlanPlate.status != 'gedruckt').all())
+    return [p for p in plates if store.plate_is_open(p)]
 
 
 def _slot_from_tray(tray, candidates, used, unsure):
@@ -205,36 +205,66 @@ def absences_config(settings):
         days = [int(d) for d in (a.get('days') or []) if str(d).isdigit() and 0 <= int(d) < 7]
         if start is None or end is None or start == end or not days:
             continue
-        out.append({'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days, 'start': start, 'end': end})
+        out.append({'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days, 'start': start, 'end': end,
+                    'no_change_before': bool(a.get('no_change_before'))})
     return out
 
 
-def build_planner(settings, worker_state, spools, spool_err):
+def _copy_label(plate, copy_no):
+    label = plate_label(plate)
+    qty = plate.quantity or 1
+    return f'{label} ({copy_no}/{qty})' if qty > 1 else label
+
+
+def build_planner(settings, worker_state, spools, spool_err, save=True):
     q = store.get_queue()
-    entries = sorted(q.entries, key=lambda e: e.position)
-    in_plan_ids = [e.plate_id for e in entries]
     spool_by_id = spool_map(spools)
-    open_entries = [e for e in entries if e.plate and store.plate_is_open(e.plate)
-                    and not e.plate.file.archived]
-    printing = [e for e in entries if e.plate and e.plate.status == 'druckt']
-    done = [e for e in entries if e.plate and e.plate.status == 'gedruckt']
+    # Überzählige Einträge (z. B. nach Ändern der Anzahl) und Einträge erledigter Plates aufräumen
+    for e in list(q.entries):
+        if e.plate is None:
+            db.session.delete(e)
+    for plate in {e.plate for e in q.entries if e.plate}:
+        store.prune_queue_entries(plate)
+    db.session.flush()
+    entries = sorted(q.entries, key=lambda e: e.position)
+    visible = [e for e in entries if e.plate and not e.plate.file.archived]
+    printing_plates = PlanPlate.query.filter_by(status='druckt').all()
+    # Je druckender Plate gehört ein Eintrag zum laufenden Druck (bleibt bei Abbruch im Plan)
+    printing_entry_ids = set()
+    for p in printing_plates:
+        es = [e for e in entries if e.plate_id == p.id]
+        if es:
+            printing_entry_ids.add(min(es, key=lambda e: (e.skipped, e.position)).id)
+    open_entries = [e for e in visible if not e.skipped and e.id not in printing_entry_ids]
+    skipped = [e for e in visible if e.skipped and e.id not in printing_entry_ids]
 
     resources = {}
+
+    def res(key):
+        if key not in resources:
+            resources[key] = store.resource_info(key, spool_by_id)
+        return key
+
     items = []
+    copy_no = {}
     for e in open_entries:
         plate = e.plate
-        res_keys, grams = [], {}
+        copy_no[plate.id] = copy_no.get(plate.id, (plate.printed_count or 0) + (1 if plate.status == 'druckt' else 0)) + 1
+        res_keys, grams, backups = [], {}, {}
         for f in plate.filaments:
-            key = store.filament_resource_key(f)
-            if key not in resources:
-                resources[key] = store.resource_info(key, spool_by_id)
+            key = res(store.filament_resource_key(f))
             if key not in res_keys:
                 res_keys.append(key)
             grams[key] = grams.get(key, 0.0) + (f.used_g or 0.0)
-        items.append(Item(id=plate.id, label=plate_label(plate), duration_s=plate.print_seconds,
+            bkey = store.filament_backup_key(f)
+            if bkey:
+                backups.setdefault(key, res(bkey))
+                if bkey not in res_keys:
+                    res_keys.append(bkey)
+        items.append(Item(id=e.id, label=_copy_label(plate, copy_no[plate.id]), duration_s=plate.print_seconds,
                           resources=res_keys, grams=grams, priority=store.effective_priority(plate.file),
-                          meta={'plate': plate, 'entry': e},
-                          pin=(e.pin_position - 1) if e.pin_position else None))
+                          meta={'plate': plate, 'entry': e, 'project': plate.file.project},
+                          pin=(e.pin_position - 1) if e.pin_position else None, backups=backups))
 
     # Spulen, die Plates im Plan brauchen (nur liegen im AMS zählt nicht) – nicht als Ersatz verwenden
     needed_spool_ids = {r.get('spool_id') for r in resources.values() if r.get('spool_id')}
@@ -251,8 +281,7 @@ def build_planner(settings, worker_state, spools, spool_err):
             pass
     else:
         # Ohne MQTT: manuell gestarteter Druck → Ende aus Startzeit + Druckdauer schätzen
-        for e in printing:
-            p = e.plate
+        for p in printing_plates:
             if p.started_at:
                 end = to_local(p.started_at, settings) + timedelta(seconds=p.print_seconds or 0)
                 now = max(now, end)
@@ -266,28 +295,71 @@ def build_planner(settings, worker_state, spools, spool_err):
                             else 60) * 60),
     )
     unsure = settings.plan_color_unsure or 25.0
+    overrides = store.replacement_overrides()
+    backup_of = {}
+    for it in items:
+        for prim, back in (it.backups or {}).items():
+            backup_of.setdefault(prim, back)
 
     def replacement_for(key, needed_g):
         info = resources.get(key) or {}
         sp = info.get('spool')
         if not sp:
             return None
-        from utils.plan_match import find_replacement
-        rep = find_replacement(sp, needed_g, spools, unsure=unsure, exclude_ids=needed_spool_ids)
+        fixed = spool_by_id.get(overrides.get(sp['id']))
+        partner = (resources.get(backup_of.get(key)) or {}).get('spool')
+        if fixed and not fixed.get('archived'):
+            rep = fixed
+        elif partner and not partner.get('archived'):
+            # Die Zweitspule liegt ohnehin im AMS – sie ist auch für die übrigen Drucke der Ersatz
+            rep = partner
+        else:
+            from utils.plan_match import find_replacement
+            rep = find_replacement(sp, needed_g, spools, unsure=unsure, exclude_ids=needed_spool_ids)
         if not rep:
             return None
         new_key = f'spool:{rep["id"]}'
         return new_key, store.resource_info(new_key, spool_by_id)
 
     result = plan(items, resources, init_keys, cfg,
-                  base_order=[e.plate_id for e in open_entries], replacement_for=replacement_for)
+                  base_order=[e.id for e in open_entries], replacement_for=replacement_for)
+    # Exemplar-Nummern in Druckreihenfolge (1/4, 2/4 …), nicht in Eintragsreihenfolge
+    seen = {}
+    for st in result['steps']:
+        plate = st['item'].meta['plate']
+        if (plate.quantity or 1) > 1:
+            base = (plate.printed_count or 0) + (1 if plate.status == 'druckt' else 0)
+            seen[plate.id] = seen.get(plate.id, base) + 1
+            st['label'] = st['item'].label = _copy_label(plate, seen[plate.id])
+    for w in result['warnings']:
+        sp = (resources.get(w['resource']) or {}).get('spool')
+        w['spool_id'] = sp['id'] if sp else None
+        w['fixed'] = bool(sp and overrides.get(sp['id']))
+        w['candidates'] = replacement_candidates(sp, spools, unsure) if sp else []
 
-    # Berechnete Reihenfolge merken → bei der nächsten Berechnung stabil
-    if result['order'] != [e.plate_id for e in open_entries][:len(result['order'])]:
-        store.queue_set_order(result['order'])
+    if save:
+        # Berechnete Reihenfolge und Zeiten merken → stabiler Plan, Fertigstellung je Projekt
+        if result['order'] != [e.id for e in open_entries][:len(result['order'])]:
+            store.queue_set_order(result['order'])
+        by_entry = {e.id: e for e in open_entries}
+        for st in result['steps']:
+            e = by_entry.get(st['id'])
+            if e is not None and (e.planned_start != st['start'] or e.planned_end != st['end']):
+                e.planned_start, e.planned_end = st['start'], st['end']
+        for e in skipped:
+            e.planned_start = e.planned_end = None
         db.session.commit()
 
-    avail = [p for p in available_plates() if p.id not in set(in_plan_ids)]
+    planned = {}
+    for e in visible:
+        if e.id not in printing_entry_ids:
+            planned[e.plate_id] = planned.get(e.plate_id, 0) + 1
+    avail = []
+    for p in available_plates():
+        missing = store.open_copies(p) - planned.get(p.id, 0)
+        if missing > 0:
+            p.missing_copies = missing
+            avail.append(p)
     groups = {}
     for p in avail:
         proj = p.file.project
@@ -299,20 +371,23 @@ def build_planner(settings, worker_state, spools, spool_err):
     for g in group_list:
         g['plates'].sort(key=lambda p: (-store.PRIORITY_RANK.get(store.effective_priority(p.file), 0),
                                         plate_label(p)))
-        g['rest_s'] = sum(p.print_seconds for p in g['plates'])
+        g['rest_s'] = sum(p.print_seconds * p.missing_copies for p in g['plates'])
 
     plan_spool_ids = [r.get('spool_id') for r in result['resources'].values() if r.get('spool_id')]
     reels = reel_summary(spools, plan_spool_ids)
+    from models import PlanPrintEvent
+    recent = (PlanPrintEvent.query.filter_by(kind='finish').order_by(PlanPrintEvent.id.desc()).limit(8).all())
     return {
         'result': result,
         'resources': result['resources'],
         'reels': reels,
         'absences': cfg.absences,
         'groups': group_list,
-        'available_count': len(avail),
+        'available_count': sum(p.missing_copies for p in avail),
         'open_entries': open_entries,
-        'printing': printing,
-        'done': done,
+        'skipped': skipped,
+        'printing': printing_plates,
+        'recent': recent,
         'init_keys': init_keys,
         'trays': trays,
         'ams_source': ams_source,
@@ -321,3 +396,39 @@ def build_planner(settings, worker_state, spools, spool_err):
         'spool_err': spool_err,
         'fmt_duration': fmt_duration,
     }
+
+
+def replacement_candidates(spool, spools, unsure, limit=12):
+    """Mögliche Wechselspulen für die Auswahl: gleiches Material, ähnliche Farbe, andere Spule."""
+    from utils.plan_match import color_cost, spool_colors
+    out = []
+    for sp in spools or []:
+        if sp.get('archived') or sp['id'] == spool['id']:
+            continue
+        if material_key(sp.get('material')) != material_key(spool.get('material')):
+            continue
+        cols = spool_colors(spool)
+        d = min((color_cost(c, sp) for c in cols), default=50.0)
+        if d <= unsure:
+            out.append((d, -(sp.get('remaining_weight') or 0), sp))
+    out.sort(key=lambda t: (t[0], t[1]))
+    return [{'id': sp['id'], 'label': store.resource_info(f'spool:{sp["id"]}', {sp['id']: sp})['label'],
+             'remaining': sp.get('remaining_weight')} for _, _, sp in out[:limit]]
+
+
+def project_finish_times(settings):
+    """Projekt-ID → voraussichtliches Ende, wenn ALLE offenen Exemplare des Projekts eingeplant sind
+    (aus der letzten Planberechnung)."""
+    from models import PlanQueueEntry
+    entries = (PlanQueueEntry.query.join(PlanPlate).join(PlanFile)
+               .filter(PlanFile.project_id.isnot(None), PlanQueueEntry.skipped.is_(False)).all())
+    by_project = {}
+    for e in entries:
+        by_project.setdefault(e.plate.file.project_id, []).append(e)
+    out = {}
+    for pid, es in by_project.items():
+        project = es[0].plate.file.project
+        open_total = sum(store.open_copies(p) for f in project.files if not f.archived for p in f.plates)
+        if open_total and len(es) >= open_total and all(e.planned_end for e in es):
+            out[pid] = max(e.planned_end for e in es)
+    return out

@@ -45,6 +45,8 @@ class Settings(db.Model):
     plan_absences = db.Column(db.JSON, default=lambda: [
         {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:00', 'end': '07:00'}])
     plan_change_value_minutes = db.Column(db.Float, default=60.0)   # Leerlauf, den ein Spulenwechsel wert ist
+    # Manuell festgelegte Wechselspulen: {"<spool_id>": <ersatz_spool_id>}
+    plan_replacements = db.Column(db.JSON, default=dict)
     plan_timezone = db.Column(db.String(64), default='Europe/Berlin')
     plan_ams_source = db.Column(db.String(10), default='auto')   # 'auto' (MQTT, sonst manuell) | 'manuell'
 
@@ -230,6 +232,10 @@ class PlanPlate(db.Model):
     started_at = db.Column(db.DateTime, nullable=True)
     printed_at = db.Column(db.DateTime, nullable=True)
     status_changed_at = db.Column(db.DateTime, nullable=True)
+    note = db.Column(db.Text, default='')                                   # Kommentar (u. a. in der Handy-Ansicht)
+    quantity = db.Column(db.Integer, default=1, server_default='1', nullable=False)        # so oft drucken
+    printed_count = db.Column(db.Integer, default=0, server_default='0', nullable=False)   # davon gut gedruckt
+    scrap_count = db.Column(db.Integer, default=0, server_default='0', nullable=False)     # Ausschuss (Info)
 
     filaments = db.relationship('PlanPlateFilament', backref='plate', lazy=True,
                                 cascade='all, delete-orphan', order_by='PlanPlateFilament.slicer_filament_id')
@@ -253,6 +259,8 @@ class PlanPlateFilament(db.Model):
     # Zuordnung zur Spule
     spool_location = db.Column(db.String(64), default='')
     spoolman_spool_id = db.Column(db.Integer, nullable=True)
+    # Zweitspule: liegt zusammen mit der Hauptspule im AMS (Auto-Nachfüllen, wenn die erste leer ist)
+    backup_spool_id = db.Column(db.Integer, nullable=True)
     match_state = db.Column(db.String(16), default='keine', nullable=False)
     match_delta_e = db.Column(db.Float, nullable=True)
     suggestions = db.Column(db.JSON, default=list)        # [{spool_id, location, delta_e}]
@@ -271,16 +279,19 @@ class PlanQueue(db.Model):
 
 
 class PlanQueueEntry(db.Model):
+    """Ein Druck im Plan. Plates mit Anzahl > 1 haben einen Eintrag pro Exemplar."""
     __tablename__ = 'plan_queue_entry'
     id = db.Column(db.Integer, primary_key=True)
     queue_id = db.Column(db.Integer, db.ForeignKey('plan_queue.id'), nullable=False)
     plate_id = db.Column(db.Integer, db.ForeignKey('plan_plate.id'), nullable=False)
     position = db.Column(db.Integer, default=0, nullable=False)
     pin_position = db.Column(db.Integer, nullable=True)      # fest an Position (1-basiert), None = frei
+    skipped = db.Column(db.Boolean, default=False, server_default='0', nullable=False)   # übersprungen/geparkt
+    planned_start = db.Column(db.DateTime, nullable=True)    # lokale Zeit, letzte Planberechnung
+    planned_end = db.Column(db.DateTime, nullable=True)
     added_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     plate = db.relationship('PlanPlate')
-    __table_args__ = (db.UniqueConstraint('queue_id', 'plate_id', name='uq_plan_queue_plate'),)
 
 
 class PlanAmsSlot(db.Model):
@@ -305,3 +316,4 @@ class PlanPrintEvent(db.Model):
     gcode_file = db.Column(db.String(500), default='')
     plate_id = db.Column(db.Integer, db.ForeignKey('plan_plate.id'), nullable=True)
     message = db.Column(db.Text, default='')
+    dismissed = db.Column(db.Boolean, default=False, server_default='0', nullable=False)  # Hinweis erledigt

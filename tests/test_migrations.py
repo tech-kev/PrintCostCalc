@@ -146,6 +146,43 @@ def test_m005_night_to_absences_and_no_auto_archive(tmp_path):
     assert proj == 0 and 'pin_position' in pin_cols
 
 
+def test_m006_copies_and_queue_without_unique(tmp_path):
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute('DELETE FROM schema_version WHERE version >= 6')
+    # Stand v5: Plan-Einträge mit Unique(queue, plate)
+    conn.execute('DROP TABLE plan_queue_entry')
+    conn.execute('CREATE TABLE plan_queue_entry (id INTEGER PRIMARY KEY, queue_id INTEGER NOT NULL, '
+                 'plate_id INTEGER NOT NULL, position INTEGER NOT NULL, pin_position INTEGER, added_at DATETIME, '
+                 'CONSTRAINT uq_plan_queue_plate UNIQUE (queue_id, plate_id))')
+    conn.execute("INSERT INTO printer_file (id, filename) VALUES (1, '/a.gcode.3mf')")
+    conn.execute('INSERT INTO plan_file (id, printer_file_id, archived, on_printer, needs_reparse, sort_order) '
+                 'VALUES (1, 1, 0, 1, 0, 0)')
+    conn.execute("INSERT INTO plan_plate (id, file_id, plate_index, print_seconds, weight_g, status) VALUES "
+                 "(1, 1, 1, 60, 1, 'gedruckt'), (2, 1, 2, 60, 1, 'offen')")
+    conn.execute("INSERT INTO plan_queue (id, name) VALUES (1, 'Plan')")
+    conn.execute('INSERT INTO plan_queue_entry (id, queue_id, plate_id, position, pin_position) VALUES (7, 1, 2, 1, 1)')
+    conn.execute("INSERT INTO plan_print_event (kind, subtask_name, gcode_file, message) VALUES "
+                 "('unmatched', 'auto_cali_for_user_param.gcode', '', ''), ('unmatched', 'fremd', '', '')")
+    conn.commit()
+    conn.close()
+    res = _run_init(str(instance), db_path)
+    assert res['from'] == 5
+    conn = sqlite3.connect(db_path)
+    counts = dict(conn.execute('SELECT id, printed_count FROM plan_plate').fetchall())
+    entry = conn.execute('SELECT id, plate_id, pin_position, skipped FROM plan_queue_entry').fetchall()
+    events = dict(conn.execute('SELECT subtask_name, dismissed FROM plan_print_event').fetchall())
+    conn.execute('INSERT INTO plan_queue_entry (queue_id, plate_id, position, skipped) VALUES (1, 2, 2, 0)')
+    conn.commit()
+    conn.close()
+    assert counts == {1: 1, 2: 0}
+    assert entry == [(7, 2, 1, 0)]
+    assert events == {'auto_cali_for_user_param.gcode': 1, 'fremd': 0}
+
+
 def test_backup_rotation_keeps_last_10(tmp_path):
     from utils.migrations import backup_sqlite
     db_path = str(tmp_path / 'x.db')

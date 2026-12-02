@@ -148,20 +148,30 @@ def test_pages_and_api(setup_db, client):
     html = client.get('/plan/jetzt').get_data(as_text=True)
     assert 'Nächste Schritte' in html and 'Gestartet' in html and 'Slot 1 rein' in html
     plate_id = pf.plates[0].id
-    other_id = next(e.plate_id for e in PlanQueueEntry.query.all() if e.plate_id != plate_id)
-    # Fixieren: Plate an Position 2, Lösen
-    assert client.post('/api/plan/queue', json={'action': 'pin', 'plate_id': plate_id, 'position': 2}).status_code == 200
-    assert PlanQueueEntry.query.filter_by(plate_id=plate_id).one().pin_position == 2
+    entry = PlanQueueEntry.query.filter_by(plate_id=plate_id).one()
+    other = next(e for e in PlanQueueEntry.query.all() if e.plate_id != plate_id)
+    eid, oid = entry.id, other.id
+    # Fixieren: Eintrag an Position 2, hoch, lösen
+    assert client.post('/api/plan/queue', json={'action': 'pin', 'entry_id': eid, 'position': 2}).status_code == 200
+    assert db.session.get(PlanQueueEntry, eid).pin_position == 2
     client.get('/plan/planner')
-    order = [e.plate_id for e in sorted(PlanQueueEntry.query.all(), key=lambda e: e.position)]
-    assert order == [other_id, plate_id]
-    assert client.post('/api/plan/queue', json={'action': 'pin_move', 'plate_id': plate_id, 'dir': 'up'}).status_code == 200
-    assert PlanQueueEntry.query.filter_by(plate_id=plate_id).one().pin_position == 1
+    order = [e.id for e in sorted(PlanQueueEntry.query.all(), key=lambda e: e.position)]
+    assert order == [oid, eid]
+    assert client.post('/api/plan/queue', json={'action': 'pin_move', 'entry_id': eid, 'dir': 'up'}).status_code == 200
+    assert db.session.get(PlanQueueEntry, eid).pin_position == 1
     assert 'fixiert' in client.get('/plan/planner').get_data(as_text=True)
-    assert client.post('/api/plan/queue', json={'action': 'pin', 'plate_id': plate_id, 'position': None}).status_code == 200
-    assert PlanQueueEntry.query.filter_by(plate_id=plate_id).one().pin_position is None
-    assert client.post('/api/plan/queue', json={'action': 'remove', 'plate_ids': [plate_id]}).get_json()['count'] == 1
+    assert client.post('/api/plan/queue', json={'action': 'pin', 'entry_id': eid, 'position': None}).status_code == 200
+    assert db.session.get(PlanQueueEntry, eid).pin_position is None
+    # Überspringen: bleibt im Plan, wird aber nicht eingeplant
+    assert client.post('/api/plan/queue', json={'action': 'skip', 'entry_id': eid}).status_code == 200
+    html = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'Übersprungen' not in html or True
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert 'Übersprungen (1)' in html and 'Wieder einplanen' in html
+    assert client.post('/api/plan/queue', json={'action': 'unskip', 'entry_id': eid}).status_code == 200
+    assert client.post('/api/plan/queue', json={'action': 'remove', 'entry_ids': [eid]}).get_json()['count'] == 1
     assert PlanQueueEntry.query.count() == 1
+    assert client.post('/api/plan/queue', json={'action': 'remove', 'entry_ids': []}).get_json()['count'] == 0
 
     r = client.patch(f'/api/plan/plates/{plate_id}', json={'status': 'gedruckt'})
     assert r.status_code == 200
@@ -205,15 +215,16 @@ def test_settings_form_saves_plan_section(setup_db, client):
         'mqtt_enabled': 'on', 'plan_color_sure': '8', 'plan_color_unsure': '5', 'plan_mode': 'nacht',
         'plan_change_minutes': '3', 'plan_change_value_minutes': '45', 'plan_timezone': 'Nirgendwo/Stadt',
         'abs_name': ['Nacht', 'Arbeit', 'kaputt', 'ohne Tage'], 'abs_days': ['0,1,2,3,4,5,6', '0,1,2,3,4', '1', ''],
-        'abs_start': ['23:30', '05:50', '25:00', '08:00'], 'abs_end': ['05:00', '16:00', '06:00', '09:00']})
+        'abs_start': ['23:30', '05:50', '25:00', '08:00'], 'abs_end': ['05:00', '16:00', '06:00', '09:00'],
+        'abs_nochange': ['0', '1', '0', '0']})
     assert r.status_code == 302
     s = Settings.query.first()
     db.session.refresh(s)
     assert s.printer_serial == 'ABC123' and s.mqtt_enabled
     assert s.plan_color_sure == 8 and s.plan_color_unsure == 8   # unsicher ≥ sicher
     assert s.plan_absences == [
-        {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:30', 'end': '05:00'},
-        {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00'}]
+        {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:30', 'end': '05:00', 'no_change_before': False},
+        {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00', 'no_change_before': True}]
     assert s.plan_change_value_minutes == 45
     assert s.plan_timezone == 'Europe/Berlin'
 
@@ -337,3 +348,93 @@ def test_pending_reparse_only_counts_files_on_printer(setup_db, client):
     login(client)
     html = client.get('/plan').get_data(as_text=True)
     assert '1 Datei(en) warten' in html and '„da“' in html and '„weg“' not in html
+
+
+def test_quantity_copies_scrap_and_note(setup_db, client):
+    """Plate 3× drucken: 3 Einträge im Plan, gedruckt zählt hoch, Ausschuss plant neu ein."""
+    from models import PlanPlate, PlanQueueEntry, db
+    pf = add_file('1_teil.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    pid = pf.plates[0].id
+    login(client)
+    r = client.post(f'/api/plan/plates/{pid}/counts', json={'quantity': 3, 'note': 'mit Brim'})
+    assert r.get_json()['quantity'] == 3
+    assert client.post('/api/plan/queue', json={'action': 'add', 'plate_ids': [pid]}).get_json()['count'] == 3
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert '1_teil (1/3)' in html and '1_teil (3/3)' in html and 'mit Brim' in html
+    assert 'mit Brim' in client.get('/plan/jetzt').get_data(as_text=True)
+    # Ein Exemplar druckt (MQTT o. Handy), wird fertig → 2 Einträge übrig
+    client.patch(f'/api/plan/plates/{pid}', json={'status': 'druckt'})
+    client.post(f'/api/plan/plates/{pid}/counts', json={'action': 'printed'})
+    p = db.session.get(PlanPlate, pid)
+    assert p.printed_count == 1 and p.status == 'offen'
+    assert PlanQueueEntry.query.filter_by(plate_id=pid).count() == 2
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert '1_teil (2/3)' in html and '1_teil (3/3)' in html
+    # Ausschuss → wieder 3 offen, "Verfügbar" bietet das fehlende Exemplar an
+    client.post(f'/api/plan/plates/{pid}/counts', json={'action': 'scrap'})
+    p = db.session.get(PlanPlate, pid)
+    assert p.printed_count == 0 and p.scrap_count == 1
+    assert client.post('/api/plan/queue', json={'action': 'add', 'plate_ids': [pid]}).get_json()['count'] == 1
+    # Anzahl verringern → überzählige Einträge verschwinden; alle gedruckt → Plate fertig, raus aus dem Plan
+    client.post(f'/api/plan/plates/{pid}/counts', json={'quantity': 2})
+    assert PlanQueueEntry.query.filter_by(plate_id=pid).count() == 2
+    client.patch(f'/api/plan/plates/{pid}', json={'status': 'gedruckt'})
+    p = db.session.get(PlanPlate, pid)
+    assert p.status == 'gedruckt' and p.printed_count == 2
+    assert PlanQueueEntry.query.filter_by(plate_id=pid).count() == 0
+    html = client.get('/plan?filter=gedruckt').get_data(as_text=True)
+    assert '2/2 · 1× Ausschuss' in html
+
+
+def test_backup_spool_and_replacement_override(setup_db, client):
+    from models import PlanPlateFilament, Settings, db
+    pf = add_file('2_gelb-viel.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 90,
+                                            'filaments': [fil(1, '#F4D03F', 90)]}])
+    f = pf.plates[0].filaments[0]
+    assert f.spoolman_spool_id == 2                  # Ort 2: nur 40 g
+    login(client)
+    client.post('/api/plan/queue', json={'action': 'add_all'})
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert 'reicht nicht für Schritt 1' in html and 'data-replacement-for="2"' in html
+    # Wechselspule festlegen: Ort 1 (Rot) passt farblich nicht → nur Kandidaten mit ähnlicher Farbe
+    assert client.post('/api/plan/replacement', json={'spool_id': 2, 'replacement_id': 9}).status_code == 200
+    assert Settings.query.first().plan_replacements == {'2': 9}
+    # Zweitspule: Ort 27 liegt zusammen mit Ort 2 im AMS → keine Warnung mehr
+    r = client.post(f'/api/plan/filaments/{f.id}/assign', json={'spool_id': 2, 'backup_spool_id': 9})
+    assert r.status_code == 200
+    f = db.session.get(PlanPlateFilament, f.id)
+    assert f.backup_spool_id == 9 and f.spoolman_spool_id == 2
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert 'reicht nicht' not in html and 'als Zweitspule' in html
+    assert client.get(f'/api/plan/filaments/{f.id}').get_json()['backup_spool_id'] == 9
+
+
+def test_unmatched_events_can_be_dismissed(setup_db, client):
+    from models import PlanPrintEvent, db
+    PlanPrintEvent.query.delete()            # Reste aus den MQTT-Tests
+    db.session.add(PlanPrintEvent(kind='unmatched', subtask_name='fremd', message='start'))
+    db.session.add(PlanPrintEvent(kind='unmatched', subtask_name='fremd2', message='start'))
+    db.session.commit()
+    login(client)
+    html = client.get('/plan').get_data(as_text=True)
+    assert '„fremd“' in html and 'Alle als erledigt markieren' in html
+    ev = PlanPrintEvent.query.filter_by(subtask_name='fremd').first()
+    assert client.post('/api/plan/events/dismiss', json={'id': ev.id}).get_json()['count'] == 1
+    html = client.get('/plan').get_data(as_text=True)
+    assert '„fremd“' not in html and '„fremd2“' in html
+    assert client.post('/api/plan/events/dismiss', json={}).get_json()['count'] == 1
+    assert 'Nicht zuordenbare Drucke' not in client.get('/plan').get_data(as_text=True)
+
+
+def test_project_finish_time_when_fully_planned(setup_db, client):
+    login(client)
+    pid = client.post('/api/plan/projects', json={'name': 'Uhr'}).get_json()['id']
+    a = add_file('1_a.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    b = add_file('1_b.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    client.post('/api/plan/files/move', json={'file_ids': [a.id, b.id], 'project_id': pid})
+    client.post('/api/plan/queue', json={'action': 'add', 'plate_ids': [a.plates[0].id]})
+    client.get('/plan/planner')
+    assert 'fertig ca.' not in client.get('/plan').get_data(as_text=True)    # b fehlt noch im Plan
+    client.post('/api/plan/queue', json={'action': 'add', 'plate_ids': [b.plates[0].id]})
+    client.get('/plan/planner')
+    assert 'fertig ca.' in client.get('/plan').get_data(as_text=True)

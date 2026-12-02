@@ -114,6 +114,19 @@
             case 'queue':
                 queueAction(d.queueAction, el);
                 break;
+            case 'event-dismiss':
+                api('/api/plan/events/dismiss', 'POST', d.id ? { id: parseInt(d.id, 10) } : {}).then(reload).catch(fail);
+                break;
+            case 'plate-edit':
+                openPlateEdit(JSON.parse(d.plate));
+                break;
+            case 'plate-count':
+                if (d.confirm && !confirm(d.confirm)) break;
+                el.disabled = true;
+                api('/api/plan/plates/' + d.plateId + '/counts', 'POST', { action: d.value }).then(reload).catch(function (err) {
+                    el.disabled = false; fail(err);
+                });
+                break;
             case 'ams-edit':
                 openAms();
                 break;
@@ -200,6 +213,7 @@
     var filModal = filModalEl ? new bootstrap.Modal(filModalEl) : null;
     var currentFil = null;
     var chosenSpool = null;
+    var currentSpool = null;
 
     document.addEventListener('click', function (e) {
         var chip = e.target.closest('[data-filament-id]');
@@ -237,6 +251,12 @@
     }
 
     var currentReels = null;
+
+    function searchText(s) {
+        return [s.location, s.location ? 'ort' + s.location : '', '#' + s.id, s.name, s.vendor, s.material,
+                s.color_name, s.refill === true ? 'refill' : '', s.refill === false ? 'spule' : '']
+            .join(' ').toLowerCase().replace(/[(),·]/g, ' ').replace(/\s+/g, ' ').trim();
+    }
 
     function refillBadge(s) {
         if (s.refill === true) {
@@ -321,7 +341,7 @@
                 '</div><input type="search" class="form-control form-control-sm my-2" id="spoolFilter" placeholder="Ort, Name, Material…">' +
                 '<div class="list-group" id="spoolList" style="max-height: 40vh; overflow-y: auto">';
             d.spools.forEach(function (s) {
-                var txt = (s.location + ' ' + s.name + ' ' + s.material).toLowerCase();
+                var txt = searchText(s);
                 html += '<button type="button" class="list-group-item list-group-item-action plan-spool-option d-flex align-items-center gap-2 ' +
                     (s.id === d.spool_id ? 'active' : '') + (s.material_ok ? '' : ' text-body-secondary d-none') +
                     '" data-pick-spool="' + s.id + '" data-text="' + esc(txt) + '" data-material-ok="' + (s.material_ok ? 1 : 0) +
@@ -334,6 +354,16 @@
                     '</button>';
             });
             html += '</div><div id="reelPickInfo" class="small mt-2"></div>';
+            var same = d.spools.filter(function (s) { return s.material_ok && s.id !== d.spool_id; });
+            if (d.spool_id) {
+                html += '<h6 class="mt-3 mb-1">Zweitspule <small class="text-body-secondary fw-normal">– liegt zusammen mit der ersten im AMS, ' +
+                    'der Drucker füllt automatisch nach, wenn sie leer ist</small></h6>' +
+                    '<select class="form-select form-select-sm" id="backupSpool"><option value="">– keine –</option>' +
+                    same.map(function (s) {
+                        return '<option value="' + s.id + '"' + (s.id === d.backup_spool_id ? ' selected' : '') + '>' +
+                            esc((s.location || '–') + ' · ' + s.name + ' · ' + fmtG(s.remaining) + (s.delta_e !== null ? ' · ΔE ' + s.delta_e : '')) + '</option>';
+                    }).join('') + '</select>';
+            }
             if (!d.spools.length) html += '<div class="text-body-secondary small">Keine Spulen aus Spoolman verfügbar.</div>';
             html += snapshotTable(d);
             body.innerHTML = html;
@@ -341,15 +371,22 @@
             var filter = document.getElementById('spoolFilter');
             var all = document.getElementById('spoolAllMaterials');
             function applyFilter() {
-                var q = filter.value.toLowerCase();
-                var showAll = all && all.checked;
+                var words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+                var showAll = (all && all.checked) || words.length > 0;
                 document.querySelectorAll('#spoolList [data-text]').forEach(function (b) {
-                    var ok = b.dataset.text.indexOf(q) !== -1 && (showAll || b.dataset.materialOk === '1');
+                    var tokens = b.dataset.text.split(' ');
+                    // Jedes Suchwort muss am Anfang eines Wortes stehen: "29" findet Ort 29, nicht 1290 g
+                    var ok = words.every(function (w) {
+                        return tokens.some(function (t) { return t.indexOf(w) === 0; });
+                    }) && (showAll || b.dataset.materialOk === '1');
                     b.classList.toggle('d-none', !ok);
                 });
             }
             filter.addEventListener('input', applyFilter);
             if (all) all.addEventListener('change', applyFilter);
+            currentSpool = d.spool_id;
+            var backup = document.getElementById('backupSpool');
+            if (backup) backup.addEventListener('change', function () { document.getElementById('filamentSave').disabled = false; });
         }).catch(function (err) {
             body.innerHTML = '<div class="alert alert-danger">' + esc(err.message) + '</div>';
         });
@@ -367,9 +404,12 @@
             document.getElementById('filamentSave').disabled = false;
         });
         document.getElementById('filamentSave').addEventListener('click', function () {
-            if (!chosenSpool) return;
-            api('/api/plan/filaments/' + currentFil + '/assign', 'POST', { spool_id: parseInt(chosenSpool, 10) })
-                .then(reload).catch(fail);
+            var spool = chosenSpool || currentSpool;
+            if (!spool) return;
+            var body = { spool_id: parseInt(spool, 10) };
+            var backup = document.getElementById('backupSpool');
+            if (backup) body.backup_spool_id = backup.value ? parseInt(backup.value, 10) : null;
+            api('/api/plan/filaments/' + currentFil + '/assign', 'POST', body).then(reload).catch(fail);
         });
         document.getElementById('filamentUnassign').addEventListener('click', function () {
             api('/api/plan/filaments/' + currentFil + '/assign', 'POST', { spool_id: null }).then(reload).catch(fail);
@@ -383,26 +423,69 @@
             function (c) { return parseInt(c.dataset.plateId, 10); });
     }
 
+    function checkedEntryIds() {
+        return Array.prototype.map.call(
+            document.querySelectorAll('#queueList input[type=checkbox][data-entry-id]:checked'),
+            function (c) { return parseInt(c.dataset.entryId, 10); });
+    }
+
     function queueAction(action, el) {
         var body = { action: action };
+        var entry = el.dataset.entryId ? parseInt(el.dataset.entryId, 10) : null;
         if (action === 'add') body.plate_ids = checkedIds('#availList');
-        if (action === 'remove') body.plate_ids = checkedIds('#queueList');
+        if (action === 'remove') body.entry_ids = checkedEntryIds();
         if (action === 'add_project') body.project_id = el.dataset.projectId;
         if (action === 'add_plate') { body.action = 'add'; body.plate_ids = [parseInt(el.dataset.plateId, 10)]; }
-        if (action === 'remove_plate') { body.action = 'remove'; body.plate_ids = [parseInt(el.dataset.plateId, 10)]; }
-        if (action === 'pin') { body.plate_id = parseInt(el.dataset.plateId, 10); body.position = el.dataset.position ? parseInt(el.dataset.position, 10) : null; }
-        if (action === 'pin_move') { body.plate_id = parseInt(el.dataset.plateId, 10); body.dir = el.dataset.dir; }
-        if ((body.action === 'add' || body.action === 'remove') && (!body.plate_ids || !body.plate_ids.length)) {
+        if (action === 'remove_entry') { body.action = 'remove'; body.entry_ids = [entry]; }
+        if (action === 'pin') { body.entry_id = entry; body.position = el.dataset.position ? parseInt(el.dataset.position, 10) : null; }
+        if (action === 'pin_move') { body.entry_id = entry; body.dir = el.dataset.dir; }
+        if (action === 'skip' || action === 'unskip') body.entry_id = entry;
+        if ((body.action === 'add' && !body.plate_ids.length) || (body.action === 'remove' && !body.entry_ids.length)) {
             message('Bitte zuerst Plates auswählen.', 'warning');
             return;
         }
-        api('/api/plan/queue', 'POST', body).then(reload).catch(fail);
+        if (el.dataset.confirm && !confirm(el.dataset.confirm)) return;
+        el.disabled = true;
+        api('/api/plan/queue', 'POST', body).then(function () {
+            if (el.dataset.thenScroll) sessionStorage.setItem('pcc-scroll-top', '1');
+            reload();
+        }).catch(function (err) { el.disabled = false; fail(err); });
     }
+
+    // Alle auswählen + Knöpfe nur aktiv, wenn etwas ausgewählt ist
+    function updateSelectionButtons() {
+        document.querySelectorAll('[data-needs-selection]').forEach(function (b) {
+            b.disabled = !document.querySelector(b.dataset.needsSelection + ' input[type=checkbox][data-plate-id]:checked, ' +
+                b.dataset.needsSelection + ' input[type=checkbox][data-entry-id]:checked');
+        });
+    }
+    document.querySelectorAll('[data-check-all]').forEach(function (c) {
+        c.addEventListener('change', function () {
+            document.querySelectorAll(c.dataset.checkAll + ' input[type=checkbox]').forEach(function (x) {
+                var row = x.closest('.plan-row');
+                if (!row || row.style.display !== 'none') x.checked = c.checked;
+            });
+            updateSelectionButtons();
+        });
+    });
+    document.addEventListener('change', function (e) {
+        if (e.target.matches('#availList input[type=checkbox], #queueList input[type=checkbox]')) updateSelectionButtons();
+    });
+
+    // Wechselspule festlegen
+    document.querySelectorAll('[data-replacement-for]').forEach(function (sel) {
+        sel.addEventListener('change', function () {
+            api('/api/plan/replacement', 'POST', {
+                spool_id: parseInt(sel.dataset.replacementFor, 10),
+                replacement_id: sel.value ? parseInt(sel.value, 10) : null
+            }).then(reload).catch(fail);
+        });
+    });
 
     // Drag & Drop zwischen "Verfügbar" und "Im Plan"
     document.querySelectorAll('.plan-row[draggable]').forEach(function (row) {
         row.addEventListener('dragstart', function (e) {
-            e.dataTransfer.setData('text/plain', 'plate:' + row.dataset.plateId + ':' + row.dataset.side);
+            e.dataTransfer.setData('text/plain', 'plate:' + (row.dataset.plateId || row.dataset.entryId) + ':' + row.dataset.side);
             row.classList.add('dragging');
         });
         row.addEventListener('dragend', function () { row.classList.remove('dragging'); });
@@ -415,8 +498,9 @@
             zone.classList.remove('plan-drop-hover');
             var parts = e.dataTransfer.getData('text/plain').split(':');
             if (parts[0] !== 'plate' || parts[2] === zone.dataset.dropSide) return;
-            var action = zone.dataset.dropSide === 'plan' ? 'add' : 'remove';
-            api('/api/plan/queue', 'POST', { action: action, plate_ids: [parseInt(parts[1], 10)] }).then(reload).catch(fail);
+            var id = parseInt(parts[1], 10);
+            var body = zone.dataset.dropSide === 'plan' ? { action: 'add', plate_ids: [id] } : { action: 'remove', entry_ids: [id] };
+            api('/api/plan/queue', 'POST', body).then(reload).catch(fail);
         });
     });
 
@@ -440,6 +524,7 @@
         c.addEventListener('change', function () {
             document.querySelectorAll('[data-group="' + c.dataset.checkGroup + '"] input[type=checkbox][data-plate-id]')
                 .forEach(function (x) { if (x.closest('.plan-row').style.display !== 'none') x.checked = c.checked; });
+            updateSelectionButtons();
         });
     });
 
@@ -497,6 +582,55 @@
             api('/api/plan/ams', 'POST', { slots: slots, source: 'manuell' }).then(reload).catch(fail);
         });
     }
+
+    // Plate-Details: Anzahl, gedruckt, Kommentar
+    var plateModalEl = document.getElementById('plateModal');
+    var plateModal = plateModalEl ? new bootstrap.Modal(plateModalEl) : null;
+    function openPlateEdit(p) {
+        if (!plateModal) return;
+        var f = document.getElementById('plateForm');
+        f.elements.id.value = p.id;
+        f.elements.quantity.value = p.quantity;
+        f.elements.printed.value = p.printed;
+        f.elements.note.value = p.note || '';
+        document.getElementById('plateModalTitle').textContent = p.label;
+        document.getElementById('plateScrapInfo').textContent = p.scrap ? p.scrap + '× Ausschuss bisher' : '';
+        plateModal.show();
+    }
+    var plateForm = document.getElementById('plateForm');
+    if (plateForm) {
+        plateForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var f = plateForm.elements;
+            api('/api/plan/plates/' + f.id.value + '/counts', 'POST', {
+                quantity: parseInt(f.quantity.value, 10) || 1, printed: parseInt(f.printed.value, 10) || 0, note: f.note.value
+            }).then(reload).catch(fail);
+        });
+        plateForm.querySelectorAll('[data-plate-form-action]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                api('/api/plan/plates/' + plateForm.elements.id.value + '/counts', 'POST', { action: b.dataset.plateFormAction })
+                    .then(reload).catch(fail);
+            });
+        });
+    }
+
+    // Handy-Ansicht: vorbereitete Spulen abhaken (neue erscheinen unabgehakt)
+    document.querySelectorAll('[data-spool-check]').forEach(function (c) {
+        var key = 'pcc-spool-ready-' + c.dataset.spoolCheck;
+        try { c.checked = localStorage.getItem(key) === '1'; } catch (err) {}
+        function mark() {
+            var li = c.closest('[data-spool-row]');
+            if (li) li.classList.toggle('plan-spool-new', !c.checked);
+            var open = document.querySelectorAll('[data-spool-check]:not(:checked)').length;
+            var badge = document.getElementById('spoolOpenCount');
+            if (badge) { badge.textContent = open ? open + ' offen' : 'alle vorbereitet'; badge.className = 'badge ' + (open ? 'text-bg-warning' : 'text-bg-success'); }
+        }
+        c.addEventListener('change', function () {
+            try { if (c.checked) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (err) {}
+            mark();
+        });
+        mark();
+    });
 
     // Handy-Ansicht: abgehakte AMS-Wechsel im Browser merken
     document.querySelectorAll('[data-todo-check]').forEach(function (c) {
