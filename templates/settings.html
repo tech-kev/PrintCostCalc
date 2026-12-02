@@ -166,6 +166,14 @@
                         <div class="small text-body-secondary mb-1">Wochenübersicht (grau = abwesend)</div>
                         <div id="absenceWeek" class="plan-week"></div>
                     </div>
+                    <label class="form-label mb-1">Einmalige Abwesenheiten</label>
+                    <div class="form-text mt-0 mb-2">Zusätzlich zum Wochenplan, z. B. ein Nachmittag unterwegs. Abgelaufene verschwinden beim
+                        Speichern von selbst. Schneller geht es im Planer bzw. in der Handy-Ansicht über „Abwesenheit eintragen“.</div>
+                    <div id="onceList" class="d-flex flex-column gap-2 mb-2">
+                        {% for a in settings.plan_absences_once or [] %}{% include '_once_absence_row.html' %}{% endfor %}
+                    </div>
+                    <template id="onceTemplate">{% with a = {'name': 'Unterwegs', 'from': '', 'until': ''} %}{% include '_once_absence_row.html' %}{% endwith %}</template>
+                    <button type="button" class="btn btn-sm btn-outline-primary mb-3" id="onceAdd"><i class="bi bi-plus-lg"></i> Einmalige Abwesenheit hinzufügen</button>
                     <div class="mb-1">
                         <label for="plan_timezone" class="form-label">Zeitzone</label>
                         <input type="text" class="form-control" id="plan_timezone" name="plan_timezone"
@@ -350,6 +358,30 @@
         draw();
     });
     draw();
+})();
+
+// ── Einmalige Abwesenheiten ──
+(function () {
+    var list = document.getElementById('onceList');
+    if (!list) return;
+    function iso(d) { return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+    list.addEventListener('click', function (e) {
+        var del = e.target.closest('[data-once-remove]');
+        if (del) del.closest('.once-row').remove();
+    });
+    list.addEventListener('change', function (e) {
+        if (e.target.matches('[data-once-nochange]')) {
+            e.target.closest('.once-row').querySelector('[name=once_nochange]').value = e.target.checked ? '1' : '0';
+        }
+    });
+    document.getElementById('onceAdd').addEventListener('click', function () {
+        list.appendChild(document.getElementById('onceTemplate').content.cloneNode(true));
+        var row = list.lastElementChild, start = new Date();
+        start.setSeconds(0, 0);
+        start.setMinutes(Math.ceil(start.getMinutes() / 15) * 15);
+        row.querySelector('[name=once_from]').value = iso(start);
+        row.querySelector('[name=once_until]').value = iso(new Date(start.getTime() + 4 * 3600000));
+    });
 })();
 
 document.getElementById('toggleFtpPw').addEventListener('click', function() {

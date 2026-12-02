@@ -209,7 +209,27 @@ def absences_config(settings):
                     'no_change_before': bool(a.get('no_change_before')),
                     'pause_from': parse_local_dt(a.get('pause_from')),
                     'pause_until': parse_local_dt(a.get('pause_until'))})
+    for a in settings.plan_absences_once or []:
+        start, end = parse_local_dt(a.get('from')), parse_local_dt(a.get('until'))
+        if start and end and end > start:
+            out.append({'once': True, 'id': a.get('id'), 'name': (a.get('name') or 'Abwesend').strip()[:40],
+                        'start': start, 'end': end, 'no_change_before': bool(a.get('no_change_before'))})
     return out
+
+
+def clean_once_absences(entries, now):
+    """Einmalige Abwesenheiten prüfen: gültige, noch nicht vorbei, nach Beginn sortiert."""
+    import uuid
+    out = []
+    for a in entries or []:
+        start, end = parse_local_dt(a.get('from')), parse_local_dt(a.get('until'))
+        if not start or not end or end <= start or end <= now:
+            continue
+        out.append({'id': str(a.get('id') or uuid.uuid4().hex[:8])[:16],
+                    'name': (a.get('name') or '').strip()[:40] or 'Abwesend',
+                    'from': start.strftime('%Y-%m-%dT%H:%M'), 'until': end.strftime('%Y-%m-%dT%H:%M'),
+                    'no_change_before': bool(a.get('no_change_before'))})
+    return sorted(out, key=lambda a: a['from'])
 
 
 def parse_local_dt(value):

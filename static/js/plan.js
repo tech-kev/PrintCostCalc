@@ -30,6 +30,49 @@
 
     function reload() { location.reload(); }
 
+    // ── Einmalige Abwesenheit ──
+    function localIso(d) {
+        var x = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+        return x.toISOString().slice(0, 16);
+    }
+    function openOnceAbsence() {
+        var el = document.getElementById('onceAbsenceModal');
+        if (!el) return;
+        var from = document.getElementById('onceFrom'), until = document.getElementById('onceUntil');
+        var now = new Date();
+        now.setSeconds(0, 0);
+        now.setMinutes(Math.ceil(now.getMinutes() / 15) * 15);
+        from.value = localIso(now);
+        until.value = localIso(new Date(now.getTime() + 4 * 3600000));
+        bootstrap.Modal.getOrCreateInstance(el).show();
+    }
+    (function () {
+        var form = document.getElementById('onceAbsenceForm');
+        if (!form) return;
+        form.addEventListener('click', function (e) {
+            var h = e.target.closest('[data-once-hours]');
+            if (h) {
+                var from = document.getElementById('onceFrom').value;
+                var start = from ? new Date(from) : new Date();
+                document.getElementById('onceUntil').value = localIso(new Date(start.getTime() + (+h.dataset.onceHours) * 3600000));
+            }
+            var del = e.target.closest('[data-once-delete]');
+            if (del) {
+                del.disabled = true;
+                api('/api/plan/absences/once/' + encodeURIComponent(del.dataset.onceDelete), 'DELETE').then(reload).catch(fail);
+            }
+        });
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            api('/api/plan/absences/once', 'POST', {
+                name: document.getElementById('onceName').value,
+                from: document.getElementById('onceFrom').value,
+                until: document.getElementById('onceUntil').value,
+                no_change_before: document.getElementById('onceNoChange').checked
+            }).then(reload).catch(function (err) { alert(err.message || err); });
+        });
+    })();
+
     // ── Nicht zuordenbaren Druck einer Plate zuordnen ──
     function openEventAssign(id) {
         var el = document.getElementById('eventAssignModal');
@@ -157,6 +200,10 @@
                 break;
             case 'queue':
                 queueAction(d.queueAction, el);
+                break;
+            case 'once-absence':
+                e.preventDefault();
+                openOnceAbsence();
                 break;
             case 'event-assign':
                 openEventAssign(d.id);

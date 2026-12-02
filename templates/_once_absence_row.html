@@ -1,0 +1,15 @@
+{# Eine einmalige Abwesenheit. Erwartet: a = {id, name, from, until, no_change_before} #}
+<div class="once-row border rounded p-2 d-flex flex-wrap align-items-center gap-2">
+    <input type="hidden" name="once_id" value="{{ a.id or '' }}">
+    <input type="hidden" name="once_nochange" value="{{ '1' if a.no_change_before else '0' }}">
+    <input type="text" class="form-control form-control-sm" name="once_name" value="{{ a.name }}" placeholder="Name (z. B. Unterwegs)" style="max-width: 180px" maxlength="40">
+    <label class="small text-body-secondary mb-0">von</label>
+    <input type="datetime-local" class="form-control form-control-sm" name="once_from" value="{{ a.from }}" style="width: 190px" required>
+    <label class="small text-body-secondary mb-0">bis</label>
+    <input type="datetime-local" class="form-control form-control-sm" name="once_until" value="{{ a.until }}" style="width: 190px" required>
+    <div class="form-check small mb-0">
+        <input class="form-check-input" type="checkbox" data-once-nochange {{ 'checked' if a.no_change_before }}>
+        <label class="form-check-label">keine Wechsel davor</label>
+    </div>
+    <button type="button" class="btn btn-sm btn-outline-danger ms-auto" data-once-remove title="Entfernen"><i class="bi bi-trash"></i></button>
+</div>

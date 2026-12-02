@@ -53,6 +53,58 @@
     </div>
 </div>
 
+<!-- Einmalige Abwesenheit eintragen (z. B. ein Nachmittag unterwegs) -->
+<div class="modal fade" id="onceAbsenceModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <form class="modal-content" id="onceAbsenceForm">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-calendar-plus"></i> Einmalige Abwesenheit</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+                {% set once_list = (settings.plan_absences_once or []) if settings is defined else [] %}
+                {% if once_list %}
+                <div class="small text-body-secondary mb-1">Eingetragen</div>
+                <ul class="list-group mb-3" id="onceAbsenceList">
+                    {% for a in once_list %}
+                    <li class="list-group-item d-flex align-items-center gap-2 py-1">
+                        <span class="flex-grow-1"><strong>{{ a.name }}</strong> <span class="small text-body-secondary">{{ a.from|once_range(a.until) }}</span></span>
+                        <button type="button" class="btn btn-sm btn-outline-danger py-0" data-once-delete="{{ a.id }}" title="Löschen"><i class="bi bi-trash"></i></button>
+                    </li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+                <div class="mb-2">
+                    <label class="form-label small mb-1" for="onceName">Name</label>
+                    <input type="text" class="form-control form-control-sm" id="onceName" value="Unterwegs" maxlength="40">
+                </div>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="form-label small mb-1" for="onceFrom">Von (spätester Start)</label>
+                        <input type="datetime-local" class="form-control form-control-sm" id="onceFrom" required>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small mb-1" for="onceUntil">Bis (wieder da)</label>
+                        <input type="datetime-local" class="form-control form-control-sm" id="onceUntil" required>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-1 mb-2" aria-label="Dauer">
+                    {% for h in [1, 2, 3, 4, 6, 8] %}<button type="button" class="btn btn-sm btn-outline-secondary" data-once-hours="{{ h }}">+{{ h }} h</button>{% endfor %}
+                </div>
+                <div class="form-check small mb-0">
+                    <input class="form-check-input" type="checkbox" id="onceNoChange">
+                    <label class="form-check-label" for="onceNoChange">Keine Spulenwechsel direkt davor</label>
+                </div>
+                <div class="form-text">Gilt nur dieses eine Mal, zusätzlich zum Wochenplan. Danach verschwindet sie von selbst.</div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="submit" class="btn btn-primary">Eintragen</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <!-- Nicht zuordenbaren Druck einer Plate zuordnen -->
 <div class="modal fade" id="eventAssignModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-scrollable">

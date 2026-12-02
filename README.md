@@ -141,6 +141,7 @@ Beim ersten Aufruf erscheint automatisch der **Setup-Assistent** zur Erstellung 
 | **Zeit pro Spulenwechsel** | Wechselzeit auf der Zeitachse | 5 min |
 | **1 Wechsel ist so viel Leerlauf wert** | Abwägung Spulenwechsel ↔ Stillstand im Modus „Abwesenheiten nutzen“ | 60 min |
 | **Abwesenheiten (Wochenplan)** | Zeiten ohne Plattenwechsel, je Name, Wochentage, „ab“ (spätester Start), „bis“ (wieder da); je Abwesenheit vorübergehend pausierbar (von/bis) | Nacht 23:00–07:00 täglich |
+| **Einmalige Abwesenheiten** | Zusätzlich zum Wochenplan mit festem Von/Bis (z. B. ein Nachmittag unterwegs); abgelaufene verschwinden | — |
 | **Zeitzone** | Für Abwesenheiten und Start-/Endzeiten | Europe/Berlin |
 
 Alle Einstellungen (inkl. Druckplanung) sind im JSON-Export/-Import enthalten.
@@ -236,6 +237,9 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Ressourcen sind einzelne Spulen; 1 AMS mit 4 Slots, keine externe Spule. Plates mit mehr als 4 Spulen werden als „nicht planbar“ markiert.
 - Wechselstrategie KTNS (die Spule, die am spätesten oder nie wieder gebraucht wird, fliegt raus), Reihenfolge per Greedy + lokaler Suche (deterministisch, < 2 s für 50 Plates). „Dringend“ steht immer vorne, „hoch“ weit vorne.
 - **Abwesenheiten** (Wochenplan, z. B. Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr): Ein Druck startet nur, wenn jemand da ist (Spulenwechsel inklusive). Endet er während einer Abwesenheit, steht der Drucker bis zu deren Ende – der Ablauf zeigt diesen Leerlauf. Im Modus „Abwesenheiten nutzen“ minimiert der Planer Spulenwechsel und Leerlauf gemeinsam; lange Drucke landen so von selbst in der Nacht bzw. während der Arbeit, kurze passen davor.
+- **Einmalige Abwesenheit** (z. B. Samstag 13–18 Uhr unterwegs): im Planer bzw. in der Handy-Ansicht über „Abwesenheit eintragen“/„Weg“ – Name, Von/Bis, Schnellknöpfe +1 h … +8 h – oder in den Einstellungen. Gilt zusätzlich zum Wochenplan und verschwindet nach Ablauf von selbst.
+
+  <img src="screenshots/druckplanung-einmalige-abwesenheit.png" width="300" alt="Druckplanung – einmalige Abwesenheit eintragen">
 - **Abwesenheit pausieren** (z. B. Urlaub, Homeoffice, heute früher zu Hause): „Pausieren“ an der Abwesenheit, Zeitraum von/bis wählen. In diesem Zeitraum gilt sie nicht; angeschnittene Termine werden gekürzt (Arbeit 05:50–16:00, Pause ab 12:00 → ab 12:00 wieder da). Danach gilt sie automatisch wieder, abgelaufene Pausen verschwinden beim nächsten Speichern.
 - **Keine Wechsel vor einer Abwesenheit** (Option je Abwesenheit, z. B. morgens vor der Arbeit): Der Planer legt die Spule schon vorher ein (z. B. am Vorabend, wenn der Slot frei ist) oder wählt eine andere Reihenfolge. Geht das nicht sinnvoll, wechselt er trotzdem – mit Hinweis.
 - **Fixieren:** Per Pin-Knopf (in der Liste oder im Ablauf) bleibt ein Druck fest an seiner Position (mit ↑/↓ verschiebbar); der Planer sortiert nur den Rest.

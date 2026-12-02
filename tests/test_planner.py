@@ -167,6 +167,23 @@ def test_paused_absence_allows_start():
     assert r['steps'][1]['start'] == datetime(2026, 12, 5, 23, 35)
 
 
+def test_once_absence_in_intervals_and_plan():
+    from utils.planner import absence_intervals
+    away = {'once': True, 'name': 'Unterwegs', 'start': datetime(2026, 12, 5, 13, 0), 'end': datetime(2026, 12, 5, 18, 0)}
+    iv = absence_intervals(datetime(2026, 12, 5, 10, 0), [NIGHT, away], days=2)
+    assert (datetime(2026, 12, 5, 13, 0), datetime(2026, 12, 5, 18, 0), 'Unterwegs') in iv
+    # außerhalb des Horizonts bzw. vorbei → ignoriert
+    old = dict(away, start=datetime(2026, 11, 1, 13, 0), end=datetime(2026, 11, 1, 18, 0))
+    assert not [x for x in absence_intervals(datetime(2026, 12, 5, 10, 0), [old], days=2)]
+    # Druck A endet 13:30 während "Unterwegs" → B startet erst 18:00
+    items = [it('A', 'Rot', h=3.5), it('B', 'Rot', h=1)]
+    items[0].pin = 0
+    cfg = Config(now=datetime(2026, 12, 5, 10, 0), absences=[away], change_s=0)
+    r = plan(items, dict(RES), ['Rot', None, None, None], cfg, base_order=['A', 'B'])
+    assert r['steps'][0]['start'] == datetime(2026, 12, 5, 10, 0)
+    assert r['steps'][1]['start'] == datetime(2026, 12, 5, 18, 0)
+
+
 def test_absence_mode_puts_long_print_into_night():
     items = [it('lang', 'Rot', h=8), it('k1', 'Rot', h=1), it('k2', 'Rot', h=1), it('k3', 'Rot', h=1)]
     cfg = Config(now=datetime(2026, 12, 5, 20, 0), mode='nacht', absences=[NIGHT], change_s=300)   # Samstag
