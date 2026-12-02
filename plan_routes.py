@@ -2,9 +2,9 @@
 import logging
 
 from flask import Blueprint, abort, jsonify, render_template, request
-from flask_login import login_required
+from flask_login import current_user, login_required
 
-from models import (PLAN_PRIORITIES, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament,
+from models import (PLAN_PRIORITIES, Calculation, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament,
                     PlanPrintEvent, PlanProject, PrinterFile, db)
 from utils import plan_store as store
 from utils import plan_view as view
@@ -124,8 +124,12 @@ def overview():
         except ValueError:
             sel_project = None
     finish = {pid: dt for pid, dt in view.project_finish_times(s).items()}
+    project_calcs = []
+    if sel_project:
+        project_calcs = (Calculation.query.filter_by(plan_project_id=sel_project.id, user_id=current_user.id)
+                         .order_by(Calculation.updated_at.desc()).all())
     return render_template('plan_overview.html', settings=s, data=data, project_sel=project_sel, finish=finish,
-                           sel_project=sel_project, flt=flt, filters=view.FILTERS,
+                           sel_project=sel_project, project_calcs=project_calcs, flt=flt, filters=view.FILTERS,
                            spool_by_id=view.spool_map(spools), spool_err=spool_err, ws=ws,
                            events=events, stats_for=store.file_stats, forecast=forecast,
                            effective_priority=store.effective_priority,
@@ -211,6 +215,8 @@ def project_update(pid):
     if request.method == 'DELETE':
         for f in PlanFile.query.filter_by(project_id=p.id).all():
             f.project_id = None
+        for c in Calculation.query.filter_by(plan_project_id=p.id).all():
+            c.plan_project_id = None
         db.session.delete(p)
         db.session.commit()
         return jsonify({'status': 'ok'})

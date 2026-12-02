@@ -13,10 +13,10 @@ from flask_login import (LoginManager, current_user, login_required,
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from config import Config
-from models import Calculation, PrinterFile, PrinterProfile, Settings, User, db
+from models import Calculation, PlanProject, PrinterFile, PrinterProfile, Settings, User, db
 from utils.calc_helpers import _float, _recalculate
 from utils.parser import parse_file
-from utils.spoolman import get_spools
+from utils.spoolman import get_spools, get_spools_cached
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(name)s] %(levelname)s %(message)s')
 
@@ -847,11 +847,7 @@ def printer_file_new_calc(file_id):
     s = get_settings()
     printers_list = PrinterProfile.query.all()
 
-    class PreFill:
-        pass
-    calc = PreFill()
-    calc.id = None
-    calc.uuid = None
+    calc = _prefill_defaults(s)
     calc.job_name = job_name_from_filename(pf.filename)
     calc.printing_time_hours = pf.printing_time_hours or 0
     calc.printing_time_minutes = pf.printing_time_minutes or 0
@@ -859,38 +855,6 @@ def printer_file_new_calc(file_id):
     calc.filament_type = pf.filament_type or 'PLA'
     calc.preview_image = pf.preview_image
     calc.preview_images = pf.preview_images or []
-    calc.filament_name = ''
-    calc.spool_price = 0
-    calc.spool_weight = 1000
-    calc.markup_percent = s.default_markup
-    calc.vat_percent = s.default_vat
-    calc.electricity_enabled = True
-    calc.power_consumption = 0
-    calc.energy_cost_per_kwh = 0.30
-    calc.labor_enabled = False
-    calc.prep_time_minutes = 0
-    calc.prep_cost_per_hour = s.default_prep_cost_per_hour
-    calc.postprocessing_time_minutes = 0
-    calc.postprocessing_cost_per_hour = s.default_postprocessing_cost_per_hour
-    calc.machine_enabled = True
-    calc.machine_purchase_price = 0
-    calc.machine_return_years = 2
-    calc.machine_daily_hours = 6
-    calc.machine_repair_percent = 5
-    calc.other_costs = []
-    calc.final_price_override = None
-    calc.printer_profile_id = None
-
-    # Apply default printer
-    printer = PrinterProfile.query.filter_by(is_default=True).first()
-    if printer:
-        calc.printer_profile_id = printer.id
-        calc.power_consumption = printer.power_consumption
-        calc.energy_cost_per_kwh = printer.energy_cost_per_kwh
-        calc.machine_purchase_price = printer.purchase_price
-        calc.machine_return_years = printer.investment_return_years
-        calc.machine_daily_hours = printer.daily_usage_hours
-        calc.machine_repair_percent = printer.repair_cost_percent
 
     # Match spools by location
     locations = parse_spool_locations(pf.filename)
@@ -931,6 +895,120 @@ def printer_file_new_calc(file_id):
                            printer_file_id=pf.id)
 
 
+class _PreFill:
+    """Formularwerte für eine noch nicht gespeicherte Kalkulation."""
+
+
+def _prefill_defaults(s):
+    calc = _PreFill()
+    calc.id = None
+    calc.uuid = None
+    calc.job_name = ''
+    calc.printing_time_hours = 0
+    calc.printing_time_minutes = 0
+    calc.filament_weight_grams = 0
+    calc.filament_type = 'PLA'
+    calc.preview_image = None
+    calc.preview_images = []
+    calc.filament_name = ''
+    calc.spool_price = 0
+    calc.spool_weight = 1000
+    calc.markup_percent = s.default_markup
+    calc.vat_percent = s.default_vat
+    calc.electricity_enabled = True
+    calc.power_consumption = 0
+    calc.energy_cost_per_kwh = 0.30
+    calc.labor_enabled = False
+    calc.prep_time_minutes = 0
+    calc.prep_cost_per_hour = s.default_prep_cost_per_hour
+    calc.postprocessing_time_minutes = 0
+    calc.postprocessing_cost_per_hour = s.default_postprocessing_cost_per_hour
+    calc.machine_enabled = True
+    calc.machine_purchase_price = 0
+    calc.machine_return_years = 2
+    calc.machine_daily_hours = 6
+    calc.machine_repair_percent = 5
+    calc.filaments = []
+    calc.other_costs = []
+    calc.final_price_override = None
+    calc.printer_profile_id = None
+    calc.plan_project_id = None
+
+    # Apply default printer
+    printer = PrinterProfile.query.filter_by(is_default=True).first()
+    if printer:
+        calc.printer_profile_id = printer.id
+        calc.power_consumption = printer.power_consumption
+        calc.energy_cost_per_kwh = printer.energy_cost_per_kwh
+        calc.machine_purchase_price = printer.purchase_price
+        calc.machine_return_years = printer.investment_return_years
+        calc.machine_daily_hours = printer.daily_usage_hours
+        calc.machine_repair_percent = printer.repair_cost_percent
+    return calc
+
+
+def _apply_project_data(calc, data):
+    for key in ('printing_time_hours', 'printing_time_minutes', 'filament_weight_grams',
+                'filaments', 'preview_images'):
+        setattr(calc, key, data[key])
+    calc.preview_image = data['preview_images'][0] if data['preview_images'] else None
+    if data['filaments']:
+        calc.filament_type = data['filaments'][0]['filament_type']
+
+
+def _project_spools(s):
+    if not s.spoolman_url:
+        return [], 'Spoolman ist nicht konfiguriert – Spulenpreise bitte von Hand eintragen.'
+    spools, err = get_spools_cached(s.spoolman_url)
+    return spools, err
+
+
+@app.route('/plan/projekt/<int:project_id>/kalkulation')
+@login_required
+def project_new_calc(project_id):
+    from utils.project_calc import project_calc_data
+    project = db.session.get(PlanProject, project_id) or abort(404)
+    s = get_settings()
+    spools, spool_err = _project_spools(s)
+    data = project_calc_data(project, spools)
+    calc = _prefill_defaults(s)
+    calc.job_name = data['job_name']
+    calc.plan_project_id = project.id
+    _apply_project_data(calc, data)
+    app.logger.info("Creating new calculation from plan project id=%s, name='%s'", project.id, project.name)
+    return render_template('calculation_form.html', calculation=calc,
+                           printers=PrinterProfile.query.all(), settings=s, edit=False,
+                           default_printer_id=calc.printer_profile_id,
+                           project_info=dict(data, project=project, spool_err=spool_err))
+
+
+@app.route('/calculation/<int:calc_id>/from-project')
+@login_required
+def calculation_refresh_from_project(calc_id):
+    """Formular einer verknüpften Kalkulation mit aktuellen Projektwerten öffnen (erst Speichern übernimmt)."""
+    from utils.project_calc import merge_filaments, project_calc_data
+    calc = Calculation.query.get_or_404(calc_id)
+    if calc.user_id != current_user.id:
+        abort(403)
+    project = calc.plan_project
+    if not project:
+        flash('Das Projekt dieser Kalkulation existiert nicht mehr.', 'warning')
+        return redirect(url_for('calculation_edit', calc_id=calc.id))
+    s = get_settings()
+    spools, spool_err = _project_spools(s)
+    data = project_calc_data(project, spools)
+    data['filaments'] = merge_filaments(calc.filaments, data['filaments'])
+    data['unassigned_count'] = sum(1 for f in data['filaments'] if f.get('unassigned'))
+    form_calc = _PreFill()
+    for col in Calculation.__table__.columns:
+        setattr(form_calc, col.name, getattr(calc, col.name))
+    form_calc.plan_project = project
+    _apply_project_data(form_calc, data)
+    return render_template('calculation_form.html', calculation=form_calc,
+                           printers=PrinterProfile.query.all(), settings=s, edit=True,
+                           project_info=dict(data, project=project, spool_err=spool_err, refreshed=True))
+
+
 # ── PWA ──────────────────────────────────────────────────────────────────
 
 @app.route('/sw.js')
@@ -962,6 +1040,9 @@ def _save_calculation(calc, form):
             if pf:
                 pf.processed = True
                 pf.calculation_id = None  # will be set after flush
+        project_id = form.get('plan_project_id')
+        if project_id and project_id.isdigit() and db.session.get(PlanProject, int(project_id)):
+            calc.plan_project_id = int(project_id)
 
     calc.job_name = form.get('job_name', '').strip()
     calc.printer_profile_id = form.get('printer_profile_id') or None

@@ -39,6 +39,7 @@
 | 💾 | **Import / Export** | Kalkulationen, Profile und Einstellungen als JSON sichern und wiederherstellen |
 | 👥 | **Benutzerverwaltung** | Admin/User-System mit Login |
 | 🗂️ | **Druckplanung** | Vorab geslicte Druckdateien in Projekten verwalten, Spulen zuordnen, Druckreihenfolge mit wenigen AMS-Wechseln planen |
+| 🧾 | **Kalkulation aus Projekt** | Ein Druckplanungs-Projekt per Klick in eine Kostenkalkulation übernehmen (Zeit, Gramm, Spulenpreise) |
 | 📡 | **Druckerüberwachung** | Laufende Drucke per lokalem MQTT erkennen und Plates automatisch als gedruckt markieren (nur lesend) |
 | 🌙 | **Darkmode** | Hell / Dunkel / System – pro Gerät umschaltbar |
 
@@ -193,7 +194,7 @@ PrintSync läuft als eigenständiger Service (`printsync`) und prüft bei aktivi
 
 ## Druckplanung
 
-Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte Druckdateien – unabhängig von der Kostenkalkulation. Gemeinsam genutzt werden nur Einstellungen, der FTP-Sync und Spoolman.
+Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte Druckdateien. Gemeinsam genutzt werden Einstellungen, der FTP-Sync und Spoolman; aus einem Projekt lässt sich eine Kostenkalkulation erstellen (siehe unten).
 
 ![Druckplanung – Ordneransicht](screenshots/druckplanung-ordner.png)
 ![Druckplanung – Planer](screenshots/druckplanung-planer.png)
@@ -241,6 +242,15 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Alle auswählen / abwählen; „Hinzufügen“ und „Entfernen“ sind nur mit Auswahl aktiv. Projektzugehörigkeit steht an jedem Druck.
 - Ausgabe als Schrittliste: Vorschaubild, Dauer, voraussichtlicher Start/Ende, AMS-Aktion („Ort 4 (Orange PLA) raus, Ort 6 (Lila PLA) rein“), AMS-Belegung danach und eine Begründung pro Schritt. Reicht eine Spule nicht, plant der Planer den Wechsel auf die Ersatzspule ein.
 - Startzustand des AMS kommt per MQTT vom Drucker oder wird manuell gesetzt (4 Slots: Spule – Material und Farbe kommen dann aus Spoolman – oder Material + Farbe).
+
+**Kalkulation aus einem Projekt**
+- In der Projektkarte (Projekt links auswählen) → **Kalkulation erstellen**. Das normale Kalkulationsformular öffnet sich vorbefüllt; gespeichert wird erst mit „Speichern“.
+- Grundlage ist die **geplante Menge**: alle Plates der nicht ausgeblendeten Dateien × Anzahl. Druckzeit und Gewicht werden summiert, Strom und Maschine kommen aus dem Standard-Druckerprofil.
+- Filamente werden **pro zugeordneter Spule** zusammengefasst – Name, Preis und Spulengewicht aus Spoolman. Filamente ohne Zuordnung erscheinen nach Material + Farbe gruppiert mit Preis 0 und der Markierung „ohne Spule“.
+- Die Kalkulation bleibt mit dem Projekt verknüpft: Die Projektkarte zeigt sie mit Endpreis, **Aus Projekt aktualisieren** übernimmt geänderte Plates/Anzahlen/Zuordnungen (von Hand eingetragene Preise nicht zugeordneter Filamente bleiben erhalten). Wird das Projekt gelöscht, bleibt die Kalkulation bestehen.
+
+![Kalkulation aus Projekt](screenshots/kalkulation-aus-projekt.png)
+![Kalkulation aus Projekt – Filamente](screenshots/kalkulation-aus-projekt-filamente.png)
 
 **Nächste Schritte (Handy)**
 - `/plan/jetzt`: laufender Druck und die nächsten Schritte als große Karten – Datei, Projekt, Kommentar, Zeiten, AMS-Wechsel als Checkliste (abgehakt wird im Browser gespeichert) und AMS-Belegung danach.

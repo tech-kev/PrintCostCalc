@@ -30,6 +30,9 @@
                         <a href="{{ url_for('calculation_edit', calc_id=calc.id) }}" class="text-decoration-none fw-medium">
                             {{ calc.job_name or '(Ohne Name)' }}
                         </a>
+                        {% if calc.plan_project_id %}
+                        <i class="bi bi-folder2-open text-body-secondary ms-1" title="Aus Projekt erstellt"></i>
+                        {% endif %}
                     </td>
                     <td>{{ calc.printer_profile.name if calc.printer_profile else '-' }}</td>
                     <td>{{ calc.printing_time_hours }}h {{ calc.printing_time_minutes }}min</td>

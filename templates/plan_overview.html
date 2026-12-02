@@ -99,6 +99,18 @@
                     <button class="btn btn-sm btn-outline-danger" data-action="project-delete" data-id="{{ sel_project.id }}" data-name="{{ sel_project.name }}">
                         <i class="bi bi-trash"></i></button>
                 </div>
+                <div class="border-top mt-2 pt-2">
+                    {% for c in project_calcs %}
+                    <div class="d-flex align-items-center gap-1 small mb-1">
+                        <i class="bi bi-calculator"></i>
+                        <a href="{{ url_for('calculation_edit', calc_id=c.id) }}" class="text-truncate" title="{{ c.job_name }}">{{ c.job_name or 'Kalkulation' }}</a>
+                        <span class="ms-auto fw-semibold text-nowrap">{{ '%.2f'|format(c.total_price or 0) }} {{ settings.currency }}</span>
+                        <a href="{{ url_for('calculation_refresh_from_project', calc_id=c.id) }}" class="btn btn-sm btn-link p-0 ms-1" title="Aus Projekt aktualisieren"><i class="bi bi-arrow-repeat"></i></a>
+                    </div>
+                    {% endfor %}
+                    <a href="{{ url_for('project_new_calc', project_id=sel_project.id) }}" class="btn btn-sm {{ 'btn-outline-secondary' if project_calcs else 'btn-outline-primary' }}">
+                        <i class="bi bi-calculator"></i> {{ 'Weitere Kalkulation' if project_calcs else 'Kalkulation erstellen' }}</a>
+                </div>
             </div>
         </div>
         {% endif %}
