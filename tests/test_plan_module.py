@@ -257,6 +257,43 @@ def test_settings_absence_pause(setup_db, client):
     assert 'pausiert bis 01.01. 12:00' in page and 'Pause ab 05.01. 00:00' in page
 
 
+def test_once_absences_api_settings_and_planner(setup_db, client):
+    from models import Settings, db
+    from utils.plan_view import absences_config, clean_once_absences
+    login(client)
+    assert client.post('/api/plan/absences/once', json={'name': 'Kino', 'from': '2099-01-02T13:00',
+                                                         'until': '2099-01-02T12:00'}).status_code == 400
+    assert client.post('/api/plan/absences/once', json={'from': '2020-01-02T13:00',
+                                                         'until': '2020-01-02T18:00'}).status_code == 400
+    r = client.post('/api/plan/absences/once', json={'name': 'Kino', 'from': '2099-01-02T13:00', 'until': '2099-01-02T18:00'})
+    r = client.post('/api/plan/absences/once', json={'name': '', 'from': '2099-01-01T08:00', 'until': '2099-01-03T10:00',
+                                                     'no_change_before': True})
+    once = r.get_json()['absences']
+    assert [a['name'] for a in once] == ['Abwesend', 'Kino']          # nach Beginn sortiert
+    s = Settings.query.first()
+    db.session.refresh(s)
+    cfg = [a for a in absences_config(s) if a.get('once')]
+    assert cfg[1]['start'] == datetime(2099, 1, 2, 13, 0) and cfg[0]['no_change_before']
+    assert 'onceAbsenceModal' in client.get('/plan/planner').get_data(as_text=True)
+    todo = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'Fr 02.01. 13:00–18:00' in todo and 'Do 01.01. 08:00 – Sa 03.01. 10:00' in todo
+    assert client.delete(f"/api/plan/absences/once/{once[1]['id']}").get_json()['absences'][0]['name'] == 'Abwesend'
+    # Einstellungsformular: Zeilen übernehmen, Ungültiges/Vorbei verwerfen
+    r = client.post('/settings', data={
+        'spoolman_url': '', 'default_markup': '20', 'default_vat': '19', 'currency': '€',
+        'default_prep_cost_per_hour': '15', 'default_postprocessing_cost_per_hour': '15',
+        'ftp_host': '', 'ftp_access_code': '', 'plan_section': '1',
+        'once_id': [once[0]['id'], '', ''], 'once_name': ['Urlaub', 'alt', 'kaputt'],
+        'once_from': ['2099-01-01T08:00', '2020-01-01T08:00', '2099-01-05T10:00'],
+        'once_until': ['2099-01-03T10:00', '2020-01-01T09:00', '2099-01-05T09:00'], 'once_nochange': ['0', '0', '0']})
+    assert r.status_code == 302
+    db.session.refresh(s)
+    assert s.plan_absences_once == [{'id': once[0]['id'], 'name': 'Urlaub', 'from': '2099-01-01T08:00',
+                                     'until': '2099-01-03T10:00', 'no_change_before': False}]
+    assert 'Urlaub' in client.get('/settings').get_data(as_text=True)
+    assert clean_once_absences([{'from': 'x', 'until': ''}], datetime(2026, 1, 1)) == []
+
+
 def test_spoolman_down_module_keeps_working(setup_db, client, monkeypatch):
     import utils.spoolman as sm
 

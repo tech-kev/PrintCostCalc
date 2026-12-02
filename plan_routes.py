@@ -95,6 +95,20 @@ def _wtag(dt):
     return f"{['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'][dt.weekday()]} {dt.strftime('%H:%M')}"
 
 
+@bp.app_template_filter('once_range')
+def _once_range(start, end):
+    """Zeitraum einer einmaligen Abwesenheit: 'Sa 05.12. 13:00–18:00' bzw. über mehrere Tage."""
+    if isinstance(start, str):
+        start, end = view.parse_local_dt(start), view.parse_local_dt(end)
+    if not start or not end:
+        return ''
+    wd = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+    left = f"{wd[start.weekday()]} {start.strftime('%d.%m. %H:%M')}"
+    if end.date() == start.date():
+        return f"{left}–{end.strftime('%H:%M')}"
+    return f"{left} – {wd[end.weekday()]} {end.strftime('%d.%m. %H:%M')}"
+
+
 @bp.app_template_filter('dname')
 def _dname(filename):
     return store.display_name(filename)
@@ -427,6 +441,37 @@ def event_assign(eid):
     store.get_queue().updated_at = store.utcnow()
     db.session.commit()
     return jsonify({'status': 'ok', 'plate_status': plate.status})
+
+
+@bp.route('/api/plan/absences/once', methods=['POST'])
+@login_required
+def once_absence_add():
+    """Einmalige Abwesenheit eintragen (Schnell-Dialog im Planer / auf dem Handy)."""
+    d = _json()
+    s = store.settings()
+    now = view.local_now(s)
+    entry = {'name': d.get('name'), 'from': d.get('from') or now.strftime('%Y-%m-%dT%H:%M'),
+             'until': d.get('until'), 'no_change_before': bool(d.get('no_change_before'))}
+    start, end = view.parse_local_dt(entry['from']), view.parse_local_dt(entry['until'])
+    if not start or not end or end <= start:
+        return jsonify({'error': '„Bis“ muss nach „Von“ liegen.'}), 400
+    if end <= now:
+        return jsonify({'error': 'Der Zeitraum liegt in der Vergangenheit.'}), 400
+    s.plan_absences_once = view.clean_once_absences(list(s.plan_absences_once or []) + [entry], now)
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok', 'absences': s.plan_absences_once})
+
+
+@bp.route('/api/plan/absences/once/<entry_id>', methods=['DELETE'])
+@login_required
+def once_absence_delete(entry_id):
+    s = store.settings()
+    s.plan_absences_once = view.clean_once_absences(
+        [a for a in s.plan_absences_once or [] if str(a.get('id')) != entry_id], view.local_now(s))
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok', 'absences': s.plan_absences_once})
 
 
 @bp.route('/api/plan/replacement', methods=['POST'])

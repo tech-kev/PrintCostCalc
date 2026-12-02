@@ -479,7 +479,7 @@ def settings_page():
 
 
 PLAN_SETTING_KEYS = ['printer_serial', 'mqtt_enabled', 'plan_color_sure', 'plan_color_unsure', 'plan_mode',
-                     'plan_change_minutes', 'plan_change_value_minutes', 'plan_absences',
+                     'plan_change_minutes', 'plan_change_value_minutes', 'plan_absences', 'plan_absences_once',
                      'plan_timezone', 'plan_ams_source']
 
 
@@ -522,6 +522,12 @@ def _save_plan_settings(s, form):
                 absence['pause_until'] = pu.strftime('%Y-%m-%dT%H:%M')
             absences.append(absence)
     s.plan_absences = absences
+    from utils.plan_view import clean_once_absences
+    once_nochange = form.getlist('once_nochange')
+    s.plan_absences_once = clean_once_absences(
+        [{'id': i, 'name': n, 'from': f, 'until': u, 'no_change_before': k < len(once_nochange) and once_nochange[k] == '1'}
+         for k, (i, n, f, u) in enumerate(zip(form.getlist('once_id'), form.getlist('once_name'),
+                                              form.getlist('once_from'), form.getlist('once_until')))], now)
     tz = (form.get('plan_timezone') or 'Europe/Berlin').strip()
     try:
         from zoneinfo import ZoneInfo

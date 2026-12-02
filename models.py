@@ -44,6 +44,9 @@ class Settings(db.Model):
     # Wochenplan: [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': '23:30', 'end': '05:00'}]
     plan_absences = db.Column(db.JSON, default=lambda: [
         {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:00', 'end': '07:00'}])
+    # Einmalig (z. B. ein Nachmittag unterwegs): [{'id', 'name', 'from': '2026-12-05T13:00', 'until': …,
+    # 'no_change_before'}] – lokale Zeit; abgelaufene fallen beim Speichern weg
+    plan_absences_once = db.Column(db.JSON, default=list)
     plan_change_value_minutes = db.Column(db.Float, default=60.0)   # Leerlauf, den ein Spulenwechsel wert ist
     # Zentral festgelegte Nachfüllspulen: {"<spool_id>": <nachfüll_spool_id>} – reicht die Spule nicht,
     # kommt die Nachfüllspule dazu ins AMS (Auto-Nachfüllen) und übernimmt danach

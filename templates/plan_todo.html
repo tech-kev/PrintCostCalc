@@ -15,8 +15,14 @@
 <div class="plan-todo mx-auto">
     <div class="d-flex justify-content-between align-items-center mb-2">
         <h4 class="mb-0"><i class="bi bi-list-check"></i> Nächste Schritte</h4>
-        <a href="{{ url_for('plan.planner') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-list-ol"></i> Planer</a>
+        <div class="d-flex gap-1">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-action="once-absence" title="Einmalige Abwesenheit eintragen"><i class="bi bi-calendar-plus"></i> Weg</button>
+            <a href="{{ url_for('plan.planner') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-list-ol"></i> Planer</a>
+        </div>
     </div>
+    {% set once = d.absences|selectattr('once')|selectattr('end', 'gt', d.now)|list %}
+    {% if once %}<div class="small text-body-secondary mb-2"><i class="bi bi-calendar-event"></i> Abwesend:
+        {% for a in once %}{{ a.name }} {{ a.start|once_range(a.end) }}{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
     <div id="planMessages"></div>
     {% if spool_err %}<div class="alert alert-warning py-2 small"><i class="bi bi-cloud-slash"></i> {{ spool_err }}</div>{% endif %}
 

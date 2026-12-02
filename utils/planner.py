@@ -119,13 +119,22 @@ def without_pause(ws, we, pause_from, pause_until):
 def absence_intervals(now, absences, days=14):
     """Konkrete Abwesenheiten [(beginn, ende, name)] ab dem Vortag, überlappende zusammengefasst.
 
+    Einmalige Abwesenheiten ('once': True) haben konkrete Zeitpunkte als start/end.
     Über Mitternacht gehende Abwesenheiten zählen zum Wochentag ihres Beginns. Während einer
     Pause (pause_from–pause_until) fällt die Abwesenheit weg, angeschnittene Termine werden gekürzt."""
     raw = []
     base = now.date() - timedelta(days=1)
+    horizon = (datetime.combine(base, time()), datetime.combine(base + timedelta(days=days + 2), time()))
+    for a in absences or []:
+        # Einmalig: start/end sind konkrete Zeitpunkte (datetime)
+        if a.get('once') and a.get('start') and a.get('end') and a['end'] > a['start'] \
+                and a['end'] > horizon[0] and a['start'] < horizon[1]:
+            raw.append((a['start'], a['end'], a.get('name') or 'Abwesend'))
     for d in range(days + 2):
         day = base + timedelta(days=d)
         for a in absences or []:
+            if a.get('once'):
+                continue
             start, end = a.get('start'), a.get('end')
             if start is None or end is None or start == end:
                 continue
