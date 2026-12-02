@@ -175,6 +175,7 @@ def auto_match_file(plan_file, spools=None, force=False):
 def assign_spool(filament, spool):
     """Manuelle Zuordnung (oder Bestätigung eines Vorschlags)."""
     if spool is None:
+        filament.backup_spool_id = None
         filament.spoolman_spool_id = None
         filament.spool_location = ''
         filament.match_state = 'keine'
@@ -187,58 +188,162 @@ def assign_spool(filament, spool):
     filament.match_state = 'manuell'
     filament.match_delta_e = round(color_cost(filament.color, spool), 1)
     filament.snapshot_assign = spool_snapshot(spool)
+    if filament.backup_spool_id == spool['id']:
+        filament.backup_spool_id = None
+
+
+def set_backup_spool(filament, spool_id):
+    """Zweitspule (Auto-Nachfüllen im AMS) setzen oder mit None entfernen."""
+    if spool_id and filament.spoolman_spool_id and int(spool_id) != filament.spoolman_spool_id:
+        filament.backup_spool_id = int(spool_id)
+    else:
+        filament.backup_spool_id = None
+
+
+def replacement_overrides():
+    """Manuell festgelegte Wechselspulen {spool_id: ersatz_id}."""
+    out = {}
+    for k, v in (settings().plan_replacements or {}).items():
+        try:
+            out[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def set_replacement_override(spool_id, replacement_id):
+    s = settings()
+    data = dict(s.plan_replacements or {})
+    if replacement_id:
+        data[str(int(spool_id))] = int(replacement_id)
+    else:
+        data.pop(str(int(spool_id)), None)
+    s.plan_replacements = data
 
 
 # ── Berechnete Werte ─────────────────────────────────────────────────────
 
+def open_copies(plate):
+    """Noch zu druckende Exemplare (ohne das, das gerade druckt)."""
+    if plate.status == 'gedruckt':
+        return 0
+    rem = (plate.quantity or 1) - (plate.printed_count or 0) - (1 if plate.status == 'druckt' else 0)
+    return max(0, rem)
+
+
+def queue_capacity(plate):
+    """So viele Plan-Einträge darf eine Plate haben: offene Exemplare + das, das gerade druckt."""
+    return open_copies(plate) + (1 if plate.status == 'druckt' else 0)
+
+
 def plate_is_open(plate):
-    return plate.status in OPEN_STATES
+    return open_copies(plate) > 0
 
 
-def file_stats(pf):
-    plates = pf.plates
-    total = len(plates)
-    done = sum(1 for p in plates if p.status == 'gedruckt')
-    open_plates = [p for p in plates if plate_is_open(p)]
+def _counts(plates):
+    total = sum(p.quantity or 1 for p in plates)
+    done = sum(min(p.printed_count or 0, p.quantity or 1) for p in plates)
     return {
         'total': total,
         'done': done,
         'printing': any(p.status == 'druckt' for p in plates),
-        'rest_s': sum(p.print_seconds for p in open_plates),
-        'rest_g': round(sum(p.weight_g for p in open_plates), 1),
+        'rest_s': sum(open_copies(p) * p.print_seconds for p in plates),
+        'rest_g': round(sum(open_copies(p) * p.weight_g for p in plates), 1),
+        'scrap': sum(p.scrap_count or 0 for p in plates),
     }
+
+
+def file_stats(pf):
+    return _counts(pf.plates)
 
 
 def project_stats(files):
-    total = sum(len(f.plates) for f in files)
-    done = sum(1 for f in files for p in f.plates if p.status == 'gedruckt')
-    printing = any(p.status == 'druckt' for f in files for p in f.plates)
-    open_plates = [p for f in files for p in f.plates if plate_is_open(p)]
-    if total and done == total:
+    plates = [p for f in files for p in f.plates]
+    c = _counts(plates)
+    if c['total'] and c['done'] == c['total']:
         status = 'fertig'
-    elif done or printing or any(p.status == 'abgebrochen' for f in files for p in f.plates):
+    elif c['done'] or c['printing'] or any(p.status == 'abgebrochen' for p in plates):
         status = 'in Arbeit'
     else:
         status = 'offen'
-    return {
-        'total': total, 'done': done, 'printing': printing, 'status': status,
-        'percent': int(round(100 * done / total)) if total else 0,
-        'rest_s': sum(p.print_seconds for p in open_plates),
-        'rest_g': round(sum(p.weight_g for p in open_plates), 1),
-        'files': len(files),
-    }
+    c.update(status=status, percent=int(round(100 * c['done'] / c['total'])) if c['total'] else 0,
+             files=len(files))
+    return c
 
 
-def set_plate_status(plate, status, when=None):
+def _sync_status(plate, when=None):
+    """Status passend zu den Zählern (gedruckt ⇔ alle Exemplare gedruckt)."""
+    qty = plate.quantity or 1
+    if (plate.printed_count or 0) >= qty:
+        if plate.status != 'gedruckt':
+            plate.status = 'gedruckt'
+            plate.status_changed_at = when or utcnow()
+        PlanQueueEntry.query.filter_by(plate_id=plate.id).delete(synchronize_session=False)
+    elif plate.status == 'gedruckt':
+        plate.status = 'offen'
+        plate.status_changed_at = when or utcnow()
+
+
+def _remove_one_entry(plate):
+    """Ein Exemplar ist fertig → einen Plan-Eintrag dieser Plate entfernen (bevorzugt den vordersten)."""
+    entries = (PlanQueueEntry.query.filter_by(plate_id=plate.id)
+               .order_by(PlanQueueEntry.skipped, PlanQueueEntry.position).all())
+    if entries:
+        db.session.delete(entries[0])
+
+
+def set_plate_status(plate, status, when=None, all_copies=False):
+    """Status setzen. 'gedruckt' zählt ein Exemplar (MQTT, Handy) – oder mit all_copies alle."""
     when = when or utcnow()
-    plate.status = status
     plate.status_changed_at = when
+    qty = plate.quantity or 1
     if status == 'druckt':
+        plate.status = 'druckt'
         plate.started_at = when
     elif status == 'gedruckt':
+        plate.printed_count = qty if all_copies else min(qty, (plate.printed_count or 0) + 1)
         plate.printed_at = when
+        plate.status = 'offen'
+        if not all_copies:
+            _remove_one_entry(plate)
+        _sync_status(plate, when)
+    elif status == 'abgebrochen':
+        plate.status = 'abgebrochen'
+        plate.scrap_count = (plate.scrap_count or 0) + 1
     elif status == 'offen':
-        plate.printed_at = None
+        plate.status = 'offen'
+        if (plate.printed_count or 0) >= qty:
+            plate.printed_count = max(0, qty - 1)
+        if not plate.printed_count:
+            plate.printed_at = None
+
+
+def plate_scrap(plate):
+    """Ausschuss: ein gedrucktes Exemplar ist kaputt → zählt nicht mehr, wird neu eingeplant."""
+    plate.scrap_count = (plate.scrap_count or 0) + 1
+    if plate.printed_count:
+        plate.printed_count -= 1
+    _sync_status(plate)
+
+
+def plate_set_counts(plate, quantity=None, printed=None, note=None):
+    if quantity is not None:
+        plate.quantity = max(1, min(999, int(quantity)))
+    if printed is not None:
+        plate.printed_count = max(0, min(plate.quantity or 1, int(printed)))
+    if note is not None:
+        plate.note = note.strip()[:2000]
+    _sync_status(plate)
+    # Mehr Plan-Einträge als offene Exemplare → überzählige entfernen
+    prune_queue_entries(plate)
+
+
+def prune_queue_entries(plate):
+    entries = (PlanQueueEntry.query.filter_by(plate_id=plate.id)
+               .order_by(PlanQueueEntry.skipped.desc(), PlanQueueEntry.position.desc()).all())
+    extra = len(entries) - queue_capacity(plate)
+    for e in entries[:max(0, extra)]:
+        db.session.delete(e)
 
 
 # ── Plan (Queue) ─────────────────────────────────────────────────────────
@@ -253,36 +358,43 @@ def get_queue():
 
 
 def queue_add(plate_ids):
+    """Alle noch nicht eingeplanten Exemplare der Plates in den Plan."""
     q = get_queue()
-    existing = {e.plate_id for e in q.entries}
+    have = {}
+    for e in q.entries:
+        have[e.plate_id] = have.get(e.plate_id, 0) + 1
     pos = max([e.position for e in q.entries] or [0])
     added = 0
-    for pid in plate_ids:
-        if pid in existing:
+    for pid in dict.fromkeys(plate_ids):
+        plate = db.session.get(PlanPlate, pid)
+        if plate is None:
             continue
-        pos += 1
-        db.session.add(PlanQueueEntry(queue=q, plate_id=pid, position=pos))
-        existing.add(pid)
-        added += 1
+        for _ in range(max(0, queue_capacity(plate) - have.get(pid, 0))):
+            pos += 1
+            db.session.add(PlanQueueEntry(queue=q, plate_id=pid, position=pos))
+            added += 1
     q.updated_at = utcnow()
     db.session.commit()
     return added
 
 
-def queue_remove(plate_ids):
+def queue_remove(entry_ids):
     q = get_queue()
     n = PlanQueueEntry.query.filter(PlanQueueEntry.queue_id == q.id,
-                                    PlanQueueEntry.plate_id.in_(list(plate_ids))).delete(synchronize_session=False)
+                                    PlanQueueEntry.id.in_(list(entry_ids))).delete(synchronize_session=False)
     q.updated_at = utcnow()
     db.session.commit()
     return n
 
 
-def queue_set_pin(plate_id, position):
-    """Plate an Position (1-basiert) fixieren oder mit None lösen. Belegte Position → Tausch."""
+def queue_entry(entry_id):
+    return PlanQueueEntry.query.filter_by(id=int(entry_id), queue_id=get_queue().id).first()
+
+
+def queue_set_pin(entry_id, position):
+    """Eintrag an Position (1-basiert) fixieren oder mit None lösen. Belegte Position → Tausch."""
     q = get_queue()
-    entries = {e.plate_id: e for e in q.entries}
-    e = entries.get(plate_id)
+    e = queue_entry(entry_id)
     if e is None:
         return False
     if position is not None:
@@ -291,23 +403,43 @@ def queue_set_pin(plate_id, position):
         if other is not None:
             other.pin_position = e.pin_position
     e.pin_position = position
+    e.skipped = False
     q.updated_at = utcnow()
     db.session.commit()
     return True
 
 
-def queue_set_order(plate_ids):
+def queue_set_skipped(entry_id, skipped):
+    """Überspringen: alle Exemplare der Plate bleiben im Plan, werden aber nicht eingeplant,
+    bis sie zurückgeholt werden (z. B. bei Druckproblemen)."""
+    e = queue_entry(entry_id)
+    if e is None:
+        return False
+    q = get_queue()
+    last = max([x.position for x in q.entries] or [0])
+    for x in [y for y in q.entries if y.plate_id == e.plate_id]:
+        x.skipped = bool(skipped)
+        x.pin_position = None
+        if not skipped:
+            last += 1
+            x.position = last
+    q.updated_at = utcnow()
+    db.session.commit()
+    return True
+
+
+def queue_set_order(entry_ids):
     """Reihenfolge der offenen Einträge übernehmen (z. B. die berechnete), damit der Plan stabil bleibt."""
     q = get_queue()
-    entries = {e.plate_id: e for e in q.entries}
+    entries = {e.id: e for e in q.entries}
     pos = 0
-    for pid in plate_ids:
-        e = entries.get(pid)
+    for eid in entry_ids:
+        e = entries.get(eid)
         if e:
             pos += 1
             e.position = pos
     for e in sorted(q.entries, key=lambda e: e.position):
-        if e.plate_id not in plate_ids:
+        if e.id not in entry_ids:
             pos += 1
             e.position = pos
 
@@ -318,6 +450,13 @@ def filament_resource_key(f):
     if f.spoolman_spool_id and f.match_state in ('auto_sicher', 'auto_unsicher', 'manuell'):
         return f'spool:{f.spoolman_spool_id}'
     return f'mat:{(f.material or "?").upper()}:{norm_hex(f.color) or "------"}'
+
+
+def filament_backup_key(f):
+    """Zweitspule als Ressource – nur zusammen mit einer zugeordneten Hauptspule."""
+    if f.backup_spool_id and filament_resource_key(f).startswith('spool:'):
+        return f'spool:{f.backup_spool_id}'
+    return None
 
 
 def spool_title(sp):
@@ -380,9 +519,17 @@ def refresh_stale_assignments(spools):
     if not spools:
         return 0
     by_id = {sp['id']: sp for sp in spools}
+    cleared = 0
+    for f in (PlanPlateFilament.query.filter(PlanPlateFilament.backup_spool_id.isnot(None)).all()):
+        sp = by_id.get(f.backup_spool_id)
+        if sp is None or sp.get('archived'):
+            f.backup_spool_id = None
+            cleared += 1
     stale = stale_filaments(by_id)
     if not stale:
-        return 0
+        if cleared:
+            db.session.commit()
+        return cleared
     s = settings()
     by_plate = {}
     for f in stale:
@@ -416,13 +563,26 @@ def refresh_stale_assignments(spools):
 
 
 def forecast_by_spool(plates, spool_by_id, spools, unsure):
-    """Prognose pro Spule: Gramm aller gegebenen (offenen) Plates gegen remaining_weight."""
+    """Prognose pro Spule: Gramm aller gegebenen (offenen) Plates × offene Exemplare gegen remaining_weight.
+
+    Mit Zweitspule geht, was die Hauptspule nicht mehr hat, auf die Zweitspule."""
     need = {}
+    backups = {}
     for plate in plates:
+        n = open_copies(plate)
         for f in plate.filaments:
             key = filament_resource_key(f)
             if key.startswith('spool:'):
-                need[key] = need.get(key, 0.0) + (f.used_g or 0.0)
+                need[key] = need.get(key, 0.0) + (f.used_g or 0.0) * n
+                bkey = filament_backup_key(f)
+                if bkey:
+                    backups.setdefault(key, bkey)
+    for key, bkey in backups.items():
+        rem = resource_info(key, spool_by_id).get('remaining')
+        if rem is not None and need.get(key, 0) > rem:
+            need[bkey] = need.get(bkey, 0.0) + need[key] - rem
+            need[key] = rem
+    overrides = replacement_overrides()
     rows = []
     for key, g in need.items():
         info = resource_info(key, spool_by_id)
@@ -430,7 +590,9 @@ def forecast_by_spool(plates, spool_by_id, spools, unsure):
         row = {'key': key, 'info': info, 'needed': round(g, 1), 'remaining': rem,
                'ok': None if rem is None else g <= rem + 1e-6, 'replacement': None}
         if rem is not None and g > rem + 1e-6 and info.get('spool'):
-            row['replacement'] = find_replacement(info['spool'], g - rem, spools, unsure=unsure)
+            fixed = spool_by_id.get(overrides.get(info['spool_id']))
+            row['replacement'] = fixed or find_replacement(info['spool'], g - rem, spools, unsure=unsure)
+            row['replacement_fixed'] = bool(fixed)
         rows.append(row)
     rows.sort(key=lambda r: (r['ok'] is not False, r['info']['label']))
     return rows

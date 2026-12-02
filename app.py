@@ -32,6 +32,16 @@ login_manager.login_message_category = 'warning'
 
 import plan_routes  # noqa: E402
 
+
+@app.url_defaults
+def _static_cache_buster(endpoint, values):
+    """?v=<Änderungszeit> an statische Dateien hängen – nach Updates lädt der Browser neues JS/CSS."""
+    if endpoint == 'static' and 'filename' in values and 'v' not in values:
+        try:
+            values['v'] = int(os.stat(os.path.join(app.static_folder, values['filename'])).st_mtime)
+        except OSError:
+            pass
+
 plan_routes.register(app)
 
 
@@ -492,13 +502,15 @@ def _save_plan_settings(s, form):
     s.plan_change_minutes = max(0.0, _float(form.get('plan_change_minutes'), 5))
     s.plan_change_value_minutes = max(1.0, _float(form.get('plan_change_value_minutes'), 60))
     absences = []
-    for name, days, start, end in zip(form.getlist('abs_name'), form.getlist('abs_days'),
-                                      form.getlist('abs_start'), form.getlist('abs_end')):
+    nochange = form.getlist('abs_nochange')
+    for i, (name, days, start, end) in enumerate(zip(form.getlist('abs_name'), form.getlist('abs_days'),
+                                                     form.getlist('abs_start'), form.getlist('abs_end'))):
         start, end = _hhmm(start, None), _hhmm(end, None)
         day_list = sorted({int(d) for d in (days or '').split(',') if d.strip().isdigit() and 0 <= int(d) < 7})
         if start and end and start != end and day_list:
             absences.append({'name': (name or '').strip()[:40] or 'Abwesend', 'days': day_list,
-                             'start': start, 'end': end})
+                             'start': start, 'end': end,
+                             'no_change_before': i < len(nochange) and nochange[i] == '1'})
     s.plan_absences = absences
     tz = (form.get('plan_timezone') or 'Europe/Berlin').strip()
     try:

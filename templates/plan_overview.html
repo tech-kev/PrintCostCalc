@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, plate_img with context %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, plate_img, plate_edit_button, copies_badge with context %}
 {% block title %}Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -23,7 +23,7 @@
             </button>
         </div>
         {% set qs = '&filter=' ~ flt %}
-        {% macro project_item(row, qs) %}
+        {% macro project_item(row, qs, finish) %}
             {% set p = row.project %}{% set st = row.stats %}
             <a href="?p={{ p.id }}{{ qs }}" class="list-group-item list-group-item-action plan-project {{ 'active' if project_sel == p.id|string }}"
                data-drop-project="{{ p.id }}">
@@ -38,6 +38,7 @@
                     <div class="progress-bar {{ 'bg-success' if st.status == 'fertig' else 'bg-accent' }}" style="width: {{ st.percent }}%"></div>
                 </div>
                 <div class="small text-body-secondary mt-1">{{ st.done }}/{{ st.total }} Plates{% if st.rest_s %} · Rest {{ st.rest_s|dauer }} · {{ '%.0f'|format(st.rest_g) }} g{% endif %}</div>
+                {% if finish.get(p.id) and st.status != 'fertig' %}<div class="small mt-1"><i class="bi bi-flag-fill text-success"></i> fertig ca. {{ finish[p.id]|wtag }} ({{ finish[p.id].strftime('%d.%m.') }}) <span class="text-body-secondary">laut Plan</span></div>{% endif %}
             </a>
         {% endmacro %}
         <div class="list-group shadow-sm" id="projectList">
@@ -55,13 +56,13 @@
                 {% set st = data.unsorted.stats %}
                 <div class="small text-body-secondary mt-1">{{ data.unsorted.open_files }} offen{% if st.rest_s %} · Rest {{ st.rest_s|dauer }} · {{ '%.0f'|format(st.rest_g) }} g{% endif %}</div>
             </a>
-            {% for row in data.projects %}{{ project_item(row, qs) }}{% endfor %}
+            {% for row in data.projects %}{{ project_item(row, qs, finish) }}{% endfor %}
         </div>
         {% if data.done_projects %}
         <details class="mt-2" {{ 'open' if sel_project and sel_project.id in data.done_projects|map(attribute='project.id')|list }}>
             <summary class="small text-body-secondary">Fertige Projekte ({{ data.done_projects|length }})</summary>
             <div class="list-group shadow-sm mt-1">
-                {% for row in data.done_projects %}{{ project_item(row, qs) }}{% endfor %}
+                {% for row in data.done_projects %}{{ project_item(row, qs, finish) }}{% endfor %}
             </div>
         </details>
         {% endif %}
@@ -177,13 +178,21 @@
                             {% endif %}
                             <div class="flex-grow-1 min-w-0">
                                 <div class="d-flex justify-content-between align-items-center gap-1">
-                                    <span class="small fw-medium">{% if pf.plates|length > 1 %}Plate {{ plate.plate_index }}{% else %}&nbsp;{% endif %}</span>
+                                    <span class="small fw-medium d-flex align-items-center gap-1">{% if pf.plates|length > 1 %}Plate {{ plate.plate_index }}{% endif %}
+                                        {{ copies_badge(plate) }}
+                                        {{ plate_edit_button(plate, name ~ (' – Plate ' ~ plate.plate_index if pf.plates|length > 1 else '')) }}</span>
                                     <div class="dropdown">
                                         <button class="btn btn-link p-0 text-decoration-none" data-bs-toggle="dropdown" title="Status ändern">{{ status_badge(plate.status) }} <i class="bi bi-caret-down-fill small text-body-secondary"></i></button>
                                         <ul class="dropdown-menu dropdown-menu-end">
                                             {% for stv in ['offen', 'gedruckt', 'abgebrochen'] %}
-                                            <li><button class="dropdown-item {{ 'active' if plate.status == stv }}" data-action="plate-status" data-plate-id="{{ plate.id }}" data-value="{{ stv }}">{{ STATUS_LABELS[stv][0] }}</button></li>
+                                            <li><button class="dropdown-item {{ 'active' if plate.status == stv }}" data-action="plate-status" data-plate-id="{{ plate.id }}" data-value="{{ stv }}">{{ STATUS_LABELS[stv][0] }}{{ ' (alle)' if stv == 'gedruckt' and (plate.quantity or 1) > 1 }}</button></li>
                                             {% endfor %}
+                                            <li><hr class="dropdown-divider"></li>
+                                            {% if (plate.quantity or 1) > 1 and plate.status != 'gedruckt' %}
+                                            <li><button class="dropdown-item" data-action="plate-count" data-plate-id="{{ plate.id }}" data-value="printed"><i class="bi bi-plus-lg"></i> 1 Exemplar gedruckt</button></li>
+                                            {% endif %}
+                                            <li><button class="dropdown-item" data-action="plate-count" data-plate-id="{{ plate.id }}" data-value="scrap"
+                                                        data-confirm="Ausschuss: ein gedrucktes Exemplar zählt nicht mehr und wird neu eingeplant. Fortfahren?"><i class="bi bi-trash3"></i> Ausschuss (neu drucken)</button></li>
                                         </ul>
                                     </div>
                                 </div>
@@ -195,6 +204,7 @@
                                 <div class="d-flex flex-wrap gap-1 mt-1">
                                     {% for f in plate.filaments %}{{ filament_chip(f, spool_by_id) }}{% endfor %}
                                 </div>
+                                {% if plate.note %}<div class="small mt-1 text-body-secondary"><i class="bi bi-chat-left-text"></i> {{ plate.note }}</div>{% endif %}
                             </div>
                         </div>
                         {% endfor %}

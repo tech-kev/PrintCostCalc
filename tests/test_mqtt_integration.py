@@ -138,6 +138,8 @@ def state(flask_app):
     from models import WorkerState, db
     with flask_app.app_context():
         st = db.session.get(WorkerState, 1)
+        if st is None:          # Dienst hat seinen Zustand noch nicht geschrieben → weiter warten
+            return None, '', {}
         db.session.refresh(st)
         return st.mqtt_status, st.mqtt_error, dict(st.printer_state or {})
 

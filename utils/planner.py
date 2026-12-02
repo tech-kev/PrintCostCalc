@@ -42,6 +42,10 @@ HIGH_POSITION_WEIGHT = 2.0
 URGENT_VIOLATION = 1e6
 # Modus "wechsel": Gesamtdauer nur als Gleichstandsregel (100 h ≈ 0,04 Einlagen)
 TIME_TIEBREAK_PER_S = 1e-7
+# Spulenwechsel direkt vor einer Abwesenheit mit "keine Wechsel davor" (z. B. morgens vor der Arbeit):
+# Zusatzkosten je Einlage – weich, damit der Planer notfalls trotzdem wechselt
+NOCHANGE_PENALTY = 1.5
+NOCHANGE_LOOKBACK = timedelta(hours=2)
 # Bewertungsbudget der lokalen Suche: ~EVAL_WORK / Anzahl Plates Simulationen.
 # Fest statt zeitbasiert, damit das Ergebnis auf jedem Rechner gleich ist.
 EVAL_WORK = 320000
@@ -58,13 +62,14 @@ class Item:
     preview: str = None
     meta: dict = field(default_factory=dict)
     pin: int = None                      # feste Position (0-basiert) oder None
+    backups: dict = field(default_factory=dict)   # {hauptspule: zweitspule} – beide gleichzeitig im AMS
 
 
 @dataclass
 class Config:
     mode: str = 'wechsel'                # 'wechsel' | 'nacht' (= Abwesenheiten nutzen)
     now: datetime = None
-    # [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': time, 'end': time}]
+    # [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': time, 'end': time, 'no_change_before': bool}]
     absences: list = field(default_factory=list)
     change_s: int = 300
     change_value_s: int = 3600          # so viel Leerlauf ist ein Spulenwechsel wert
@@ -126,6 +131,23 @@ def absence_intervals(now, absences, days=14):
     return out
 
 
+def nochange_zones(now, absences, days=14):
+    """Zeiträume direkt vor Abwesenheiten mit 'no_change_before' (z. B. morgens vor der Arbeit):
+    vom Ende der vorherigen Abwesenheit (höchstens 2 h zurück) bis zum Beginn. [(von, bis, name)]"""
+    flagged = [a for a in absences or [] if a.get('no_change_before')]
+    if not flagged:
+        return []
+    every = absence_intervals(now, absences, days)
+    starts = {iv for iv in absence_intervals(now, flagged, days)}
+    out = []
+    for ws, we, name in starts:
+        prev_end = max([e for s0, e, _ in every if e <= ws] or [ws - NOCHANGE_LOOKBACK])
+        zs = max(prev_end, ws - NOCHANGE_LOOKBACK)
+        if zs < ws:
+            out.append((zs, ws, name))
+    return sorted(out)
+
+
 # ── Simulation (KTNS) ────────────────────────────────────────────────────
 
 class Problem:
@@ -147,6 +169,10 @@ class Problem:
                       for a, b, _ in self.windows if b > self.now]
         self.win_names = [n for a, b, n in self.windows if b > self.now]
         self.win_starts = [a for a, _ in self.win_s]
+        horizon = max(7, sum(self.durations) // 86400 + 7)
+        self.zones_s = [((a - self.now).total_seconds(), (b - self.now).total_seconds(), n)
+                        for a, b, n in nochange_zones(self.now, config.absences, days=horizon) if b > self.now]
+        self.zone_starts = [z[0] for z in self.zones_s]
         if config.mode == 'nacht':
             self.time_weight = 1.0 / max(60, int(config.change_value_s or 3600))
         else:
@@ -201,6 +227,9 @@ class Problem:
         swaps = 0
         steps = [] if record else None
         ins_counts = []
+        zones = self.zones_s
+        before = [] if zones else None      # AMS vor jedem Schritt
+        ins_det = [] if zones else None     # [(slot, alt, neu)] je Schritt
         cost = 0.0
         seen_normal = False
         urgent, high = self.urgent, self.high
@@ -216,6 +245,11 @@ class Problem:
                 cost += HIGH_POSITION_WEIGHT * pos
             actions = [] if record else None
             n_in = 0
+            prev_need = needs[pos - 1] if pos else ()
+            if zones:
+                before.append(list(slots))
+                det = []
+                ins_det.append(det)
             for r in need:
                 if r in slots:
                     continue
@@ -243,13 +277,17 @@ class Problem:
                             tie = 1
                         else:
                             tie = 2
-                        key = (-far, tie, sl)
+                        # dann eine Spule, die der vorige Schritt nicht nutzt (so lässt sich der
+                        # Wechsel bei Bedarf vorziehen, z. B. auf den Abend vor der Arbeit)
+                        key = (-far, tie, cur in prev_need, sl)
                         if best_key is None or key < best_key:
                             best_key, target, best_nu = key, sl, nu
                     if record:
                         actions.append({'type': 'out', 'slot': target, 'res': slots[target],
                                         'next_use': best_nu})
                     swaps += 1
+                if zones:
+                    det.append((target, slots[target], r))
                 slots[target] = r
                 insertions += 1
                 n_in += 1
@@ -261,6 +299,10 @@ class Problem:
                               'ams_after': list(slots)})
         cost += insertions
 
+        moves = []
+        if zones:
+            moves, penalty, ins_counts = self._avoid_zone_changes(needs, before, ins_det, ins_counts, order)
+            cost += penalty
         if self.win_s or record:
             timeline, _ = self._timeline(order, ins_counts)
             makespan = timeline[-1][1] if timeline else 0.0
@@ -271,9 +313,67 @@ class Problem:
         cost += self.time_weight * makespan
         if not record:
             return cost
+        # Vorgezogene Wechsel in die Schrittdetails übernehmen
+        for k, t, slot in moves:
+            moved = [a for a in steps[k]['actions'] if a['slot'] == slot]
+            steps[k]['actions'] = [a for a in steps[k]['actions'] if a['slot'] != slot]
+            for a in moved:
+                a['moved_from'] = k
+            steps[t]['actions'].extend(moved)
+            new = next(a['res'] for a in moved if a['type'] == 'in')
+            for t2 in range(t, k):
+                steps[t2]['ams_after'][slot] = new
         base = self.now
         return {'cost': cost, 'insertions': insertions, 'swaps': swaps, 'steps': steps,
                 'timeline': [(base + timedelta(seconds=a), base + timedelta(seconds=b)) for a, b in timeline]}
+
+    def _zone_at(self, t):
+        """Index der "keine Wechsel"-Zone, in der t liegt, sonst None."""
+        k = bisect_right(self.zone_starts, t) - 1
+        if k >= 0 and self.zones_s[k][1] > t:
+            return k
+        return None
+
+    def _avoid_zone_changes(self, needs, before, ins_det, ins_counts, order):
+        """Wechsel, die in eine "keine Wechsel"-Zone fallen, auf einen früheren Schritt vorziehen
+        (die Spule kommt dann schon z. B. am Vorabend rein). Was sich nicht vorziehen lässt, kostet
+        NOCHANGE_PENALTY je Einlage. Rückgabe: Verschiebungen [(k, t, slot)], Strafkosten, Einlagen je Schritt."""
+        ins_counts = list(ins_counts)
+        timeline, _ = self._timeline(order, ins_counts)
+        moves = []
+        change_s = self.config.change_s
+
+        def change_in_zone(k, n):
+            # Gewechselt wird direkt vor dem Start (Wechselzeit), nicht erst beim Start
+            return self._zone_at(timeline[k][0] - max(1, change_s * n)) is not None
+
+        for k in range(len(order)):
+            if not ins_det[k] or not change_in_zone(k, ins_counts[k]):
+                continue
+            for slot, old, new in ins_det[k]:
+                t = k - 1
+                target = None
+                while t >= 0:
+                    if (old is not None and old in needs[t]) or new in before[t]:
+                        break
+                    if not change_in_zone(t, ins_counts[t] + 1):
+                        target = t
+                        break
+                    t -= 1
+                if target is None:
+                    continue
+                moves.append((k, target, slot))
+                ins_counts[k] -= 1
+                ins_counts[target] += 1
+                for t2 in range(target + 1, k + 1):
+                    before[t2][slot] = new
+        penalty = 0.0
+        if moves:
+            timeline, _ = self._timeline(order, ins_counts)
+        for k in range(len(order)):
+            if ins_counts[k] and change_in_zone(k, ins_counts[k]):
+                penalty += NOCHANGE_PENALTY * ins_counts[k]
+        return moves, penalty, ins_counts
 
     def _window_at(self, t):
         """Index der Abwesenheit, in der t liegt (beginn ≤ t < ende), sonst None."""
@@ -539,6 +639,21 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         base += [i for i in range(len(plannable)) if i not in base]
     order, _ = optimize(problem, base)
 
+    # Gramm je Schritt; mit Zweitspule geht, was die Hauptspule nicht mehr hat, auf die Zweitspule
+    pos_grams = [dict(plannable[idx].grams) for idx in order]
+    used = {}
+    for pos, idx in enumerate(order):
+        for prim, back in (plannable[idx].backups or {}).items():
+            rem = (resources.get(prim) or {}).get('remaining')
+            g = pos_grams[pos].get(prim, 0.0)
+            if rem is None or g <= 0:
+                continue
+            take = min(g, max(0.0, rem - used.get(prim, 0.0)))
+            pos_grams[pos][prim] = take
+            pos_grams[pos][back] = pos_grams[pos].get(back, 0.0) + g - take
+        for k, g in pos_grams[pos].items():
+            used[k] = used.get(k, 0.0) + g
+
     # Spulen, die laut Prognose nicht reichen → Ersatzspule ab dem Schritt einplanen
     substitutions = {}
     warnings = []
@@ -551,11 +666,11 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
             continue
         cum = 0.0
         for pos, idx in enumerate(order):
-            g = plannable[idx].grams.get(key, 0.0) if key in plannable[idx].resources else 0.0
+            g = pos_grams[pos].get(key, 0.0) if key in plannable[idx].resources else 0.0
             if g <= 0:
                 continue
             if cum + g > rem + 1e-6:
-                needed = sum(plannable[i].grams.get(key, 0.0) for i in order[pos:])
+                needed = sum(pos_grams[p2].get(key, 0.0) for p2 in range(pos, len(order)))
                 repl = replacement_for(key, needed) if replacement_for else None
                 label = info.get('label', key)
                 if pos == 0:
@@ -592,7 +707,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         it = plannable[idx]
         for r in it.resources:
             key = substitutions.get((pos, r), r)
-            grams[key] = grams.get(key, 0.0) + it.grams.get(r, 0.0)
+            grams[key] = grams.get(key, 0.0) + pos_grams[pos].get(r, 0.0)
     gram_rows = []
     for key, g in sorted(grams.items(), key=lambda kv: res_info.get(kv[0], {}).get('label', kv[0])):
         info = res_info.get(key, {})
@@ -710,6 +825,16 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             else:
                 reasons.append(f'{name} raus, weil erst wieder in Schritt {a["next_use"] + 1} gebraucht')
         for a in ins:
+            if a.get('moved_from') is not None:
+                mk = a['moved_from']
+                z = None
+                for t_chk in (tl[mk][0], tl[mk][0] - max(1, config.change_s)):
+                    z = problem._zone_at(t_chk) if problem.zones_s else None
+                    if z is not None:
+                        break
+                zname = problem.zones_s[z][2] if z is not None else 'der Abwesenheit'
+                reasons.append(f'{_res_name(res_info, a["res"])} schon jetzt rein, damit vor {zname} '
+                               f'(Schritt {a["moved_from"] + 1}) kein Wechsel nötig ist')
             if a['res'] in replaced:
                 reasons.append(f'{_res_name(res_info, a["res"])} als Ersatz für '
                                f'{_res_name(res_info, replaced[a["res"]])}, die nicht mehr reicht')
@@ -724,6 +849,9 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             elif shared:
                 names = ' + '.join(_res_short(res_info, r) for r in shared)
                 reasons.append(f'nach Schritt {pos}, weil {names} schon im AMS ist')
+        for prim, back in (it.backups or {}).items():
+            reasons.append(f'{_res_name(res_info, back)} als Zweitspule zu {_res_name(res_info, prim)} im AMS '
+                           f'(füllt automatisch nach, wenn die erste leer ist)')
         if it.pin is not None:
             reasons.append(f'fixiert an Position {pos + 1}')
         if it.priority == 'dringend':
@@ -735,6 +863,11 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
         if ti['through']:
             reasons.append(f'läuft während {" + ".join(dict.fromkeys(ti["through"]))} durch '
                            f'({fmt_duration(it.duration_s)})')
+        z = (problem._zone_at(tl[pos][0] - max(1, config.change_s * shown_ins[pos]))
+             if problem.zones_s else None)
+        if z is not None and any(a['type'] == 'in' and a.get('moved_from') is None for a in actions):
+            warns.append(f'Spulenwechsel direkt vor {problem.zones_s[z][2]} – ließ sich nicht vorziehen '
+                         f'(Slot wird vorher noch gebraucht) oder eine andere Reihenfolge wäre deutlich schlechter')
         unassigned = [r for r in st['need'] if not res_info.get(r, {}).get('assigned', True)]
         if unassigned:
             warns.append('nicht zugeordnet: ' + ', '.join(_res_text(res_info, r) for r in unassigned))

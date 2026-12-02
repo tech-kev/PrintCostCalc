@@ -210,6 +210,9 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Dateien per Drag & Drop (Desktop) oder über das Kartenmenü (Handy) verschieben; Priorität pro Datei überschreibt die des Projekts.
 - Suche und Filter mit Anzahl: offen, gedruckt, alle, unsicher zugeordnet, nicht mehr auf dem Drucker, ausgeblendet. Gedruckte Dateien bleiben sichtbar (Filter „Gedruckt“), es gibt kein automatisches Archiv. Dateien, die nie gedruckt werden sollen (z. B. Kalibrierungen), lassen sich **ausblenden**. „Unsortiert“ zeigt nur offene Dateien und deren Restzeit; fertige Projekte stehen eingeklappt unter der Projektliste. Dateien, die vom Drucker verschwinden, bleiben im Tool und bekommen einen Hinweis.
 - Plate-Status manuell setzbar (offen / gedruckt / abgebrochen). „Neu einlesen“ lädt eine Datei erneut per FTP (nur lesend) und parst sie.
+- Pro Plate: **Anzahl** (z. B. 10× drucken), gedruckte Exemplare, **Ausschuss** (ein Exemplar ist kaputt/fehlgeschlagen → wird neu eingeplant) und ein **Kommentar**, der im Planer und auf dem Handy erscheint.
+- Sind alle offenen Exemplare eines Projekts eingeplant, zeigt die Projektliste den voraussichtlichen Fertigstellungszeitpunkt.
+- Nicht zuordenbare Drucke (z. B. Kalibrierungen) lassen sich als erledigt ausblenden; interne Kalibrierdrucke (`auto_cali…`) werden automatisch ignoriert.
 - Bestehende Drucker-Dateien aus älteren Versionen werden nach dem Update einmalig per FTP neu eingelesen, sobald der Drucker erreichbar ist.
 
 **Spulen-Zuordnung**
@@ -218,6 +221,8 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Jede Zuordnung ist per Klick auf den Farbpunkt korrigierbar. Die Auswahl zeigt nur Spulen mit passendem Material (andere per Schalter) und markiert Refills (SpoolDesk-Feld `refill`). Für Refills ohne Nummer zeigt der Dialog, ob noch eine freie Leerspule des passenden Typs (Standard bzw. ABS/ASA, Logik wie [SpoolDesk](https://github.com/tech-kev/spooldesk)) da ist. Vorschläge bevorzugen angebrochene Spulen mit Ort und genug Rest.
 - Wird eine zugeordnete Spule in Spoolman archiviert oder gelöscht, ordnet PrintCostCalc das Filament über die Orte im Dateinamen neu zu. Klappt das nicht, bleibt es offen und wird manuell zugeordnet.
 - Nutzen zwei Slicer-Farbslots dieselbe Spule, erklärt das der Hover-Text des Farbpunkts.
+- **Zweitspule:** Pro Filament lässt sich eine zweite Spule festlegen. Beide liegen dann gleichzeitig im AMS (Auto-Nachfüllen), was die erste nicht mehr hat, rechnet der Planer der zweiten an.
+- Die Spulensuche findet Ort, Spoolman-ID (`#12`), Name, Hersteller, Material, Farbe und „refill“ – jedes Suchwort am Wortanfang („29“ findet Ort 29, nicht „1290 g“).
 - Bezeichnungen kommen aus Spoolman (z. B. „Ort 53 (Matte Latte Brown PLA)“).
 - Beim Zuordnen und beim Druckstart wird eine Momentaufnahme der Spule gespeichert und neben den Live-Werten aus Spoolman angezeigt (Abweichungen markiert).
 - Prognose: Gramm aller offenen Plates gegen das Restgewicht jeder Spule, mit Ersatzvorschlag (gleiches Spoolman-Filament, sonst gleiches Material + ähnliche Farbe, anderer Ort, genug Rest).
@@ -228,13 +233,19 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Ressourcen sind einzelne Spulen; 1 AMS mit 4 Slots, keine externe Spule. Plates mit mehr als 4 Spulen werden als „nicht planbar“ markiert.
 - Wechselstrategie KTNS (die Spule, die am spätesten oder nie wieder gebraucht wird, fliegt raus), Reihenfolge per Greedy + lokaler Suche (deterministisch, < 2 s für 50 Plates). „Dringend“ steht immer vorne, „hoch“ weit vorne.
 - **Abwesenheiten** (Wochenplan, z. B. Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr): Ein Druck startet nur, wenn jemand da ist (Spulenwechsel inklusive). Endet er während einer Abwesenheit, steht der Drucker bis zu deren Ende – der Ablauf zeigt diesen Leerlauf. Im Modus „Abwesenheiten nutzen“ minimiert der Planer Spulenwechsel und Leerlauf gemeinsam; lange Drucke landen so von selbst in der Nacht bzw. während der Arbeit, kurze passen davor.
-- **Fixieren:** Per Pin-Knopf bleibt eine Plate fest an ihrer Position (mit ↑/↓ verschiebbar); der Planer sortiert nur den Rest.
+- **Keine Wechsel vor einer Abwesenheit** (Option je Abwesenheit, z. B. morgens vor der Arbeit): Der Planer legt die Spule schon vorher ein (z. B. am Vorabend, wenn der Slot frei ist) oder wählt eine andere Reihenfolge. Geht das nicht sinnvoll, wechselt er trotzdem – mit Hinweis.
+- **Fixieren:** Per Pin-Knopf (in der Liste oder im Ablauf) bleibt ein Druck fest an seiner Position (mit ↑/↓ verschiebbar); der Planer sortiert nur den Rest.
+- Plates mit Anzahl > 1 stehen einmal pro offenem Exemplar im Plan (1/10, 2/10 …) und lassen sich einzeln fixieren oder entfernen.
+- Reicht eine Spule nicht, ist die **Wechselspule** im Hinweis wählbar (sonst automatisch; eine Zweitspule wird bevorzugt).
+- Alle auswählen / abwählen; „Hinzufügen“ und „Entfernen“ sind nur mit Auswahl aktiv. Projektzugehörigkeit steht an jedem Druck.
 - Ausgabe als Schrittliste: Vorschaubild, Dauer, voraussichtlicher Start/Ende, AMS-Aktion („Ort 4 (Orange PLA) raus, Ort 6 (Lila PLA) rein“), AMS-Belegung danach und eine Begründung pro Schritt. Reicht eine Spule nicht, plant der Planer den Wechsel auf die Ersatzspule ein.
 - Startzustand des AMS kommt per MQTT vom Drucker oder wird manuell gesetzt (4 Slots: Spule – Material und Farbe kommen dann aus Spoolman – oder Material + Farbe).
 
 **Nächste Schritte (Handy)**
-- `/plan/jetzt`: laufender Druck und die nächsten Schritte als große Karten – Datei, Zeiten, AMS-Wechsel als Checkliste (abgehakt wird im Browser gespeichert) und AMS-Belegung danach.
-- Falls der Drucker nichts meldet: „Gestartet“ (übernimmt bei manuellem AMS die Belegung nach dem Schritt), „Fertig“, „Abgebrochen“ und „Als gedruckt markieren“.
+- `/plan/jetzt`: laufender Druck und die nächsten Schritte als große Karten – Datei, Projekt, Kommentar, Zeiten, AMS-Wechsel als Checkliste (abgehakt wird im Browser gespeichert) und AMS-Belegung danach.
+- Aufklappbar oben: alle **benötigten Spulen** für den Plan zum Abhaken („vorbereitet“); neu dazugekommene erscheinen wieder offen.
+- **Überspringen** (z. B. bei Druckproblemen): Die Plate wandert unter „Übersprungen“, der Planer rechnet sofort ohne sie; im Planer per „Wieder einplanen“ zurückholen.
+- Falls der Drucker nichts meldet: „Gestartet“ (übernimmt bei manuellem AMS die Belegung nach dem Schritt), „Fertig“ (+1 Exemplar), „Abgebrochen“ (zählt als Ausschuss, bleibt eingeplant) und „Als gedruckt markieren“.
 
 ### Druckerüberwachung (MQTT)
 

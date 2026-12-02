@@ -280,12 +280,14 @@ def test_heuristic_matches_brute_force(seed):
                       priority=rnd.choice(['normal'] * 6 + ['hoch', 'dringend'])) for i in range(n)]
         initial = rnd.sample(cols + [None, None, 'unknown:3'], 4)
         cfg = Config(now=datetime(2026, 12, 1, rnd.randint(0, 23), 0), mode=rnd.choice(['wechsel', 'nacht']),
-                     absences=rnd.choice([[], [NIGHT], [NIGHT, WORK]]), change_s=300)
+                     absences=rnd.choice([[], [NIGHT], [NIGHT, WORK], [NIGHT, dict(WORK, no_change_before=True)]]),
+                     change_s=300)
         if rnd.random() < 0.3:
             items[rnd.randrange(n)].pin = rnd.randrange(n)
         _, heur = optimize(Problem(items, initial, cfg), base_order=list(range(n)))
         _, exact = brute_force(Problem(items, initial, cfg))
-        assert heur == pytest.approx(exact), (seed, n)
+        # Gleich gut bis auf die reine Gleichstandsregel (Zeit im Modus "wechsel": 0,01 ≈ 28 h)
+        assert heur <= exact + 0.01, (seed, n, heur, exact)
 
 
 def _big(seed=5, n=50):
@@ -305,3 +307,71 @@ def test_50_plates_under_2_seconds_and_deterministic(mode):
     assert took < 2.0, f'{took:.2f}s'
     r2 = plan(_big(), {}, [None] * 4, cfg())
     assert r1['order'] == r2['order'] and r1['cost'] == r2['cost']
+
+
+# ── Keine Wechsel vor der Arbeit ─────────────────────────────────────────
+
+def test_no_change_before_work_moves_change_to_evening():
+    """Morgens vor der Arbeit kein Spulenwechsel: Blau kommt schon abends vor dem Nachtdruck rein."""
+    work = dict(WORK, no_change_before=True)
+    items = [it('nacht', 'Rot', h=6), it('arbeit', 'Blau', h=9)]
+    cfg = Config(now=datetime(2026, 12, 1, 22, 0), mode='nacht', absences=[NIGHT, work], change_s=300)
+    r = plan(items, dict(RES), ['Rot', None, None, None], cfg, base_order=['nacht', 'arbeit'])
+    assert r['order'] == ['nacht', 'arbeit']
+    # Blau kommt in Schritt 1 mit rein (Slot frei), morgens keine Aktion
+    assert 'Blau' in ins_of(r['steps'][0])
+    assert not r['steps'][1]['actions']
+    assert not r['steps'][1]['warnings']
+
+
+def test_no_change_before_work_preloads_instead_of_swapping_in_the_morning():
+    work = dict(WORK, no_change_before=True)
+    # AMS voll; der Nachtdruck braucht Rot, morgens Blau → Gelb (nicht mehr gebraucht) fliegt schon abends raus
+    items = [it('nacht', 'Rot', h=6), it('arbeit', 'Blau', h=9)]
+    cfg = Config(now=datetime(2026, 12, 1, 22, 0), mode='nacht', absences=[NIGHT, work], change_s=300)
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg, base_order=['nacht', 'arbeit'])
+    s0, s1 = r['steps']
+    assert ins_of(s0) == ['Blau'] and not s1['actions']
+    assert any('schon jetzt rein, damit vor Arbeit (Schritt 2) kein Wechsel nötig ist' in x for x in s0['reasons'])
+
+
+def test_no_change_before_work_falls_back_with_warning():
+    """Alle 4 Slots werden nachts gebraucht → der Wechsel morgens ist unvermeidbar, mit Hinweis."""
+    work = dict(WORK, no_change_before=True)
+    items = [it('nacht', 'Rot', 'Gelb', 'Grün', 'Lila', h=6), it('arbeit', 'Blau', h=9)]
+    items[0].pin, items[1].pin = 0, 1
+    cfg = Config(now=datetime(2026, 12, 1, 22, 0), mode='nacht', absences=[NIGHT, work], change_s=300)
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg)
+    s1 = r['steps'][1]
+    assert ins_of(s1) == ['Blau']
+    assert any('Spulenwechsel direkt vor Arbeit' in w for w in s1['warnings'])
+
+
+# ── Zweitspule (Auto-Nachfüllen) ─────────────────────────────────────────
+
+def test_backup_spool_is_loaded_together_and_takes_the_rest():
+    res = dict(RES)
+    res['Rot'] = dict(res['Rot'], remaining=25)
+    res['Blau'] = dict(res['Blau'], remaining=1000)
+    a = it('A', 'Rot', grams=10)
+    b = Item(id='B', label='B', duration_s=3600, resources=['Rot', 'Blau'], grams={'Rot': 50},
+             backups={'Rot': 'Blau'})
+    r = plan([a, b], res, [None] * 4, Config(now=NOW), base_order=['A', 'B'],
+             replacement_for=lambda k, n: pytest.fail('keine Ersatzspule nötig'))
+    assert not r['warnings']
+    grams = {g['resource']: g['needed'] for g in r['totals']['grams']}
+    assert grams == {'Rot': 25, 'Blau': 35}
+    step_b = next(s for s in r['steps'] if s['id'] == 'B')
+    assert {'Rot', 'Blau'} <= set(step_b['ams_after'])
+    assert any('als Zweitspule' in x for x in step_b['reasons'])
+
+
+def test_change_just_before_work_start_counts_as_morning_change():
+    """Ohne Vorziehen: A endet ~05:36, Wechsel 5 min → Start vor 05:50 – der Wechsel läge morgens."""
+    work = dict(WORK, no_change_before=True)
+    items = [it('A', 'Rot', h=8.6), it('B', 'Blau', h=9)]
+    items[0].pin, items[1].pin = 0, 1
+    cfg = Config(now=datetime(2026, 12, 1, 21, 0), mode='nacht', absences=[NIGHT, work], change_s=300)
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg)
+    assert ins_of(r['steps'][0]) == ['Blau'], 'Blau schon abends einlegen'
+    assert not r['steps'][1]['actions'] and r['steps'][1]['start'] == datetime(2026, 12, 2, 5, 41)

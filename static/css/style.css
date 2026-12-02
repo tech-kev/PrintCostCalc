@@ -441,3 +441,13 @@ div:not(.section-disabled) {
     opacity: 0.5;
     text-decoration: line-through;
 }
+.plan-spool-new {
+    background-color: rgba(var(--bs-warning-rgb), 0.12);
+}
+details > summary.card-body {
+    cursor: pointer;
+    list-style: none;
+}
+details > summary.card-body::-webkit-details-marker {
+    display: none;
+}
