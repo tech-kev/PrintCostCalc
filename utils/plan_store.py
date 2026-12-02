@@ -149,7 +149,8 @@ def auto_match_file(plan_file, spools=None, force=False):
         fils = [f for f in plate.filaments if force or f.match_state != 'manuell']
         if not fils:
             continue
-        res = match_filaments([{'key': f.id, 'material': f.material, 'color': f.color} for f in fils],
+        res = match_filaments([{'key': f.id, 'material': f.material, 'color': f.color, 'used_g': f.used_g}
+                               for f in fils],
                               spools, locations, sure=s.plan_color_sure or 10.0,
                               unsure=s.plan_color_unsure or 25.0)
         for f in fils:
@@ -228,14 +229,6 @@ def project_stats(files):
     }
 
 
-def maybe_archive_file(pf):
-    """Sind alle Plates gedruckt, wird die Datei archiviert (sie bleibt auf dem Drucker)."""
-    if pf.plates and all(p.status == 'gedruckt' for p in pf.plates) and not pf.archived:
-        pf.archived = True
-        return True
-    return False
-
-
 def set_plate_status(plate, status, when=None):
     when = when or utcnow()
     plate.status = status
@@ -246,7 +239,6 @@ def set_plate_status(plate, status, when=None):
         plate.printed_at = when
     elif status == 'offen':
         plate.printed_at = None
-    maybe_archive_file(plate.file)
 
 
 # ── Plan (Queue) ─────────────────────────────────────────────────────────
@@ -286,6 +278,24 @@ def queue_remove(plate_ids):
     return n
 
 
+def queue_set_pin(plate_id, position):
+    """Plate an Position (1-basiert) fixieren oder mit None lösen. Belegte Position → Tausch."""
+    q = get_queue()
+    entries = {e.plate_id: e for e in q.entries}
+    e = entries.get(plate_id)
+    if e is None:
+        return False
+    if position is not None:
+        position = max(1, int(position))
+        other = next((x for x in q.entries if x.pin_position == position and x is not e), None)
+        if other is not None:
+            other.pin_position = e.pin_position
+    e.pin_position = position
+    q.updated_at = utcnow()
+    db.session.commit()
+    return True
+
+
 def queue_set_order(plate_ids):
     """Reihenfolge der offenen Einträge übernehmen (z. B. die berechnete), damit der Plan stabil bleibt."""
     q = get_queue()
@@ -310,6 +320,15 @@ def filament_resource_key(f):
     return f'mat:{(f.material or "?").upper()}:{norm_hex(f.color) or "------"}'
 
 
+def spool_title(sp):
+    """Anzeigename einer Spule aus Spoolman, z. B. 'Matte Latte Brown PLA'."""
+    name = (sp.get('filament_name') or sp.get('name') or f"Spule #{sp.get('id')}").strip()
+    mat = (sp.get('material') or '').strip()
+    if mat and mat.upper() not in name.upper():
+        name = f'{name} {mat}'
+    return name
+
+
 def resource_info(key, spool_by_id):
     if key.startswith('spool:'):
         sid = int(key.split(':')[1])
@@ -318,21 +337,82 @@ def resource_info(key, spool_by_id):
             colors = sp.get('colors') or []
             col = colors[0] if colors else norm_hex(sp.get('color_hex'))
             loc = str(sp.get('location') or '')
-            cname = color_name(col)
-            name = f'{cname} {sp.get("material") or ""}'.strip()
-            return {'label': f'Ort {loc} ({name})' if loc else f'Spule #{sid} ({name})',
-                    'name': cname, 'short': loc or f'#{sid}', 'color': col, 'colors': colors,
+            title = spool_title(sp)
+            short_name = (sp.get('filament_name') or sp.get('name') or f'Spule #{sid}').strip()
+            gone = bool(sp.get('archived'))
+            label = f'Ort {loc} ({title})' if loc else f'{title} (ohne Ort)'
+            if gone:
+                label += ' – archiviert'
+            return {'label': label, 'name': short_name, 'short': loc or f'#{sid}', 'color': col, 'colors': colors,
                     'material': sp.get('material') or '', 'location': loc, 'spool_id': sid,
-                    'remaining': sp.get('remaining_weight'), 'assigned': True, 'spool': sp}
-        return {'label': f'Spule #{sid}', 'name': f'Spule #{sid}', 'short': f'#{sid}', 'color': '',
-                'colors': [], 'material': '', 'location': '', 'spool_id': sid, 'remaining': None,
-                'assigned': True}
+                    'remaining': sp.get('remaining_weight'), 'assigned': True, 'spool': sp,
+                    'archived': gone, 'refill': sp.get('refill')}
+        return {'label': f'Spule #{sid} (nicht mehr in Spoolman)', 'name': f'Spule #{sid}', 'short': f'#{sid}',
+                'color': '', 'colors': [], 'material': '', 'location': '', 'spool_id': sid, 'remaining': None,
+                'assigned': True, 'archived': True}
     _, mat, col = key.split(':', 2)
     col = '' if col == '------' else col
     cname = color_name(col) if col else 'unbekannte Farbe'
-    return {'label': f'{cname} {mat} (nicht zugeordnet)', 'name': cname, 'short': '?', 'color': col,
+    return {'label': f'≈ {cname} {mat} (nicht zugeordnet)', 'name': f'≈ {cname}', 'short': '?', 'color': col,
             'colors': [col] if col else [], 'material': mat, 'location': '', 'spool_id': None,
             'remaining': None, 'assigned': False}
+
+
+def stale_filaments(spool_by_id):
+    """Filamente offener Plates, deren zugeordnete Spule archiviert oder aus Spoolman verschwunden ist."""
+    out = []
+    q = (PlanPlateFilament.query.join(PlanPlate).join(PlanFile)
+         .filter(PlanPlate.status.in_(OPEN_STATES + ('druckt',)),
+                 PlanPlateFilament.spoolman_spool_id.isnot(None)))
+    for f in q.all():
+        sp = spool_by_id.get(f.spoolman_spool_id)
+        if sp is None or sp.get('archived'):
+            out.append(f)
+    return out
+
+
+def refresh_stale_assignments(spools):
+    """Weggefallene Spulen neu zuordnen (über die Orte im Dateinamen, wie beim Einlesen).
+
+    Klappt das nicht (z. B. ohne Ort im Namen oder Ort leer), bleibt die Zuordnung offen –
+    das Filament erscheint dann als "nicht zugeordnet"/"Vorschlag" und wird manuell zugeordnet.
+    Nur mit vollständiger Spulenliste aufrufen (Spoolman erreichbar). Gibt die Anzahl zurück."""
+    if not spools:
+        return 0
+    by_id = {sp['id']: sp for sp in spools}
+    stale = stale_filaments(by_id)
+    if not stale:
+        return 0
+    s = settings()
+    by_plate = {}
+    for f in stale:
+        by_plate.setdefault(f.plate, []).append(f)
+    for plate, fils in by_plate.items():
+        locations = parse_locations(plate.file.printer_file.filename)
+        res = match_filaments([{'key': f.id, 'material': f.material, 'color': f.color, 'used_g': f.used_g}
+                               for f in fils], spools, locations, sure=s.plan_color_sure or 10.0,
+                              unsure=s.plan_color_unsure or 25.0)
+        for f in fils:
+            r = res.get(f.id) or {}
+            old = f.spoolman_spool_id
+            if r.get('spool_id') is not None:
+                f.match_state = r['state']
+                f.spoolman_spool_id = r['spool_id']
+                f.spool_location = r['location']
+                f.match_delta_e = r['delta_e']
+                f.snapshot_assign = spool_snapshot(by_id.get(r['spool_id']))
+                f.suggestions = []
+            else:
+                f.match_state = r.get('state') or 'keine'
+                f.spoolman_spool_id = None
+                f.spool_location = ''
+                f.match_delta_e = None
+                f.snapshot_assign = None
+                f.suggestions = r.get('suggestions') or []
+            logger.info("Druckplanung: Spule #%s weggefallen – Filament %s jetzt %s (%s)",
+                        old, f.id, f.spoolman_spool_id, f.match_state)
+    db.session.commit()
+    return len(stale)
 
 
 def forecast_by_spool(plates, spool_by_id, spools, unsure):

@@ -136,9 +136,11 @@ Beim ersten Aufruf erscheint automatisch der **Setup-Assistent** zur Erstellung 
 | **Seriennummer** | Seriennummer des Druckers (für MQTT) | — |
 | **Druckerüberwachung aktiv** | Laufende Drucke per MQTT erkennen | Aus |
 | **Farbabstand sicher / unsicher** | ΔE2000-Schwellen für die automatische Spulenzuordnung | 10 / 25 |
-| **Planer-Modus** | „Wenig Wechsel“ oder „Wenig Wechsel + lange Drucke über Nacht“ | Wenig Wechsel |
-| **Nachtfenster, Nachtdruck min., Wechselzeit** | Parameter des Nachtmodus | 22:00–07:00, 6 h, 5 min |
-| **Zeitzone** | Für Nachtfenster und Start-/Endzeiten | Europe/Berlin |
+| **Planer-Modus** | „Wenig Wechsel“ oder „Wenig Wechsel + Abwesenheiten nutzen“ | Wenig Wechsel |
+| **Zeit pro Spulenwechsel** | Wechselzeit auf der Zeitachse | 5 min |
+| **1 Wechsel ist so viel Leerlauf wert** | Abwägung Spulenwechsel ↔ Stillstand im Modus „Abwesenheiten nutzen“ | 60 min |
+| **Abwesenheiten (Wochenplan)** | Zeiten ohne Plattenwechsel, je Name, Wochentage, „ab“ (spätester Start), „bis“ (wieder da) | Nacht 23:00–07:00 täglich |
+| **Zeitzone** | Für Abwesenheiten und Start-/Endzeiten | Europe/Berlin |
 
 Alle Einstellungen (inkl. Druckplanung) sind im JSON-Export/-Import enthalten.
 
@@ -196,7 +198,9 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 ![Druckplanung – Ordneransicht](screenshots/druckplanung-ordner.png)
 ![Druckplanung – Planer](screenshots/druckplanung-planer.png)
 ![Druckplanung – Spule zuordnen](screenshots/druckplanung-zuordnung.png)
+![Druckplanung – Abwesenheiten (Wochenplan)](screenshots/druckplanung-abwesenheiten.png)
 <img src="screenshots/druckplanung-mobil-dunkel.png" width="300" alt="Druckplanung – Handy, Darkmode">
+<img src="screenshots/druckplanung-naechste-schritte.png" width="300" alt="Druckplanung – Nächste Schritte (Handy)">
 
 > Die Screenshots zeigen Demo-Daten (synthetische Dateien, `tests/demo/seed_app.py`) mit einer lokalen Spoolman-Testinstanz und dem Drucker-Simulator `tests/demo/printer_sim.py`.
 
@@ -204,14 +208,18 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Neue Dateien aus dem FTP-Sync erscheinen automatisch unter „Unsortiert“ – pro Datei mit allen geslicten Plates (Vorschaubild, Zeit, Gramm, Filamente mit Farbpunkt und Ort-Nummer).
 - Projekte (Ordner) mit Priorität (normal/hoch/dringend), Fortschrittsbalken, Restzeit, Rest-Gramm und Status (offen / in Arbeit / fertig).
 - Dateien per Drag & Drop (Desktop) oder über das Kartenmenü (Handy) verschieben; Priorität pro Datei überschreibt die des Projekts.
-- Suche, Filter (offen, gedruckt, unsicher zugeordnet, nicht mehr auf dem Drucker) und Archiv. Sind alle Plates einer Datei gedruckt, wird sie archiviert – auf dem Drucker bleibt sie liegen. Dateien, die vom Drucker verschwinden, bleiben im Tool und bekommen einen Hinweis.
+- Suche und Filter mit Anzahl: offen, gedruckt, alle, unsicher zugeordnet, nicht mehr auf dem Drucker, ausgeblendet. Gedruckte Dateien bleiben sichtbar (Filter „Gedruckt“), es gibt kein automatisches Archiv. Dateien, die nie gedruckt werden sollen (z. B. Kalibrierungen), lassen sich **ausblenden**. „Unsortiert“ zeigt nur offene Dateien und deren Restzeit; fertige Projekte stehen eingeklappt unter der Projektliste. Dateien, die vom Drucker verschwinden, bleiben im Tool und bekommen einen Hinweis.
 - Plate-Status manuell setzbar (offen / gedruckt / abgebrochen). „Neu einlesen“ lädt eine Datei erneut per FTP (nur lesend) und parst sie.
 - Bestehende Drucker-Dateien aus älteren Versionen werden nach dem Update einmalig per FTP neu eingelesen, sobald der Drucker erreichbar ist.
 
 **Spulen-Zuordnung**
 - Dateinamen wie `11+1+49_name.gcode.3mf`: Die Zahlen sind Spoolman-**Orte** (location). Die Reihenfolge ist egal – die Zuordnung ist ein optimales Matching nach Material (muss passen) und Farbabstand (CIEDE2000). Ergebnis: **sicher** oder deutlich markiert **unsicher**.
 - Ohne Zahlen im Namen wird nichts automatisch zugeordnet; es gibt bis zu 3 Vorschläge zum Bestätigen.
-- Jede Zuordnung ist per Klick auf den Farbpunkt korrigierbar. Beim Zuordnen und beim Druckstart wird eine Momentaufnahme der Spule gespeichert und neben den Live-Werten aus Spoolman angezeigt (Abweichungen markiert).
+- Jede Zuordnung ist per Klick auf den Farbpunkt korrigierbar. Die Auswahl zeigt nur Spulen mit passendem Material (andere per Schalter) und markiert Refills (SpoolDesk-Feld `refill`). Für Refills ohne Nummer zeigt der Dialog, ob noch eine freie Leerspule des passenden Typs (Standard bzw. ABS/ASA, Logik wie [SpoolDesk](https://github.com/tech-kev/spooldesk)) da ist. Vorschläge bevorzugen angebrochene Spulen mit Ort und genug Rest.
+- Wird eine zugeordnete Spule in Spoolman archiviert oder gelöscht, ordnet PrintCostCalc das Filament über die Orte im Dateinamen neu zu. Klappt das nicht, bleibt es offen und wird manuell zugeordnet.
+- Nutzen zwei Slicer-Farbslots dieselbe Spule, erklärt das der Hover-Text des Farbpunkts.
+- Bezeichnungen kommen aus Spoolman (z. B. „Ort 53 (Matte Latte Brown PLA)“).
+- Beim Zuordnen und beim Druckstart wird eine Momentaufnahme der Spule gespeichert und neben den Live-Werten aus Spoolman angezeigt (Abweichungen markiert).
 - Prognose: Gramm aller offenen Plates gegen das Restgewicht jeder Spule, mit Ersatzvorschlag (gleiches Spoolman-Filament, sonst gleiches Material + ähnliche Farbe, anderer Ort, genug Rest).
 - Spoolman wird **nur gelesen**. Ist es nicht erreichbar, funktioniert das Modul weiter und zeigt einen Hinweis.
 
@@ -219,9 +227,14 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Links „Verfügbar“ (offene Plates nach Projekt), rechts „Im Plan“ – per Knöpfen, Checkboxen oder Drag & Drop; auf dem Handy als zwei Reiter. Der Plan wird gespeichert, gedruckte Plates erscheinen als erledigt.
 - Ressourcen sind einzelne Spulen; 1 AMS mit 4 Slots, keine externe Spule. Plates mit mehr als 4 Spulen werden als „nicht planbar“ markiert.
 - Wechselstrategie KTNS (die Spule, die am spätesten oder nie wieder gebraucht wird, fliegt raus), Reihenfolge per Greedy + lokaler Suche (deterministisch, < 2 s für 50 Plates). „Dringend“ steht immer vorne, „hoch“ weit vorne.
-- Modus „Wenig Wechsel + lange Drucke über Nacht“: Der Druck, der in das Nachtfenster läuft, soll mindestens X Stunden dauern.
+- **Abwesenheiten** (Wochenplan, z. B. Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr): Ein Druck startet nur, wenn jemand da ist (Spulenwechsel inklusive). Endet er während einer Abwesenheit, steht der Drucker bis zu deren Ende – der Ablauf zeigt diesen Leerlauf. Im Modus „Abwesenheiten nutzen“ minimiert der Planer Spulenwechsel und Leerlauf gemeinsam; lange Drucke landen so von selbst in der Nacht bzw. während der Arbeit, kurze passen davor.
+- **Fixieren:** Per Pin-Knopf bleibt eine Plate fest an ihrer Position (mit ↑/↓ verschiebbar); der Planer sortiert nur den Rest.
 - Ausgabe als Schrittliste: Vorschaubild, Dauer, voraussichtlicher Start/Ende, AMS-Aktion („Ort 4 (Orange PLA) raus, Ort 6 (Lila PLA) rein“), AMS-Belegung danach und eine Begründung pro Schritt. Reicht eine Spule nicht, plant der Planer den Wechsel auf die Ersatzspule ein.
-- Startzustand des AMS kommt per MQTT vom Drucker oder wird manuell gesetzt (4 Slots: Spule oder Material + Farbe).
+- Startzustand des AMS kommt per MQTT vom Drucker oder wird manuell gesetzt (4 Slots: Spule – Material und Farbe kommen dann aus Spoolman – oder Material + Farbe).
+
+**Nächste Schritte (Handy)**
+- `/plan/jetzt`: laufender Druck und die nächsten Schritte als große Karten – Datei, Zeiten, AMS-Wechsel als Checkliste (abgehakt wird im Browser gespeichert) und AMS-Belegung danach.
+- Falls der Drucker nichts meldet: „Gestartet“ (übernimmt bei manuellem AMS die Belegung nach dem Schritt), „Fertig“, „Abgebrochen“ und „Als gedruckt markieren“.
 
 ### Druckerüberwachung (MQTT)
 

@@ -1,12 +1,12 @@
 """Aufbereitung der Druckplanung für die Oberfläche (Ordneransicht und Planer)."""
 from datetime import datetime, timedelta, timezone
-from datetime import time as dtime
 
 from models import PlanFile, PlanPlate, PlanProject, PrinterFile, db
 from utils import plan_store as store
 from utils.colors import delta_e, norm_hex
 from utils.plan_match import material_key
 from utils.planner import Config, Item, fmt_duration, parse_hhmm, plan
+from utils.spoolman import reel_summary
 
 try:
     from zoneinfo import ZoneInfo
@@ -44,17 +44,27 @@ def spool_map(spools):
 # ── Ordneransicht ────────────────────────────────────────────────────────
 
 FILTERS = {
-    'alle': 'Alle',
     'offen': 'Offen',
     'gedruckt': 'Gedruckt',
+    'alle': 'Alle',
     'unsicher': 'Unsicher zugeordnet',
     'fehlt': 'Nicht mehr auf Drucker',
+    'ausgeblendet': 'Ausgeblendet',
 }
 
 
+def file_is_open(pf):
+    return any(store.plate_is_open(p) or p.status == 'druckt' for p in pf.plates) or not pf.plates
+
+
 def file_matches_filter(pf, flt):
+    """Ausgeblendete Dateien erscheinen nur unter "Ausgeblendet"."""
+    if flt == 'ausgeblendet':
+        return pf.archived
+    if pf.archived:
+        return False
     if flt == 'offen':
-        return any(store.plate_is_open(p) or p.status == 'druckt' for p in pf.plates) or not pf.plates
+        return file_is_open(pf)
     if flt == 'gedruckt':
         return any(p.status == 'gedruckt' for p in pf.plates)
     if flt == 'unsicher':
@@ -65,24 +75,28 @@ def file_matches_filter(pf, flt):
     return True
 
 
-def overview(project_sel='alle', flt='offen', show_archive=False):
+def overview(project_sel='alle', flt='offen'):
     projects = PlanProject.query.order_by(PlanProject.sort_order, PlanProject.id).all()
     files = (PlanFile.query.join(PrinterFile)
              .order_by(PlanFile.sort_order, PrinterFile.modified_at.desc().nullslast(), PlanFile.id.desc()).all())
-    active_files = [f for f in files if not f.archived]
+    visible = [f for f in files if not f.archived]
     proj_rows = []
     for p in projects:
-        if p.archived and not show_archive:
-            continue
-        pfiles = [f for f in files if f.project_id == p.id and f.archived == bool(show_archive)]
-        stats = store.project_stats([f for f in files if f.project_id == p.id])
-        proj_rows.append({'project': p, 'stats': stats, 'count': len(pfiles)})
-    unsorted_files = [f for f in files if f.project_id is None]
-    unsorted = {'stats': store.project_stats(unsorted_files),
-                'count': len([f for f in unsorted_files if f.archived == bool(show_archive)])}
+        pfiles = [f for f in visible if f.project_id == p.id]
+        stats = store.project_stats(pfiles)
+        proj_rows.append({'project': p, 'stats': stats,
+                          'open_files': sum(1 for f in pfiles if f.plates and file_is_open(f)),
+                          'count': sum(1 for f in pfiles if file_matches_filter(f, flt))})
+    # Aktive Projekte oben, fertige darunter (einklappbar)
+    active_rows = [r for r in proj_rows if r['stats']['status'] != 'fertig' or not r['stats']['total']]
+    done_rows = [r for r in proj_rows if r not in active_rows]
+    unsorted_files = [f for f in visible if f.project_id is None]
+    unsorted_open = [f for f in unsorted_files if file_is_open(f)]
+    unsorted = {'stats': store.project_stats(unsorted_open), 'open_files': len(unsorted_open)}
+    all_open = [f for f in visible if file_is_open(f)]
 
     if project_sel == 'unsortiert':
-        sel_files = unsorted_files
+        sel_files = [f for f in files if f.project_id is None]
     elif project_sel not in (None, '', 'alle'):
         try:
             pid = int(project_sel)
@@ -91,14 +105,18 @@ def overview(project_sel='alle', flt='offen', show_archive=False):
         sel_files = [f for f in files if f.project_id == pid]
     else:
         sel_files = files
-    # Archivansicht zeigt nur archivierte Dateien, die normale Ansicht nur aktive
-    shown = [f for f in sel_files if f.archived == bool(show_archive) and file_matches_filter(f, flt)]
+    shown = [f for f in sel_files if file_matches_filter(f, flt)]
+    pending = [f for f in files if f.needs_reparse and f.on_printer]
     return {
-        'projects': proj_rows,
+        'projects': active_rows,
+        'done_projects': done_rows,
+        'all_projects': proj_rows,
         'unsorted': unsorted,
-        'all_stats': store.project_stats(active_files),
+        'all_stats': store.project_stats(all_open),
+        'all_open_files': len(all_open),
         'files': shown,
-        'pending_reparse': sum(1 for f in files if f.needs_reparse),
+        'pending_reparse': pending,
+        'filter_counts': {k: sum(1 for f in sel_files if file_matches_filter(f, k)) for k in FILTERS},
     }
 
 
@@ -178,6 +196,19 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
     return keys, trays, source
 
 
+def absences_config(settings):
+    """Abwesenheiten aus den Einstellungen (Strings) → planner.Config.absences (time-Objekte)."""
+    out = []
+    for a in settings.plan_absences or []:
+        start = parse_hhmm(a.get('start'), None)
+        end = parse_hhmm(a.get('end'), None)
+        days = [int(d) for d in (a.get('days') or []) if str(d).isdigit() and 0 <= int(d) < 7]
+        if start is None or end is None or start == end or not days:
+            continue
+        out.append({'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days, 'start': start, 'end': end})
+    return out
+
+
 def build_planner(settings, worker_state, spools, spool_err):
     q = store.get_queue()
     entries = sorted(q.entries, key=lambda e: e.position)
@@ -202,8 +233,11 @@ def build_planner(settings, worker_state, spools, spool_err):
             grams[key] = grams.get(key, 0.0) + (f.used_g or 0.0)
         items.append(Item(id=plate.id, label=plate_label(plate), duration_s=plate.print_seconds,
                           resources=res_keys, grams=grams, priority=store.effective_priority(plate.file),
-                          meta={'plate': plate}))
+                          meta={'plate': plate, 'entry': e},
+                          pin=(e.pin_position - 1) if e.pin_position else None))
 
+    # Spulen, die Plates im Plan brauchen (nur liegen im AMS zählt nicht) – nicht als Ersatz verwenden
+    needed_spool_ids = {r.get('spool_id') for r in resources.values() if r.get('spool_id')}
     init_keys, trays, ams_source = initial_ams(settings, worker_state, resources, spool_by_id)
 
     now = local_now(settings)
@@ -215,14 +249,21 @@ def build_planner(settings, worker_state, spools, spool_err):
             now = now + timedelta(minutes=int(job['mc_remaining_time']))
         except (TypeError, ValueError):
             pass
+    else:
+        # Ohne MQTT: manuell gestarteter Druck → Ende aus Startzeit + Druckdauer schätzen
+        for e in printing:
+            p = e.plate
+            if p.started_at:
+                end = to_local(p.started_at, settings) + timedelta(seconds=p.print_seconds or 0)
+                now = max(now, end)
 
     cfg = Config(
         mode='nacht' if settings.plan_mode == 'nacht' else 'wechsel',
         now=now,
-        night_start=parse_hhmm(settings.plan_night_start, dtime(22, 0)),
-        night_end=parse_hhmm(settings.plan_night_end, dtime(7, 0)),
-        night_min_s=int((settings.plan_night_min_hours or 0) * 3600),
+        absences=absences_config(settings),
         change_s=int((settings.plan_change_minutes or 0) * 60),
+        change_value_s=int((settings.plan_change_value_minutes if settings.plan_change_value_minutes is not None
+                            else 60) * 60),
     )
     unsure = settings.plan_color_unsure or 25.0
 
@@ -231,9 +272,8 @@ def build_planner(settings, worker_state, spools, spool_err):
         sp = info.get('spool')
         if not sp:
             return None
-        used_ids = {r.get('spool_id') for r in resources.values() if r.get('spool_id')}
         from utils.plan_match import find_replacement
-        rep = find_replacement(sp, needed_g, spools, unsure=unsure, exclude_ids=used_ids)
+        rep = find_replacement(sp, needed_g, spools, unsure=unsure, exclude_ids=needed_spool_ids)
         if not rep:
             return None
         new_key = f'spool:{rep["id"]}'
@@ -261,9 +301,13 @@ def build_planner(settings, worker_state, spools, spool_err):
                                         plate_label(p)))
         g['rest_s'] = sum(p.print_seconds for p in g['plates'])
 
+    plan_spool_ids = [r.get('spool_id') for r in result['resources'].values() if r.get('spool_id')]
+    reels = reel_summary(spools, plan_spool_ids)
     return {
         'result': result,
         'resources': result['resources'],
+        'reels': reels,
+        'absences': cfg.absences,
         'groups': group_list,
         'available_count': len(avail),
         'open_entries': open_entries,

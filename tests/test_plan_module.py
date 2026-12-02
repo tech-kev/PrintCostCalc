@@ -22,7 +22,7 @@ def fake_spoolman(monkeypatch, spool_list):
     """Spoolman wird nur gelesen – im Test liefert get_spools die aufgezeichnete Antwort."""
     import utils.spoolman as sm
     sm.clear_cache()
-    monkeypatch.setattr(sm, 'get_spools', lambda url: [dict(s) for s in spool_list])
+    monkeypatch.setattr(sm, 'get_spools', lambda url, include_archived=False: [dict(s) for s in spool_list])
     yield
     sm.clear_cache()
 
@@ -91,14 +91,22 @@ def test_mark_presence(setup_db):
     assert a.on_printer and not b.on_printer
 
 
-def test_all_printed_archives_file(setup_db):
+def test_all_printed_stays_visible_under_filter_gedruckt(setup_db):
     from utils.plan_store import set_plate_status
+    from utils.plan_view import overview
     pf = add_file('zwei.gcode.3mf', [{'index': 1, 'prediction': 1, 'weight': 1, 'filaments': [fil(1, '#000000')]},
                                      {'index': 2, 'prediction': 1, 'weight': 1, 'filaments': [fil(1, '#000000')]}])
     set_plate_status(pf.plates[0], 'gedruckt')
-    assert not pf.archived
     set_plate_status(pf.plates[1], 'gedruckt')
-    assert pf.archived and pf.plates[1].printed_at
+    assert not pf.archived and pf.plates[1].printed_at, 'kein automatisches Archiv mehr'
+    assert [f.id for f in overview('alle', 'gedruckt')['files']] == [pf.id]
+    assert overview('alle', 'offen')['files'] == []
+    data = overview('unsortiert', 'offen')
+    assert data['unsorted']['open_files'] == 0 and data['unsorted']['stats']['rest_s'] == 0
+    # Manuell ausgeblendet → nur noch unter "Ausgeblendet"
+    pf.archived = True
+    assert overview('alle', 'gedruckt')['files'] == []
+    assert [f.id for f in overview('alle', 'ausgeblendet')['files']] == [pf.id]
 
 
 def login(client):
@@ -113,8 +121,9 @@ def test_pages_and_api(setup_db, client):
     add_file('2+6_drache.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 20,
                                        'filaments': [fil(1, '#F4D03F', 10), fil(2, '#7B3FA0', 10)]}])
     login(client)
-    for url in ['/plan', '/plan?filter=alle', '/plan?filter=unsicher', '/plan?filter=fehlt&archiv=1',
-                '/plan?p=unsortiert', '/plan/planner', '/settings']:
+    for url in ['/plan', '/plan?filter=alle', '/plan?filter=unsicher', '/plan?filter=fehlt',
+                '/plan?filter=ausgeblendet', '/plan?filter=gedruckt', '/plan?p=unsortiert', '/plan/planner',
+                '/plan/jetzt', '/settings']:
         assert client.get(url).status_code == 200, url
 
     r = client.post('/api/plan/projects', json={'name': 'Deko', 'priority': 'hoch'})
@@ -136,13 +145,27 @@ def test_pages_and_api(setup_db, client):
     assert r.get_json()['count'] == 2
     html = client.get('/plan/planner').get_data(as_text=True)
     assert 'Ablauf' in html and 'Spuleneinlagen' in html
+    html = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'Nächste Schritte' in html and 'Gestartet' in html and 'Slot 1 rein' in html
     plate_id = pf.plates[0].id
+    other_id = next(e.plate_id for e in PlanQueueEntry.query.all() if e.plate_id != plate_id)
+    # Fixieren: Plate an Position 2, Lösen
+    assert client.post('/api/plan/queue', json={'action': 'pin', 'plate_id': plate_id, 'position': 2}).status_code == 200
+    assert PlanQueueEntry.query.filter_by(plate_id=plate_id).one().pin_position == 2
+    client.get('/plan/planner')
+    order = [e.plate_id for e in sorted(PlanQueueEntry.query.all(), key=lambda e: e.position)]
+    assert order == [other_id, plate_id]
+    assert client.post('/api/plan/queue', json={'action': 'pin_move', 'plate_id': plate_id, 'dir': 'up'}).status_code == 200
+    assert PlanQueueEntry.query.filter_by(plate_id=plate_id).one().pin_position == 1
+    assert 'fixiert' in client.get('/plan/planner').get_data(as_text=True)
+    assert client.post('/api/plan/queue', json={'action': 'pin', 'plate_id': plate_id, 'position': None}).status_code == 200
+    assert PlanQueueEntry.query.filter_by(plate_id=plate_id).one().pin_position is None
     assert client.post('/api/plan/queue', json={'action': 'remove', 'plate_ids': [plate_id]}).get_json()['count'] == 1
     assert PlanQueueEntry.query.count() == 1
 
     r = client.patch(f'/api/plan/plates/{plate_id}', json={'status': 'gedruckt'})
-    assert r.get_json()['archived'] is True
-    assert client.patch(f'/api/plan/plates/{plate_id}', json={'status': 'druckt'}).status_code == 400
+    assert r.status_code == 200
+    assert client.patch(f'/api/plan/plates/{plate_id}', json={'status': 'kaputt'}).status_code == 400
 
     r = client.post('/api/plan/ams', json={'source': 'manuell', 'slots': [
         {'slot': 0, 'state': 'belegt', 'material': 'PLA', 'color': '#F4D03F'},
@@ -162,14 +185,14 @@ def test_export_import_contains_plan_settings(setup_db, client):
     db.session.commit()
     data = json.loads(client.get('/export').get_data(as_text=True))
     assert data['settings']['plan_mode'] == 'nacht' and data['settings']['printer_serial'] == 'TESTSERIAL'
-    data['settings']['plan_night_start'] = '23:30'
+    data['settings']['plan_absences'] = [{'name': 'Nacht', 'days': [0, 1], 'start': '23:30', 'end': '05:00'}]
     from io import BytesIO
     r = client.post('/import', data={'import_settings': 'on',
                                      'file': (BytesIO(json.dumps(data).encode()), 'x.json')},
                     content_type='multipart/form-data')
     assert r.status_code == 302
     db.session.refresh(s)
-    assert s.plan_night_start == '23:30'
+    assert s.plan_absences[0]['start'] == '23:30'
 
 
 def test_settings_form_saves_plan_section(setup_db, client):
@@ -180,21 +203,25 @@ def test_settings_form_saves_plan_section(setup_db, client):
         'default_prep_cost_per_hour': '15', 'default_postprocessing_cost_per_hour': '15',
         'ftp_host': '', 'ftp_access_code': '', 'plan_section': '1', 'printer_serial': 'abc123',
         'mqtt_enabled': 'on', 'plan_color_sure': '8', 'plan_color_unsure': '5', 'plan_mode': 'nacht',
-        'plan_night_start': '21:00', 'plan_night_end': 'kaputt', 'plan_night_min_hours': '5',
-        'plan_change_minutes': '3', 'plan_timezone': 'Nirgendwo/Stadt'})
+        'plan_change_minutes': '3', 'plan_change_value_minutes': '45', 'plan_timezone': 'Nirgendwo/Stadt',
+        'abs_name': ['Nacht', 'Arbeit', 'kaputt', 'ohne Tage'], 'abs_days': ['0,1,2,3,4,5,6', '0,1,2,3,4', '1', ''],
+        'abs_start': ['23:30', '05:50', '25:00', '08:00'], 'abs_end': ['05:00', '16:00', '06:00', '09:00']})
     assert r.status_code == 302
     s = Settings.query.first()
     db.session.refresh(s)
     assert s.printer_serial == 'ABC123' and s.mqtt_enabled
     assert s.plan_color_sure == 8 and s.plan_color_unsure == 8   # unsicher ≥ sicher
-    assert s.plan_night_start == '21:00' and s.plan_night_end == '07:00'
+    assert s.plan_absences == [
+        {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:30', 'end': '05:00'},
+        {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00'}]
+    assert s.plan_change_value_minutes == 45
     assert s.plan_timezone == 'Europe/Berlin'
 
 
 def test_spoolman_down_module_keeps_working(setup_db, client, monkeypatch):
     import utils.spoolman as sm
 
-    def boom(url):
+    def boom(url, include_archived=False):
         raise ConnectionError('Verbindung verweigert')
     sm.clear_cache()
     monkeypatch.setattr(sm, 'get_spools', boom)
@@ -214,3 +241,99 @@ def test_overview_shows_forecast_with_replacement(setup_db, client):
     login(client)
     html = client.get('/plan?filter=alle').get_data(as_text=True)
     assert 'Spulen-Prognose' in html and 'Ersatz: Ort 27' in html
+
+
+def _with_spools(monkeypatch, spools):
+    import utils.spoolman as sm
+    sm.clear_cache()
+    monkeypatch.setattr(sm, 'get_spools', lambda url, include_archived=False: [dict(x) for x in spools])
+
+
+def test_archived_spool_is_reassigned_by_location(setup_db, client, monkeypatch, spool_list):
+    """Spule an Ort 5 aufgebraucht (archiviert), neue Spule an Ort 5 → Zuordnung wechselt automatisch."""
+    from models import PlanPlateFilament, db
+    pf = add_file('5_halter.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 9, 'filaments': [fil(1, '#1A1A1A', 9)]}])
+    f = pf.plates[0].filaments[0]
+    assert f.spoolman_spool_id == 5
+    spools = [dict(x, archived=True) if x['id'] == 5 else dict(x) for x in spool_list]
+    spools.append(dict(spool_list[4], id=99, location='5', remaining_weight=1000))
+    _with_spools(monkeypatch, spools)
+    login(client)
+    assert client.get('/plan').status_code == 200
+    f = db.session.get(PlanPlateFilament, f.id)
+    assert f.spoolman_spool_id == 99 and f.match_state == 'auto_sicher' and f.spool_location == '5'
+
+
+def test_archived_spool_without_replacement_needs_manual_assignment(setup_db, client, monkeypatch, spool_list):
+    from models import PlanPlateFilament, db
+    pf = add_file('5_halter.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 9, 'filaments': [fil(1, '#1A1A1A', 9)]}])
+    fid = pf.plates[0].filaments[0].id
+    f = db.session.get(PlanPlateFilament, fid)
+    f.match_state = 'manuell'
+    db.session.commit()
+    _with_spools(monkeypatch, [dict(x, archived=True) if x['id'] == 5 else dict(x) for x in spool_list])
+    login(client)
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert 'Spule #5' not in html
+    f = db.session.get(PlanPlateFilament, fid)
+    assert f.spoolman_spool_id is None and f.match_state in ('vorschlag', 'keine')
+    d = client.get(f'/api/plan/filaments/{fid}').get_json()
+    assert d['suggestions'] and all(s['id'] != 5 for s in d['spools'])
+
+
+def test_filament_dialog_material_refill_and_empty_reels(setup_db, client, monkeypatch, spool_list):
+    pf = add_file('benchy.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 9, 'filaments': [fil(1, '#1A1A1A', 200)]}])
+    spools = [dict(x) for x in spool_list]
+    # Refill ohne Nummer (neu, schwarz) + eine freie Standard-Leerspule Nr. 70 + eine belegte Nr. 5
+    spools.append(dict(spool_list[4], id=100, location='', remaining_weight=1000, refill=True, reel_type='standard'))
+    spools.append(dict(spool_list[0], id=101, location='70', archived=True, leerspule=True, reel_type='standard'))
+    spools.append(dict(spool_list[0], id=102, location='5', archived=True, leerspule=True, reel_type='standard'))
+    _with_spools(monkeypatch, spools)
+    login(client)
+    d = client.get(f'/api/plan/filaments/{pf.plates[0].filaments[0].id}').get_json()
+    by_id = {s['id']: s for s in d['spools']}
+    assert 101 not in by_id, 'archivierte Spulen sind nicht wählbar'
+    assert by_id[100]['refill'] is True and by_id[100]['needs_reel']
+    assert by_id[8]['material_ok'] is False                       # PETG
+    assert [s['material_ok'] for s in d['spools']].index(False) > 0  # passende zuerst
+    assert d['reels']['standard']['free'] == [70]                 # Nr. 5 ist durch eine aktive Spule belegt
+    # Vorschläge: angebrochene Spule mit Ort und genug Rest vor neuer Spule ohne Ort, zu wenig Rest zuletzt
+    ids = [s['spool_id'] for s in d['suggestions']]
+    assert ids[0] == 5 and ids.index(100) < ids.index(10) if 10 in ids else ids[0] == 5
+
+
+def test_manual_start_updates_manual_ams(setup_db, client):
+    from models import PlanPlate, Settings, db
+    pf = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    login(client)
+    s = Settings.query.first()
+    s.plan_ams_source = 'manuell'
+    db.session.commit()
+    plate_id = pf.plates[0].id
+    r = client.patch(f'/api/plan/plates/{plate_id}', json={'status': 'druckt', 'ams_after': ['spool:1', None, None, None]})
+    assert r.status_code == 200
+    assert db.session.get(PlanPlate, plate_id).status == 'druckt'
+    from utils.plan_store import ams_manual_slots
+    slots = ams_manual_slots()
+    assert slots[0].state == 'belegt' and slots[0].spoolman_spool_id == 1 and slots[0].material == 'PLA'
+    assert slots[1].state == 'leer'
+
+
+def test_overview_names_spools_like_spoolman(setup_db, client):
+    add_file('2_gelb.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 9, 'filaments': [fil(1, '#F4D03F', 9)]}])
+    login(client)
+    html = client.get('/plan').get_data(as_text=True)
+    assert 'Ort 2 (PLA Basic Gelb)' in html
+
+
+def test_pending_reparse_only_counts_files_on_printer(setup_db, client):
+    from models import PlanFile, PrinterFile, db
+    for name, on in (('/weg.gcode.3mf', False), ('/da.gcode.3mf', True)):
+        pf = PrinterFile(filename=name, preview_images=[])
+        db.session.add(pf)
+        db.session.flush()
+        db.session.add(PlanFile(printer_file=pf, on_printer=on, needs_reparse=True))
+    db.session.commit()
+    login(client)
+    html = client.get('/plan').get_data(as_text=True)
+    assert '1 Datei(en) warten' in html and '„da“' in html and '„weg“' not in html

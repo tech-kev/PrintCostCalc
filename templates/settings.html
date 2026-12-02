@@ -131,37 +131,46 @@
                         <label for="plan_mode" class="form-label">Modus</label>
                         <select class="form-select" id="plan_mode" name="plan_mode">
                             <option value="wechsel" {{ 'selected' if settings.plan_mode != 'nacht' }}>Wenig Wechsel</option>
-                            <option value="nacht" {{ 'selected' if settings.plan_mode == 'nacht' }}>Wenig Wechsel + lange Drucke über Nacht</option>
+                            <option value="nacht" {{ 'selected' if settings.plan_mode == 'nacht' }}>Wenig Wechsel + Abwesenheiten nutzen</option>
                         </select>
-                        <div class="form-text">Prioritäten (dringend/hoch) haben immer Vorrang vor dem Modus.</div>
+                        <div class="form-text">„Abwesenheiten nutzen“: lange Drucke landen nachts bzw. während der Arbeit. Prioritäten (dringend/hoch) und fixierte Positionen haben immer Vorrang vor dem Modus.
+                            Im Modus „Wenig Wechsel“ zählt die Zeit nur bei Gleichstand.</div>
                     </div>
                     <div class="row mb-3">
-                        <div class="col-6 col-md-3">
-                            <label for="plan_night_start" class="form-label">Nacht ab</label>
-                            <input type="time" class="form-control" id="plan_night_start" name="plan_night_start"
-                                   value="{{ settings.plan_night_start or '22:00' }}">
-                        </div>
-                        <div class="col-6 col-md-3">
-                            <label for="plan_night_end" class="form-label">Nacht bis</label>
-                            <input type="time" class="form-control" id="plan_night_end" name="plan_night_end"
-                                   value="{{ settings.plan_night_end or '07:00' }}">
-                        </div>
-                        <div class="col-6 col-md-3">
-                            <label for="plan_night_min_hours" class="form-label">Nachtdruck min. (h)</label>
-                            <input type="number" class="form-control" id="plan_night_min_hours" name="plan_night_min_hours"
-                                   step="0.5" min="0" value="{{ settings.plan_night_min_hours if settings.plan_night_min_hours is not none else 6 }}">
-                        </div>
-                        <div class="col-6 col-md-3">
-                            <label for="plan_change_minutes" class="form-label">Wechselzeit (min)</label>
+                        <div class="col-6 col-md-4">
+                            <label for="plan_change_minutes" class="form-label">Zeit pro Spulenwechsel (min)</label>
                             <input type="number" class="form-control" id="plan_change_minutes" name="plan_change_minutes"
                                    step="1" min="0" value="{{ settings.plan_change_minutes if settings.plan_change_minutes is not none else 5 }}">
                         </div>
+                        <div class="col-6 col-md-4">
+                            <label for="plan_change_value_minutes" class="form-label">1 Wechsel ist so viel Leerlauf wert (min)</label>
+                            <input type="number" class="form-control" id="plan_change_value_minutes" name="plan_change_value_minutes"
+                                   step="5" min="1" value="{{ settings.plan_change_value_minutes if settings.plan_change_value_minutes is not none else 60 }}">
+                        </div>
+                        <div class="col-12 form-text">Abwägung im Modus „Abwesenheiten nutzen“: Ein zusätzlicher Spulenwechsel lohnt sich nur,
+                            wenn er mindestens so viel Leerlauf (Drucker steht, weil niemand da ist) einspart.</div>
+                    </div>
+
+                    <label class="form-label mb-1">Abwesenheiten (Wochenplan)</label>
+                    <div class="form-text mt-0 mb-2">Zeiten, in denen niemand einen Druck wechseln kann. <strong>Ab</strong> = spätester Druckstart
+                        (z. B. bevor du ins Bett gehst), <strong>Bis</strong> = ab dann kannst du wieder wechseln. Endet ein Druck während
+                        einer Abwesenheit, steht der Drucker bis „Bis“. Über Mitternacht zählt der Tag des Beginns.
+                        Beispiel: Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr → ein Nachtdruck muss bis 05:50 fertig sein.</div>
+                    <div id="absenceList" class="d-flex flex-column gap-2 mb-2">
+                        {% set absences = settings.plan_absences or [] %}
+                        {% for a in absences %}{% include '_absence_row.html' %}{% endfor %}
+                    </div>
+                    <template id="absenceTemplate">{% with a = {'name': '', 'days': [0, 1, 2, 3, 4], 'start': '08:00', 'end': '16:00'} %}{% include '_absence_row.html' %}{% endwith %}</template>
+                    <button type="button" class="btn btn-sm btn-outline-primary mb-3" id="absenceAdd"><i class="bi bi-plus-lg"></i> Abwesenheit hinzufügen</button>
+                    <div class="mb-3">
+                        <div class="small text-body-secondary mb-1">Wochenübersicht (grau = abwesend)</div>
+                        <div id="absenceWeek" class="plan-week"></div>
                     </div>
                     <div class="mb-1">
                         <label for="plan_timezone" class="form-label">Zeitzone</label>
                         <input type="text" class="form-control" id="plan_timezone" name="plan_timezone"
                                value="{{ settings.plan_timezone or 'Europe/Berlin' }}" placeholder="Europe/Berlin">
-                        <div class="form-text">Für Nachtfenster und voraussichtliche Start-/Endzeiten.</div>
+                        <div class="form-text">Für Abwesenheiten und voraussichtliche Start-/Endzeiten.</div>
                     </div>
                 </div>
             </div>
@@ -238,6 +247,65 @@
 {% endblock %}
 {% block scripts %}
 <script>
+// ── Abwesenheiten (Wochenplan) ──
+(function () {
+    var list = document.getElementById('absenceList');
+    if (!list) return;
+    var tpl = document.getElementById('absenceTemplate');
+    var week = document.getElementById('absenceWeek');
+    var DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+    function mins(v) { var p = (v || '').split(':'); return p.length === 2 ? (+p[0]) * 60 + (+p[1]) : null; }
+    function rows() {
+        return Array.prototype.map.call(list.querySelectorAll('.absence-row'), function (r) {
+            return {
+                name: r.querySelector('[name=abs_name]').value || 'Abwesend',
+                days: Array.prototype.filter.call(r.querySelectorAll('[data-day]'), function (b) { return b.classList.contains('active'); })
+                    .map(function (b) { return +b.dataset.day; }),
+                start: mins(r.querySelector('[name=abs_start]').value), end: mins(r.querySelector('[name=abs_end]').value)
+            };
+        });
+    }
+    function sync(r) {
+        var days = Array.prototype.filter.call(r.querySelectorAll('[data-day]'), function (b) { return b.classList.contains('active'); })
+            .map(function (b) { return b.dataset.day; });
+        r.querySelector('[name=abs_days]').value = days.join(',');
+    }
+    function draw() {
+        var segs = [[], [], [], [], [], [], []];
+        rows().forEach(function (a) {
+            if (a.start === null || a.end === null || a.start === a.end) return;
+            a.days.forEach(function (d) {
+                if (a.end > a.start) segs[d].push([a.start, a.end, a.name]);
+                else { segs[d].push([a.start, 1440, a.name]); segs[(d + 1) % 7].push([0, a.end, a.name]); }
+            });
+        });
+        var html = '';
+        for (var d = 0; d < 7; d++) {
+            html += '<div class="plan-week-row"><span class="plan-week-day">' + DAYS[d] + '</span><div class="plan-week-bar">';
+            segs[d].forEach(function (s) {
+                html += '<span class="plan-week-seg" style="left:' + (s[0] / 14.4) + '%;width:' + ((s[1] - s[0]) / 14.4) + '%" title="' +
+                    s[2].replace(/"/g, '') + '"></span>';
+            });
+            html += '</div></div>';
+        }
+        html += '<div class="plan-week-row"><span class="plan-week-day"></span><div class="plan-week-scale">' +
+            [0, 6, 12, 18, 24].map(function (h) { return '<span style="left:' + (h / 24 * 100) + '%">' + h + '</span>'; }).join('') + '</div></div>';
+        week.innerHTML = html;
+    }
+    list.addEventListener('click', function (e) {
+        var day = e.target.closest('[data-day]');
+        if (day) { day.classList.toggle('active'); sync(day.closest('.absence-row')); draw(); }
+        var del = e.target.closest('[data-absence-remove]');
+        if (del) { del.closest('.absence-row').remove(); draw(); }
+    });
+    list.addEventListener('input', draw);
+    document.getElementById('absenceAdd').addEventListener('click', function () {
+        list.appendChild(tpl.content.cloneNode(true));
+        draw();
+    });
+    draw();
+})();
+
 document.getElementById('toggleFtpPw').addEventListener('click', function() {
     var inp = document.getElementById('ftp_access_code');
     inp.type = inp.type === 'password' ? 'text' : 'password';

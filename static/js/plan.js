@@ -103,7 +103,13 @@
                 api('/api/plan/files/' + d.fileId + '/rematch', 'POST', {}).then(reload).catch(fail);
                 break;
             case 'plate-status':
-                api('/api/plan/plates/' + d.plateId, 'PATCH', { status: d.value }).then(reload).catch(fail);
+                var body = { status: d.value };
+                if (d.amsAfter) body.ams_after = JSON.parse(d.amsAfter);
+                if (d.confirm && !confirm(d.confirm)) break;
+                el.disabled = true;
+                api('/api/plan/plates/' + d.plateId, 'PATCH', body).then(reload).catch(function (err) {
+                    el.disabled = false; fail(err);
+                });
                 break;
             case 'queue':
                 queueAction(d.queueAction, el);
@@ -230,6 +236,45 @@
             '<div class="form-text">Abweichungen zwischen Momentaufnahme und Live-Wert sind gelb hinterlegt.</div>';
     }
 
+    var currentReels = null;
+
+    function refillBadge(s) {
+        if (s.refill === true) {
+            return ' <span class="badge ' + (s.needs_reel ? 'text-bg-warning' : 'text-bg-info') + '" title="' +
+                (s.needs_reel ? 'Refill ohne Nummer – braucht beim Auspacken eine freie Leerspule' : 'Refill (sitzt auf einer Leerspule)') +
+                '"><i class="bi bi-recycle"></i> Refill' + (s.needs_reel ? ' · braucht Leerspule' : '') + '</span>';
+        }
+        if (s.refill === false) return ' <span class="badge bg-body-secondary text-body border">mit Spule</span>';
+        return '';
+    }
+
+    function reelInfo(reels) {
+        var parts = [];
+        Object.keys(reels).forEach(function (t) {
+            var r = reels[t];
+            if (!r.free.length && !r.needed.length) return;
+            parts.push('<span class="' + (r.ok ? '' : 'text-danger fw-semibold') + '">' + esc(r.label) + ': ' + r.free.length + ' frei' +
+                (r.free.length ? ' (Nr. ' + r.free.join(', ') + ')' : '') +
+                (r.needed.length ? ', ' + r.needed.length + ' für zugeordnete Refills reserviert' : '') + '</span>');
+        });
+        if (!parts.length) return '';
+        return '<div class="small text-body-secondary mb-3"><i class="bi bi-recycle"></i> Leerspulen – ' + parts.join(' · ') + '</div>';
+    }
+
+    function reelPickInfo(btn) {
+        var box = document.getElementById('reelPickInfo');
+        if (!box) return;
+        var type = btn ? btn.dataset.needsReel : '';
+        if (!type || !currentReels || !currentReels[type]) { box.innerHTML = ''; return; }
+        var r = currentReels[type];
+        var need = r.needed.length + (r.needed.indexOf(parseInt(btn.dataset.pickSpool, 10)) === -1 ? 1 : 0);
+        box.innerHTML = need <= r.free.length
+            ? '<span class="text-success"><i class="bi bi-check-circle"></i> Refill ohne Nummer – passende ' + esc(r.label) +
+              '-Leerspule ist frei (' + r.free.length + ' frei, ' + need + ' gebraucht).</span>'
+            : '<span class="text-danger"><i class="bi bi-exclamation-triangle-fill"></i> Refill ohne Nummer – nicht genug ' + esc(r.label) +
+              '-Leerspulen: ' + r.free.length + ' frei, ' + need + ' gebraucht.</span>';
+    }
+
     function openFilament(id) {
         currentFil = id;
         chosenSpool = null;
@@ -250,39 +295,61 @@
                 html += '<div class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill"></i> ' +
                     'Die automatische Zuordnung ist unsicher (Farbabstand über ' + d.sure + '). Bitte prüfen.</div>';
             }
+            if (d.spool_gone) {
+                html += '<div class="alert alert-warning py-2 small"><i class="bi bi-archive"></i> Die zugeordnete Spule ist in Spoolman ' +
+                    'archiviert oder gelöscht und konnte nicht automatisch ersetzt werden – bitte neu zuordnen.</div>';
+            }
+            if (d.siblings && d.siblings.length) {
+                html += '<div class="alert alert-secondary py-2 small"><i class="bi bi-info-circle"></i> Dieselbe Spule nutzt auch ' +
+                    d.siblings.map(function (o) { return 'Filament ' + o.slicer_id + ' (' + dot([o.color], 12) + ' #' + esc(o.color) + ', ' + fmtG(o.used_g) + ')'; }).join(', ') +
+                    '. Der Slicer hat dafür mehrere Farbslots angelegt, gedruckt wird alles von einer Spule.</div>';
+            }
+            if (d.reels) html += reelInfo(d.reels);
             if (d.suggestions && d.suggestions.length) {
                 html += '<h6>Vorschläge</h6><div class="d-flex flex-wrap gap-2 mb-3">';
                 d.suggestions.forEach(function (s) {
                     html += '<button type="button" class="btn btn-sm btn-outline-primary" data-pick-spool="' + s.spool_id + '">' +
                         dot(s.colors || [], 14) + ' Ort ' + esc(s.location || '–') + ' · ' + esc(s.name || ('#' + s.spool_id)) +
-                        ' · ΔE ' + s.delta_e + ' · ' + fmtG(s.remaining) + '</button>';
+                        ' · ΔE ' + s.delta_e + ' · ' + fmtG(s.remaining) + refillBadge(s) + '</button>';
                 });
                 html += '</div>';
             }
-            html += '<h6>Spule wählen</h6><input type="search" class="form-control form-control-sm mb-2" id="spoolFilter" placeholder="Ort, Name, Material…">' +
+            var others = d.spools.filter(function (s) { return !s.material_ok; }).length;
+            html += '<div class="d-flex justify-content-between align-items-center"><h6 class="mb-0">Spule wählen</h6>' +
+                (others ? '<div class="form-check form-switch small mb-0"><input class="form-check-input" type="checkbox" id="spoolAllMaterials">' +
+                    '<label class="form-check-label" for="spoolAllMaterials">andere Materialien (' + others + ')</label></div>' : '') +
+                '</div><input type="search" class="form-control form-control-sm my-2" id="spoolFilter" placeholder="Ort, Name, Material…">' +
                 '<div class="list-group" id="spoolList" style="max-height: 40vh; overflow-y: auto">';
             d.spools.forEach(function (s) {
                 var txt = (s.location + ' ' + s.name + ' ' + s.material).toLowerCase();
                 html += '<button type="button" class="list-group-item list-group-item-action plan-spool-option d-flex align-items-center gap-2 ' +
-                    (s.id === d.spool_id ? 'active' : '') + (s.material_ok ? '' : ' text-body-secondary') +
-                    '" data-pick-spool="' + s.id + '" data-text="' + esc(txt) + '">' + dot(s.colors, 16) +
+                    (s.id === d.spool_id ? 'active' : '') + (s.material_ok ? '' : ' text-body-secondary d-none') +
+                    '" data-pick-spool="' + s.id + '" data-text="' + esc(txt) + '" data-material-ok="' + (s.material_ok ? 1 : 0) +
+                    '" data-needs-reel="' + (s.needs_reel ? s.reel_type : '') + '">' + dot(s.colors, 16) +
                     '<span class="badge text-bg-secondary">' + esc(s.location || '–') + '</span>' +
-                    '<span class="flex-grow-1 text-truncate">' + esc(s.name) + ' <small class="text-body-secondary">' + esc(s.material) + '</small></span>' +
+                    '<span class="flex-grow-1 text-truncate">' + esc(s.name) + ' <small class="text-body-secondary">' + esc(s.material) + '</small>' +
+                    refillBadge(s) + '</span>' +
                     '<small class="text-nowrap">' + fmtG(s.remaining) + '</small>' +
                     (s.delta_e !== null ? '<small class="text-nowrap text-body-secondary">ΔE ' + s.delta_e + '</small>' : '') +
                     '</button>';
             });
-            html += '</div>';
+            html += '</div><div id="reelPickInfo" class="small mt-2"></div>';
             if (!d.spools.length) html += '<div class="text-body-secondary small">Keine Spulen aus Spoolman verfügbar.</div>';
             html += snapshotTable(d);
             body.innerHTML = html;
+            currentReels = d.reels;
             var filter = document.getElementById('spoolFilter');
-            filter.addEventListener('input', function () {
+            var all = document.getElementById('spoolAllMaterials');
+            function applyFilter() {
                 var q = filter.value.toLowerCase();
+                var showAll = all && all.checked;
                 document.querySelectorAll('#spoolList [data-text]').forEach(function (b) {
-                    b.style.display = b.dataset.text.indexOf(q) !== -1 ? '' : 'none';
+                    var ok = b.dataset.text.indexOf(q) !== -1 && (showAll || b.dataset.materialOk === '1');
+                    b.classList.toggle('d-none', !ok);
                 });
-            });
+            }
+            filter.addEventListener('input', applyFilter);
+            if (all) all.addEventListener('change', applyFilter);
         }).catch(function (err) {
             body.innerHTML = '<div class="alert alert-danger">' + esc(err.message) + '</div>';
         });
@@ -296,6 +363,7 @@
             filModalEl.querySelectorAll('.plan-spool-option').forEach(function (o) {
                 o.classList.toggle('active', o.dataset.pickSpool === chosenSpool);
             });
+            reelPickInfo(filModalEl.querySelector('.plan-spool-option[data-pick-spool="' + chosenSpool + '"]'));
             document.getElementById('filamentSave').disabled = false;
         });
         document.getElementById('filamentSave').addEventListener('click', function () {
@@ -322,6 +390,8 @@
         if (action === 'add_project') body.project_id = el.dataset.projectId;
         if (action === 'add_plate') { body.action = 'add'; body.plate_ids = [parseInt(el.dataset.plateId, 10)]; }
         if (action === 'remove_plate') { body.action = 'remove'; body.plate_ids = [parseInt(el.dataset.plateId, 10)]; }
+        if (action === 'pin') { body.plate_id = parseInt(el.dataset.plateId, 10); body.position = el.dataset.position ? parseInt(el.dataset.position, 10) : null; }
+        if (action === 'pin_move') { body.plate_id = parseInt(el.dataset.plateId, 10); body.dir = el.dataset.dir; }
         if ((body.action === 'add' || body.action === 'remove') && (!body.plate_ids || !body.plate_ids.length)) {
             message('Bitte zuerst Plates auswählen.', 'warning');
             return;
@@ -396,6 +466,26 @@
     function openAms() { if (amsModal) amsModal.show(); }
     var amsForm = document.getElementById('amsForm');
     if (amsForm) {
+        // Spule gewählt → Material/Farbe sofort aus Spoolman; "leer" → Felder leeren und sperren
+        amsForm.querySelectorAll('.ams-slot-row').forEach(function (row) {
+            var i = row.dataset.slot;
+            var st = amsForm.elements['state_' + i], sp = amsForm.elements['spool_' + i];
+            var mat = amsForm.elements['material_' + i], col = amsForm.elements['color_' + i];
+            function setEmpty(empty) {
+                row.classList.toggle('ams-slot-empty', empty);
+                [mat, col].forEach(function (x) { x.disabled = empty; });
+                if (empty) { sp.value = ''; mat.value = ''; col.value = '#888888'; }
+            }
+            st.addEventListener('change', function () { setEmpty(st.value === 'leer'); });
+            sp.addEventListener('change', function () {
+                var o = sp.selectedOptions[0];
+                if (!sp.value || !o) return;
+                st.value = 'belegt';
+                setEmpty(false);
+                mat.value = o.dataset.material || '';
+                if (o.dataset.color) col.value = '#' + o.dataset.color;
+            });
+        });
         amsForm.addEventListener('submit', function (e) {
             e.preventDefault();
             var slots = [];
@@ -407,6 +497,15 @@
             api('/api/plan/ams', 'POST', { slots: slots, source: 'manuell' }).then(reload).catch(fail);
         });
     }
+
+    // Handy-Ansicht: abgehakte AMS-Wechsel im Browser merken
+    document.querySelectorAll('[data-todo-check]').forEach(function (c) {
+        var key = 'pcc-todo-' + c.dataset.todoCheck;
+        try { c.checked = localStorage.getItem(key) === '1'; } catch (err) {}
+        c.addEventListener('change', function () {
+            try { if (c.checked) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (err) {}
+        });
+    });
 
     // Automatische Aktualisierung bei Planänderung, neuen AMS-Daten oder fertigem Druck
     var stamp = null;

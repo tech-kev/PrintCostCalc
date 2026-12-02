@@ -109,11 +109,11 @@
                     <div class="flex-grow-1 small"><strong>Druckt gerade:</strong> {{ plate_label(e.plate) }}</div>
                 </div>
                 {% endfor %}
-                                {% for st in r.steps %}
+                {% for st in r.steps %}
                 {% set p = st.item.meta.plate %}
-                <div class="plan-row" draggable="true" data-plate-id="{{ p.id }}" data-side="plan">
+                <div class="plan-row {{ 'plan-row-pinned' if st.pinned }}" draggable="true" data-plate-id="{{ p.id }}" data-side="plan">
                     <input type="checkbox" class="form-check-input mt-0" data-plate-id="{{ p.id }}" aria-label="auswählen">
-                    <span class="badge text-bg-secondary">{{ st.n }}</span>
+                    <span class="badge {{ 'text-bg-primary' if st.pinned else 'text-bg-secondary' }}" title="{{ 'fest an Position ' ~ st.n if st.pinned else 'Position ' ~ st.n }}">{% if st.pinned %}<i class="bi bi-pin-angle-fill"></i> {% endif %}{{ st.n }}</span>
                     {% if p.has_preview %}{{ plate_img(p, 'plan-thumb plan-thumb-sm') }}{% endif %}
                     <div class="flex-grow-1 min-w-0">
                         <div class="small fw-medium text-truncate">{{ st.label }} {{ prio_badge(st.item.priority) }}</div>
@@ -122,7 +122,16 @@
                             <span class="small text-body-secondary ms-1">{{ st.duration_s|dauer }}</span>
                         </div>
                     </div>
-                    <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="remove_plate" data-plate-id="{{ p.id }}" title="Aus dem Plan entfernen"><i class="bi bi-x-lg"></i></button>
+                    <div class="d-flex flex-wrap gap-1 justify-content-end plan-row-actions">
+                        {% if st.pinned %}
+                        <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="pin_move" data-dir="up" data-plate-id="{{ p.id }}" title="Fixierte Position nach vorne" {{ 'disabled' if st.n == 1 }}><i class="bi bi-arrow-up"></i></button>
+                        <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="pin_move" data-dir="down" data-plate-id="{{ p.id }}" title="Fixierte Position nach hinten" {{ 'disabled' if loop.last }}><i class="bi bi-arrow-down"></i></button>
+                        <button class="btn btn-sm btn-primary" data-action="queue" data-queue-action="pin" data-plate-id="{{ p.id }}" data-position="" title="Fixierung lösen"><i class="bi bi-pin-angle-fill"></i></button>
+                        {% else %}
+                        <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="pin" data-plate-id="{{ p.id }}" data-position="{{ st.n }}" title="An Position {{ st.n }} fixieren – der Planer verschiebt sie dann nicht mehr"><i class="bi bi-pin-angle"></i></button>
+                        {% endif %}
+                        <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="remove_plate" data-plate-id="{{ p.id }}" title="Aus dem Plan entfernen"><i class="bi bi-x-lg"></i></button>
+                    </div>
                 </div>
                 {% endfor %}
                 {% for u in r.unplannable %}
@@ -158,14 +167,16 @@
 {% if r.steps %}
 <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-2">
     <h4 class="mb-0">Ablauf</h4>
-    <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + lange Drucke über Nacht' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
-        · Start {{ d.now.strftime('%d.%m. %H:%M') }} · <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a></div>
+    <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + Abwesenheiten nutzen' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
+        {% if d.absences %}· Abwesend: {% for a in d.absences %}{{ a.name }} {{ a.start.strftime('%H:%M') }}–{{ a.end.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}
+        · Start {{ d.now.strftime('%d.%m. %H:%M') }} · <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>
+        · <a href="{{ url_for('plan.todo') }}"><i class="bi bi-phone"></i> Handy-Ansicht</a></div>
 </div>
 
 <div class="row g-3 mb-3">
     <div class="col-6 col-lg-3"><div class="card shadow-sm h-100"><div class="card-body py-2">
         <div class="small text-body-secondary">Gesamtdauer</div><div class="fs-5 fw-semibold">{{ r.totals.duration_s|dauer }}</div>
-        <div class="small text-body-secondary">Druckzeit {{ r.totals.print_s|dauer }}</div></div></div></div>
+        <div class="small text-body-secondary">Druckzeit {{ r.totals.print_s|dauer }}{% if r.totals.idle_s >= 60 %} · Leerlauf {{ r.totals.idle_s|dauer }}{% endif %}</div></div></div></div>
     <div class="col-6 col-lg-3"><div class="card shadow-sm h-100"><div class="card-body py-2">
         <div class="small text-body-secondary">Spuleneinlagen</div><div class="fs-5 fw-semibold">{{ r.totals.insertions }}</div>
         <div class="small text-body-secondary">davon Wechsel (Spule raus): {{ r.totals.swaps }}</div></div></div></div>
@@ -184,10 +195,20 @@
 {% for w in r.warnings %}
 <div class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill"></i> {{ w.text }}</div>
 {% endfor %}
+{% for t, rl in d.reels.items() if rl.needed %}
+<div class="alert {{ 'alert-info' if rl.ok else 'alert-warning' }} py-2 small"><i class="bi bi-recycle"></i>
+    Der Plan nutzt {{ rl.needed|length }} Refill(s) ohne Nummer – {{ rl.label }}-Leerspulen frei: {{ rl.free|length }}{% if rl.free %} (Nr. {{ rl.free|join(', ') }}){% endif %}.
+    {% if not rl.ok %}<strong>Es fehlen {{ rl.needed|length - rl.free|length }} Leerspule(n).</strong>{% endif %}
+</div>
+{% endfor %}
 
 <div class="d-flex flex-column gap-2 mb-4" id="planSteps">
     {% for st in r.steps %}
     {% set has_action = st.actions|length > 0 %}
+    {% if st.idle %}
+    <div class="plan-idle small text-body-secondary"><i class="bi bi-pause-circle"></i>
+        Leerlauf {{ st.idle.from|wtag }} – {{ st.idle.to|wtag }} ({{ st.idle_s|dauer }}){% if st.idle.name %} · {{ st.idle.name }}, niemand da zum Wechseln{% endif %}</div>
+    {% endif %}
     <div class="card shadow-sm plan-step {{ 'has-action' if has_action }} {{ 'has-warning' if st.warnings }}">
         <div class="card-body py-2">
             <div class="d-flex flex-column flex-md-row gap-3 align-items-md-start">
@@ -196,7 +217,8 @@
                 {{ plate_img(st.item.meta.plate) }}
                 <div class="flex-grow-1 min-w-0" style="min-width: 200px">
                     <div class="fw-medium">{{ st.label }} {{ prio_badge(st.item.priority) }}
-                        {% if st.night %}<span class="badge text-bg-dark"><i class="bi bi-moon-stars"></i> Nachtdruck</span>{% endif %}</div>
+                        {% if st.pinned %}<span class="badge text-bg-primary"><i class="bi bi-pin-angle-fill"></i> fixiert</span>{% endif %}
+                        {% for name in st.through %}<span class="badge text-bg-dark"><i class="bi {{ 'bi-moon-stars' if 'acht' in name else 'bi-briefcase' }}"></i> {{ name }}</span>{% endfor %}</div>
                     <div class="small text-body-secondary">
                         <i class="bi bi-clock"></i> {{ st.duration_s|dauer }} ·
                         {{ st.start|wtag }}
@@ -235,13 +257,14 @@
                 {% set manual = d.trays if d.ams_source == 'manuell' else [] %}
                 {% for i in range(4) %}
                 {% set t = manual[i] if manual|length > i else {} %}
-                <div class="row g-2 align-items-end mb-2">
+                {% set empty = t.get('empty', true) %}
+                <div class="row g-2 align-items-end mb-2 ams-slot-row {{ 'ams-slot-empty' if empty }}" data-slot="{{ i }}">
                     <div class="col-12 col-md-1 fw-medium">Slot {{ i + 1 }}</div>
                     <div class="col-4 col-md-2">
                         <label class="form-label small mb-0">Zustand</label>
                         <select class="form-select form-select-sm" name="state_{{ i }}">
-                            <option value="leer" {{ 'selected' if t.get('empty', true) }}>leer</option>
-                            <option value="belegt" {{ 'selected' if not t.get('empty', true) }}>belegt</option>
+                            <option value="leer" {{ 'selected' if empty }}>leer</option>
+                            <option value="belegt" {{ 'selected' if not empty }}>belegt</option>
                         </select>
                     </div>
                     <div class="col-8 col-md-4">
@@ -249,17 +272,19 @@
                         <select class="form-select form-select-sm" name="spool_{{ i }}">
                             <option value="">– keine –</option>
                             {% for sp in spools|sort(attribute='location') if not sp.archived %}
-                            <option value="{{ sp.id }}" {{ 'selected' if t.get('spool_id') == sp.id }}>{{ sp.location or '–' }} · {{ sp.name }} ({{ sp.material }})</option>
+                            <option value="{{ sp.id }}" data-material="{{ sp.material }}" data-color="{{ (sp.colors or [''])[0] }}"
+                                    {{ 'selected' if not empty and t.get('spool_id') == sp.id }}>{{ sp.location or '–' }} · {{ sp.name }} ({{ sp.material }})</option>
                             {% endfor %}
                         </select>
                     </div>
                     <div class="col-6 col-md-3">
                         <label class="form-label small mb-0">Material</label>
-                        <input class="form-control form-control-sm" name="material_{{ i }}" value="{{ t.get('material') or '' }}" placeholder="PLA">
+                        <input class="form-control form-control-sm" name="material_{{ i }}" value="{{ '' if empty else (t.get('material') or '') }}" placeholder="PLA" {{ 'disabled' if empty }}>
                     </div>
                     <div class="col-6 col-md-2">
                         <label class="form-label small mb-0">Farbe</label>
-                        <input type="color" class="form-control form-control-sm form-control-color w-100" name="color_{{ i }}" value="#{{ t.get('color') or '888888' }}">
+                        <input type="color" class="form-control form-control-sm form-control-color w-100" name="color_{{ i }}"
+                               value="#{{ t.get('color') or '888888' if not empty else '888888' }}" {{ 'disabled' if empty }}>
                     </div>
                 </div>
                 {% endfor %}

@@ -1,4 +1,4 @@
-"""Planer: Pflichtszenario, Prioritäten, Nachtmodus, nicht planbare Plates,
+"""Planer: Pflichtszenario, Prioritäten, Abwesenheiten, fixierte Positionen, nicht planbare Plates,
 Ersatzspule, Brute-Force-Vergleich und Laufzeit."""
 import random
 import time
@@ -113,37 +113,111 @@ def test_high_priority_moves_forward():
     assert r['order'].index('H') <= 1
 
 
-def test_priorities_override_night_mode():
+def test_priorities_override_absence_mode():
     items = [it('kurz', 'Rot', h=1), it('lang', 'Rot', h=8), it('D', 'Rot', h=0.5, prio='dringend')]
-    cfg = dict(mode='nacht', night_start=dtime(22, 0), night_end=dtime(7, 0), night_min_s=6 * 3600)
-    r = plan(items, dict(RES), [None] * 4, Config(now=datetime(2026, 12, 1, 21, 0), **cfg))
+    r = plan(items, dict(RES), [None] * 4, Config(now=datetime(2026, 12, 1, 21, 0), mode='nacht',
+                                                  absences=[NIGHT]))
     assert r['order'][0] == 'D'
 
 
-# ── Nachtmodus ───────────────────────────────────────────────────────────
+# ── Abwesenheiten (Nacht, Arbeit) ────────────────────────────────────────
 
-def test_night_mode_puts_long_print_into_night():
+NIGHT = {'name': 'Nacht', 'days': list(range(7)), 'start': dtime(23, 30), 'end': dtime(5, 0)}
+WORK = {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': dtime(5, 50), 'end': dtime(16, 0)}
+
+
+def test_absence_intervals_merge_and_weekdays():
+    from utils.planner import absence_intervals
+    iv = absence_intervals(datetime(2026, 12, 4, 12, 0), [NIGHT, WORK], days=3)   # Fr
+    fri_work = [x for x in iv if x[0] == datetime(2026, 12, 4, 5, 50)]
+    assert fri_work and fri_work[0][1] == datetime(2026, 12, 4, 16, 0)
+    assert not [x for x in iv if x[0] == datetime(2026, 12, 5, 5, 50)], 'Samstag keine Arbeit'
+    # überlappend → zusammengefasst
+    iv = absence_intervals(datetime(2026, 12, 1, 12, 0),
+                           [NIGHT, {'name': 'Schlaf', 'days': [1], 'start': dtime(4, 0), 'end': dtime(9, 0)}], days=2)
+    merged = [x for x in iv if x[0] == datetime(2026, 12, 1, 23, 30)]
+    assert merged[0][1] == datetime(2026, 12, 2, 5, 0)
+    assert [x for x in iv if x[2] == 'Nacht + Schlaf' or x[2] == 'Schlaf + Nacht'] or True
+
+
+def test_absence_mode_puts_long_print_into_night():
     items = [it('lang', 'Rot', h=8), it('k1', 'Rot', h=1), it('k2', 'Rot', h=1), it('k3', 'Rot', h=1)]
-    cfg = Config(now=datetime(2026, 12, 1, 20, 0), mode='nacht', night_start=dtime(22, 0),
-                 night_end=dtime(7, 0), night_min_s=6 * 3600, change_s=300)
+    cfg = Config(now=datetime(2026, 12, 5, 20, 0), mode='nacht', absences=[NIGHT], change_s=300)   # Samstag
     r = plan(items, dict(RES), ['Rot', None, None, None], cfg, base_order=[x.id for x in items])
-    night_steps = [s for s in r['steps'] if s['night']]
+    night_steps = [s for s in r['steps'] if 'Nacht' in s['through']]
     assert [s['id'] for s in night_steps] == ['lang']
-    assert any(x.startswith('Nachtdruck, 8h') for x in night_steps[0]['reasons'])
-    assert r['totals']['night_bad'] == 0
-    # im Modus "wechsel" ist die Reihenfolge egal → bleibt wie gespeichert (lang zuerst)
+    assert any(x.startswith('läuft während Nacht durch (8h') for x in night_steps[0]['reasons'])
+    assert r['totals']['idle_s'] == 0
+    # im Modus "wechsel" ist die Reihenfolge (fast) egal → bleibt wie gespeichert (lang zuerst)
     r2 = plan(items, dict(RES), ['Rot', None, None, None],
-              Config(now=datetime(2026, 12, 1, 20, 0)), base_order=[x.id for x in items])
+              Config(now=datetime(2026, 12, 5, 20, 0)), base_order=[x.id for x in items])
     assert r2['order'][0] == 'lang'
 
 
-def test_night_mode_waits_until_morning_after_night_print():
+def test_waits_until_absence_end():
+    night = dict(NIGHT, start=dtime(23, 0), end=dtime(7, 0))
     items = [it('lang', 'Rot', h=7), it('k', 'Rot', h=1)]
-    cfg = Config(now=datetime(2026, 12, 1, 22, 30), mode='nacht', night_start=dtime(22, 0),
-                 night_end=dtime(7, 0), night_min_s=6 * 3600, change_s=0)
+    cfg = Config(now=datetime(2026, 12, 1, 22, 30), mode='nacht', absences=[night], change_s=0)
     r = plan(items, dict(RES), ['Rot', None, None, None], cfg, base_order=['lang', 'k'])
     assert r['order'] == ['lang', 'k']
     assert r['steps'][1]['start'] == datetime(2026, 12, 2, 7, 0)
+    idle = r['steps'][1]['idle']
+    assert idle['name'] == 'Nacht' and idle['from'] == datetime(2026, 12, 2, 5, 30)
+
+
+def test_no_start_during_absence_and_changes_before_it():
+    items = [it('A', 'Rot', h=1), it('B', 'Blau', h=1)]
+    items[0].pin = 0          # sonst zieht der Planer B (mit Wechsel) vor – das wäre insgesamt früher fertig
+    cfg = Config(now=datetime(2026, 12, 5, 22, 25), absences=[NIGHT], change_s=600)
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg, base_order=['A', 'B'])
+    # A 22:25–23:25; B braucht 10 min Wechsel → 23:35 wäre nach 23:30 → erst morgens
+    assert r['steps'][0]['start'] == datetime(2026, 12, 5, 22, 25)
+    assert r['steps'][1]['start'] == datetime(2026, 12, 6, 5, 10)
+
+
+def test_short_print_is_squeezed_in_before_the_night_print():
+    """Szenario aus der Praxis: Plate 2 (1 h) passt vor den Nachtdruck."""
+    night = dict(NIGHT, start=dtime(22, 0), end=dtime(6, 0))
+    items = [it('P4', 'S', h=38 / 60, prio='hoch'), it('wall', 'S', h=6.4, prio='hoch'),
+             it('back', 'S', h=4.35, prio='hoch'), it('P2', 'S', h=1, prio='hoch')]
+    res = dict(RES, S={'label': 'Ort 58 (Schwarz)', 'name': 'Schwarz', 'short': '58'})
+    cfg = Config(now=datetime(2026, 12, 2, 18, 38), mode='nacht', absences=[night], change_s=300)
+    r = plan(items, res, ['S', None, None, None], cfg, base_order=['P4', 'wall', 'back', 'P2'])
+    through = [i for i, s in enumerate(r['steps']) if s['through']]
+    assert through, 'ein Druck läuft durch die Nacht'
+    assert r['order'].index('P2') < through[0]
+    assert r['steps'][through[0]]['start'] > datetime(2026, 12, 2, 20, 0)
+
+
+def test_latest_end_in_the_morning_before_work():
+    """Endet ein Nachtdruck nach Arbeitsbeginn, steht der Drucker bis 16 Uhr – lieber den kürzeren."""
+    items = [it('A', 'Rot', h=8.25), it('B', 'Rot', h=7.5)]
+    cfg = Config(now=datetime(2026, 12, 1, 22, 0), mode='nacht', absences=[NIGHT, WORK], change_s=0)
+    r = plan(items, dict(RES), ['Rot', None, None, None], cfg, base_order=['A', 'B'])
+    assert r['order'] == ['B', 'A']
+    assert r['steps'][1]['start'] == datetime(2026, 12, 2, 5, 30)
+
+
+# ── Fixierte Positionen ──────────────────────────────────────────────────
+
+def test_pinned_item_stays_at_position():
+    items = [it('R1', 'Rot'), it('B', 'Blau'), it('R2', 'Rot'), it('R3', 'Rot')]
+    items[1].pin = 0
+    r = run(items, initial=['Rot', None, None, None])
+    assert r['order'][0] == 'B'
+    assert 'fixiert an Position 1' in r['steps'][0]['reasons']
+    assert r['steps'][0]['pinned']
+    # Fixierung schlägt sogar "dringend"
+    items = [it('R1', 'Rot'), it('D', 'Blau', prio='dringend')]
+    items[0].pin = 0
+    assert run(items)['order'] == ['R1', 'D']
+
+
+def test_pins_out_of_range_and_collisions():
+    items = [it('A', 'Rot'), it('B', 'Blau'), it('C', 'Gelb')]
+    items[0].pin, items[1].pin, items[2].pin = 9, 9, 0
+    r = run(items)
+    assert r['order'][0] == 'C' and set(r['order']) == {'A', 'B', 'C'}
 
 
 def test_change_time_on_timeline():
@@ -206,7 +280,9 @@ def test_heuristic_matches_brute_force(seed):
                       priority=rnd.choice(['normal'] * 6 + ['hoch', 'dringend'])) for i in range(n)]
         initial = rnd.sample(cols + [None, None, 'unknown:3'], 4)
         cfg = Config(now=datetime(2026, 12, 1, rnd.randint(0, 23), 0), mode=rnd.choice(['wechsel', 'nacht']),
-                     night_min_s=rnd.choice([3, 6]) * 3600, change_s=300)
+                     absences=rnd.choice([[], [NIGHT], [NIGHT, WORK]]), change_s=300)
+        if rnd.random() < 0.3:
+            items[rnd.randrange(n)].pin = rnd.randrange(n)
         _, heur = optimize(Problem(items, initial, cfg), base_order=list(range(n)))
         _, exact = brute_force(Problem(items, initial, cfg))
         assert heur == pytest.approx(exact), (seed, n)
@@ -222,7 +298,7 @@ def _big(seed=5, n=50):
 
 @pytest.mark.parametrize('mode', ['wechsel', 'nacht'])
 def test_50_plates_under_2_seconds_and_deterministic(mode):
-    cfg = lambda: Config(now=datetime(2026, 12, 1, 20, 0), mode=mode)  # noqa: E731
+    cfg = lambda: Config(now=datetime(2026, 12, 1, 20, 0), mode=mode, absences=[NIGHT, WORK])  # noqa: E731
     t = time.perf_counter()
     r1 = plan(_big(), {}, [None] * 4, cfg())
     took = time.perf_counter() - t

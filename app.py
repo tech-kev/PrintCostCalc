@@ -469,7 +469,7 @@ def settings_page():
 
 
 PLAN_SETTING_KEYS = ['printer_serial', 'mqtt_enabled', 'plan_color_sure', 'plan_color_unsure', 'plan_mode',
-                     'plan_night_start', 'plan_night_end', 'plan_night_min_hours', 'plan_change_minutes',
+                     'plan_change_minutes', 'plan_change_value_minutes', 'plan_absences',
                      'plan_timezone', 'plan_ams_source']
 
 
@@ -489,10 +489,17 @@ def _save_plan_settings(s, form):
     unsure = max(sure, _float(form.get('plan_color_unsure'), 25))
     s.plan_color_sure, s.plan_color_unsure = sure, unsure
     s.plan_mode = 'nacht' if form.get('plan_mode') == 'nacht' else 'wechsel'
-    s.plan_night_start = _hhmm(form.get('plan_night_start'), '22:00')
-    s.plan_night_end = _hhmm(form.get('plan_night_end'), '07:00')
-    s.plan_night_min_hours = max(0.0, _float(form.get('plan_night_min_hours'), 6))
     s.plan_change_minutes = max(0.0, _float(form.get('plan_change_minutes'), 5))
+    s.plan_change_value_minutes = max(1.0, _float(form.get('plan_change_value_minutes'), 60))
+    absences = []
+    for name, days, start, end in zip(form.getlist('abs_name'), form.getlist('abs_days'),
+                                      form.getlist('abs_start'), form.getlist('abs_end')):
+        start, end = _hhmm(start, None), _hhmm(end, None)
+        day_list = sorted({int(d) for d in (days or '').split(',') if d.strip().isdigit() and 0 <= int(d) < 7})
+        if start and end and start != end and day_list:
+            absences.append({'name': (name or '').strip()[:40] or 'Abwesend', 'days': day_list,
+                             'start': start, 'end': end})
+    s.plan_absences = absences
     tz = (form.get('plan_timezone') or 'Europe/Berlin').strip()
     try:
         from zoneinfo import ZoneInfo

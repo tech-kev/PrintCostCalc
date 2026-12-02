@@ -120,11 +120,38 @@ def _m004_parse_attempts(conn):
     add_column_if_missing(conn, 'plan_file', 'parse_attempts', 'INTEGER DEFAULT 0 NOT NULL')
 
 
+def _m005_planung_feedback(conn):
+    import json
+    add_column_if_missing(conn, 'settings', 'plan_absences', "JSON DEFAULT '[]'")
+    add_column_if_missing(conn, 'settings', 'plan_change_value_minutes', 'FLOAT DEFAULT 60.0')
+    add_column_if_missing(conn, 'plan_queue_entry', 'pin_position', 'INTEGER')
+    # Bisheriges Nachtfenster → erste Abwesenheit "Nacht" (täglich)
+    for sid, start, end, absences in conn.execute(text(
+            'SELECT id, plan_night_start, plan_night_end, plan_absences FROM settings')).fetchall():
+        try:
+            current = json.loads(absences) if isinstance(absences, str) else absences
+        except ValueError:
+            current = None
+        if current:
+            continue
+        night = [{'name': 'Nacht', 'days': list(range(7)), 'start': start or '22:00', 'end': end or '07:00'}]
+        conn.execute(text('UPDATE settings SET plan_absences = :a WHERE id = :id'),
+                     {'a': json.dumps(night), 'id': sid})
+    # Kein automatisches Archiv mehr: fertig gedruckte Dateien wieder normal anzeigen
+    # (Filter "Gedruckt"); archivierte Projekte ebenso.
+    conn.execute(text(
+        'UPDATE plan_file SET archived = 0 WHERE archived = 1 '
+        'AND EXISTS (SELECT 1 FROM plan_plate p WHERE p.file_id = plan_file.id) '
+        "AND NOT EXISTS (SELECT 1 FROM plan_plate p WHERE p.file_id = plan_file.id AND p.status != 'gedruckt')"))
+    conn.execute(text('UPDATE plan_project SET archived = 0'))
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
     (3, 'Druckplanung: Tabellen, Einstellungen, bestehende Dateien übernehmen', _m003_druckplanung),
     (4, 'Druckplanung: Zähler für Einlese-Versuche', _m004_parse_attempts),
+    (5, 'Druckplanung: Abwesenheiten, fixierte Positionen, kein Auto-Archiv', _m005_planung_feedback),
 ]
 
 
