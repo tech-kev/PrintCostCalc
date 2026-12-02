@@ -145,7 +145,7 @@
                         <div class="col-6 col-md-4">
                             <label for="plan_change_value_minutes" class="form-label">1 Wechsel ist so viel Leerlauf wert (min)</label>
                             <input type="number" class="form-control" id="plan_change_value_minutes" name="plan_change_value_minutes"
-                                   step="5" min="1" value="{{ settings.plan_change_value_minutes if settings.plan_change_value_minutes is not none else 60 }}">
+                                   step="1" min="1" value="{{ settings.plan_change_value_minutes if settings.plan_change_value_minutes is not none else 60 }}">
                         </div>
                         <div class="col-12 form-text">Abwägung im Modus „Abwesenheiten nutzen“: Ein zusätzlicher Spulenwechsel lohnt sich nur,
                             wenn er mindestens so viel Leerlauf (Drucker steht, weil niemand da ist) einspart.</div>
@@ -261,9 +261,20 @@
                 name: r.querySelector('[name=abs_name]').value || 'Abwesend',
                 days: Array.prototype.filter.call(r.querySelectorAll('[data-day]'), function (b) { return b.classList.contains('active'); })
                     .map(function (b) { return +b.dataset.day; }),
-                start: mins(r.querySelector('[name=abs_start]').value), end: mins(r.querySelector('[name=abs_end]').value)
+                start: mins(r.querySelector('[name=abs_start]').value), end: mins(r.querySelector('[name=abs_end]').value),
+                paused: pausedNow(r)
             };
         });
+    }
+    function localNow() {
+        var d = new Date();
+        d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+        return d.toISOString().slice(0, 16);
+    }
+    function pausedNow(r) {
+        var from = r.querySelector('[name=abs_pause_from]').value, until = r.querySelector('[name=abs_pause_until]').value;
+        var now = localNow();
+        return !!until && until > now && (!from || from <= now);
     }
     function sync(r) {
         var days = Array.prototype.filter.call(r.querySelectorAll('[data-day]'), function (b) { return b.classList.contains('active'); })
@@ -275,15 +286,16 @@
         rows().forEach(function (a) {
             if (a.start === null || a.end === null || a.start === a.end) return;
             a.days.forEach(function (d) {
-                if (a.end > a.start) segs[d].push([a.start, a.end, a.name]);
-                else { segs[d].push([a.start, 1440, a.name]); segs[(d + 1) % 7].push([0, a.end, a.name]); }
+                var name = a.paused ? a.name + ' (pausiert)' : a.name;
+                if (a.end > a.start) segs[d].push([a.start, a.end, name, a.paused]);
+                else { segs[d].push([a.start, 1440, name, a.paused]); segs[(d + 1) % 7].push([0, a.end, name, a.paused]); }
             });
         });
         var html = '';
         for (var d = 0; d < 7; d++) {
             html += '<div class="plan-week-row"><span class="plan-week-day">' + DAYS[d] + '</span><div class="plan-week-bar">';
             segs[d].forEach(function (s) {
-                html += '<span class="plan-week-seg" style="left:' + (s[0] / 14.4) + '%;width:' + ((s[1] - s[0]) / 14.4) + '%" title="' +
+                html += '<span class="plan-week-seg' + (s[3] ? ' paused' : '') + '" style="left:' + (s[0] / 14.4) + '%;width:' + ((s[1] - s[0]) / 14.4) + '%" title="' +
                     s[2].replace(/"/g, '') + '"></span>';
             });
             html += '</div></div>';
@@ -297,8 +309,37 @@
         if (day) { day.classList.toggle('active'); sync(day.closest('.absence-row')); draw(); }
         var del = e.target.closest('[data-absence-remove]');
         if (del) { del.closest('.absence-row').remove(); draw(); }
+        var open = e.target.closest('[data-pause-open]');
+        if (open) {
+            var r = open.closest('.absence-row');
+            var from = r.querySelector('[name=abs_pause_from]'), until = r.querySelector('[name=abs_pause_until]');
+            if (!from.value) from.value = localNow();
+            open.classList.add('d-none');
+            r.querySelector('[data-pause-fields]').classList.remove('d-none');
+            until.required = true;
+            until.focus();
+        }
+        var clear = e.target.closest('[data-pause-clear]');
+        if (clear) {
+            var row = clear.closest('.absence-row');
+            row.querySelector('[name=abs_pause_from]').value = '';
+            row.querySelector('[name=abs_pause_until]').value = '';
+            row.querySelector('[name=abs_pause_until]').required = false;
+            row.querySelector('[data-pause-fields]').classList.add('d-none');
+            row.querySelector('[data-pause-open]').classList.remove('d-none');
+            var badge = row.querySelector('[data-pause-badge]');
+            if (badge) badge.remove();
+            row.classList.remove('absence-paused');
+            draw();
+        }
     });
-    list.addEventListener('input', draw);
+    list.addEventListener('input', function (e) {
+        if (e.target.matches('[name^=abs_pause]')) {
+            var r = e.target.closest('.absence-row');
+            r.classList.toggle('absence-paused', pausedNow(r));
+        }
+        draw();
+    });
     list.addEventListener('change', function (e) {
         if (e.target.matches('[data-abs-nochange]')) {
             e.target.closest('.absence-row').querySelector('[name=abs_nochange]').value = e.target.checked ? '1' : '0';

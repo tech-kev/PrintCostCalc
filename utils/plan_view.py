@@ -206,8 +206,18 @@ def absences_config(settings):
         if start is None or end is None or start == end or not days:
             continue
         out.append({'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days, 'start': start, 'end': end,
-                    'no_change_before': bool(a.get('no_change_before'))})
+                    'no_change_before': bool(a.get('no_change_before')),
+                    'pause_from': parse_local_dt(a.get('pause_from')),
+                    'pause_until': parse_local_dt(a.get('pause_until'))})
     return out
+
+
+def parse_local_dt(value):
+    """'2026-12-05T16:00' (datetime-local) → datetime, sonst None."""
+    try:
+        return datetime.strptime(str(value or '').strip()[:16], '%Y-%m-%dT%H:%M')
+    except ValueError:
+        return None
 
 
 def _copy_label(plate, copy_no):

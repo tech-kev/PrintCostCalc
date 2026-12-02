@@ -102,10 +102,25 @@ def fmt_duration(seconds):
 WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
 
 
+def without_pause(ws, we, pause_from, pause_until):
+    """Abwesenheit [ws, we) ohne den Zeitraum, in dem sie vorübergehend deaktiviert ist.
+
+    pause_from None = schon jetzt pausiert; ohne pause_until keine Pause."""
+    if pause_until is None or pause_until <= ws or (pause_from is not None and pause_from >= we):
+        return [(ws, we)]
+    parts = []
+    if pause_from is not None and pause_from > ws:
+        parts.append((ws, pause_from))
+    if pause_until < we:
+        parts.append((pause_until, we))
+    return parts
+
+
 def absence_intervals(now, absences, days=14):
     """Konkrete Abwesenheiten [(beginn, ende, name)] ab dem Vortag, überlappende zusammengefasst.
 
-    Über Mitternacht gehende Abwesenheiten zählen zum Wochentag ihres Beginns."""
+    Über Mitternacht gehende Abwesenheiten zählen zum Wochentag ihres Beginns. Während einer
+    Pause (pause_from–pause_until) fällt die Abwesenheit weg, angeschnittene Termine werden gekürzt."""
     raw = []
     base = now.date() - timedelta(days=1)
     for d in range(days + 2):
@@ -120,7 +135,8 @@ def absence_intervals(now, absences, days=14):
             we = datetime.combine(day, end)
             if we <= ws:
                 we += timedelta(days=1)
-            raw.append((ws, we, a.get('name') or 'Abwesend'))
+            for ps, pe in without_pause(ws, we, a.get('pause_from'), a.get('pause_until')):
+                raw.append((ps, pe, a.get('name') or 'Abwesend'))
     raw.sort()
     out = []
     for ws, we, name in raw:

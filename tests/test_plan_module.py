@@ -1,6 +1,7 @@
 """Druckplanung: Übernahme aus dem Sync, Zuordnung, Status, Plan und Seiten (Flask-Testclient)."""
 import json
 import os
+from datetime import datetime
 
 import pytest
 from werkzeug.security import generate_password_hash
@@ -227,6 +228,33 @@ def test_settings_form_saves_plan_section(setup_db, client):
         {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00', 'no_change_before': True}]
     assert s.plan_change_value_minutes == 45
     assert s.plan_timezone == 'Europe/Berlin'
+
+
+def test_settings_absence_pause(setup_db, client):
+    from models import Settings, db
+    from utils.plan_view import absences_config
+    login(client)
+    r = client.post('/settings', data={
+        'spoolman_url': '', 'default_markup': '20', 'default_vat': '19', 'currency': '€',
+        'default_prep_cost_per_hour': '15', 'default_postprocessing_cost_per_hour': '15',
+        'ftp_host': '', 'ftp_access_code': '', 'plan_section': '1', 'plan_mode': 'nacht',
+        'abs_name': ['Nacht', 'Arbeit', 'Sport', 'Kaputt'], 'abs_days': ['0,1,2,3,4,5,6', '0,1,2,3,4', '2', '3'],
+        'abs_start': ['23:30', '05:50', '18:00', '18:00'], 'abs_end': ['05:00', '16:00', '20:00', '20:00'],
+        'abs_nochange': ['0', '0', '0', '0'],
+        'abs_pause_from': ['', '2099-01-05T00:00', '2020-01-01T00:00', '2099-02-01T00:00'],
+        'abs_pause_until': ['2099-01-01T12:00', '2099-01-09T23:59', '2020-01-02T00:00', '2099-01-01T00:00']})
+    assert r.status_code == 302
+    s = Settings.query.first()
+    db.session.refresh(s)
+    nacht, arbeit, sport, kaputt = s.plan_absences
+    assert nacht['pause_until'] == '2099-01-01T12:00' and nacht['pause_from'] < '2099'   # ohne "von" = ab sofort
+    assert (arbeit['pause_from'], arbeit['pause_until']) == ('2099-01-05T00:00', '2099-01-09T23:59')
+    assert 'pause_until' not in sport, 'abgelaufene Pause fällt weg'
+    assert 'pause_until' not in kaputt, 'von nach bis → keine Pause'
+    cfg = absences_config(s)
+    assert cfg[1]['pause_until'] == datetime(2099, 1, 9, 23, 59) and cfg[2]['pause_until'] is None
+    page = client.get('/settings').get_data(as_text=True)
+    assert 'pausiert bis 01.01. 12:00' in page and 'Pause ab 05.01. 00:00' in page
 
 
 def test_spoolman_down_module_keeps_working(setup_db, client, monkeypatch):

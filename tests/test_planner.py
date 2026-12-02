@@ -140,6 +140,33 @@ def test_absence_intervals_merge_and_weekdays():
     assert [x for x in iv if x[2] == 'Nacht + Schlaf' or x[2] == 'Schlaf + Nacht'] or True
 
 
+def test_absence_pause_removes_and_trims_occurrences():
+    from utils.planner import absence_intervals
+    # Arbeit Mo–Fr pausiert von Di 12:00 bis Do 00:00 → Di nur 05:50–12:00, Mi fällt weg, Do normal
+    work = dict(WORK, pause_from=datetime(2026, 12, 1, 12, 0), pause_until=datetime(2026, 12, 3, 0, 0))
+    iv = absence_intervals(datetime(2026, 12, 1, 8, 0), [work], days=3)
+    assert (datetime(2026, 12, 1, 5, 50), datetime(2026, 12, 1, 12, 0), 'Arbeit') in iv
+    assert not [x for x in iv if x[0].date() == datetime(2026, 12, 2).date()]
+    assert (datetime(2026, 12, 3, 5, 50), datetime(2026, 12, 3, 16, 0), 'Arbeit') in iv
+    # ohne "von" = ab sofort; Pause mitten im Termin teilt ihn
+    night = dict(NIGHT, pause_from=datetime(2026, 12, 1, 1, 0), pause_until=datetime(2026, 12, 1, 3, 0))
+    iv = absence_intervals(datetime(2026, 12, 1, 0, 30), [night], days=1)
+    assert (datetime(2026, 11, 30, 23, 30), datetime(2026, 12, 1, 1, 0), 'Nacht') in iv
+    assert (datetime(2026, 12, 1, 3, 0), datetime(2026, 12, 1, 5, 0), 'Nacht') in iv
+    iv = absence_intervals(datetime(2026, 12, 1, 8, 0), [dict(WORK, pause_until=datetime(2026, 12, 2, 12, 0))], days=2)
+    assert [x[:2] for x in iv if x[0].date() <= datetime(2026, 12, 2).date()] == \
+        [(datetime(2026, 12, 2, 12, 0), datetime(2026, 12, 2, 16, 0))]
+
+
+def test_paused_absence_allows_start():
+    items = [it('A', 'Rot', h=1), it('B', 'Blau', h=1)]
+    items[0].pin = 0
+    night = dict(NIGHT, pause_from=datetime(2026, 12, 5, 20, 0), pause_until=datetime(2026, 12, 6, 12, 0))
+    cfg = Config(now=datetime(2026, 12, 5, 22, 25), absences=[night], change_s=600)
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg, base_order=['A', 'B'])
+    assert r['steps'][1]['start'] == datetime(2026, 12, 5, 23, 35)
+
+
 def test_absence_mode_puts_long_print_into_night():
     items = [it('lang', 'Rot', h=8), it('k1', 'Rot', h=1), it('k2', 'Rot', h=1), it('k3', 'Rot', h=1)]
     cfg = Config(now=datetime(2026, 12, 5, 20, 0), mode='nacht', absences=[NIGHT], change_s=300)   # Samstag
