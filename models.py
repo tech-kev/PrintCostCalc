@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from flask_login import UserMixin
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.orm import column_property, deferred
 
 db = SQLAlchemy()
 
@@ -200,6 +201,7 @@ class PlanFile(db.Model):
     on_printer = db.Column(db.Boolean, default=True, nullable=False)
     needs_reparse = db.Column(db.Boolean, default=False, nullable=False)
     parse_error = db.Column(db.Text, default='')
+    parse_attempts = db.Column(db.Integer, default=0, server_default='0', nullable=False)
     sort_order = db.Column(db.Integer, default=0, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     parsed_at = db.Column(db.DateTime, nullable=True)
@@ -216,7 +218,8 @@ class PlanPlate(db.Model):
     plate_index = db.Column(db.Integer, nullable=False)
     print_seconds = db.Column(db.Integer, default=0, nullable=False)
     weight_g = db.Column(db.Float, default=0, nullable=False)
-    preview_image = db.Column(db.Text, nullable=True)
+    # Base64-PNG; wird erst beim Zugriff geladen (Listen mit hunderten Plates bleiben klein)
+    preview_image = deferred(db.Column(db.Text, nullable=True))
     status = db.Column(db.String(12), default='offen', nullable=False)
     started_at = db.Column(db.DateTime, nullable=True)
     printed_at = db.Column(db.DateTime, nullable=True)
@@ -225,6 +228,10 @@ class PlanPlate(db.Model):
     filaments = db.relationship('PlanPlateFilament', backref='plate', lazy=True,
                                 cascade='all, delete-orphan', order_by='PlanPlateFilament.slicer_filament_id')
     __table_args__ = (db.UniqueConstraint('file_id', 'plate_index', name='uq_plan_plate_file_index'),)
+
+
+# Ob eine Vorschau existiert – per SQL, ohne das Bild selbst zu laden
+PlanPlate.has_preview = column_property(PlanPlate.__table__.c.preview_image.isnot(None))
 
 
 class PlanPlateFilament(db.Model):

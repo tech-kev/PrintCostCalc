@@ -20,7 +20,18 @@ def parse_file(file_storage):
     return {'error': 'Unbekanntes Dateiformat'}
 
 
+# Grenzen gegen Speicherspitzen: große Projekte enthalten G-Code mit Hunderten MB.
+GCODE_HEAD_BYTES = 512 * 1024      # Kopf mit "; total estimated time" usw.
+MAX_CONFIG_BYTES = 8 * 1024 * 1024
+
+
+def _read_head(zf, name, limit):
+    with zf.open(name) as f:
+        return f.read(limit).decode('utf-8', errors='replace')
+
+
 def _parse_3mf(data):
+    """3MF auswerten. `data` sind Bytes oder ein Dateiobjekt (z. B. temporäre Datei)."""
     result = {
         'printing_time_hours': None,
         'printing_time_minutes': None,
@@ -31,7 +42,7 @@ def _parse_3mf(data):
         'plates': [],
     }
     try:
-        zf = zipfile.ZipFile(BytesIO(data))
+        zf = zipfile.ZipFile(BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
     except Exception as e:
         logger.error("Failed to open 3MF archive: %s", e)
         return result
@@ -76,12 +87,23 @@ def _parse_3mf(data):
     except Exception as e:
         logger.debug("Thumbnail extraction failed: %s", e)
 
-    # Parse all other metadata files
-    for name in zf.namelist():
+    # Übrige Metadaten nur, solange noch Werte fehlen. G-Code wird nie komplett gelesen,
+    # sondern nur sein Kopf; sehr große Config-Dateien werden übersprungen.
+    for info in zf.infolist():
+        name = info.filename
+        if not name.endswith(('.config', '.xml', '.gcode')) or name == 'Metadata/slice_info.config':
+            continue
+        if (result['printing_time_hours'] is not None and result['filament_weight_grams'] is not None
+                and result['filament_type'] is not None):
+            break
         try:
-            if name.endswith(('.config', '.xml', '.gcode')):
+            if name.endswith('.gcode'):
+                content = _read_head(zf, name, GCODE_HEAD_BYTES)
+            elif info.file_size <= MAX_CONFIG_BYTES:
                 content = zf.read(name).decode('utf-8', errors='replace')
-                _extract_metadata(content, result)
+            else:
+                continue
+            _extract_metadata(content, result)
         except Exception:
             continue
 

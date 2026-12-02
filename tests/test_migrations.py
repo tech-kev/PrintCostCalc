@@ -158,3 +158,29 @@ def test_app_start_aborts_on_migration_error(tmp_path):
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode != 0
     assert 'MigrationError' in proc.stderr or 'fehlgeschlagen' in proc.stderr
+
+
+def test_upgrade_from_schema_3_adds_parse_attempts(tmp_path, monkeypatch):
+    """Stand v1.1.0 (Schema 3) mit wartenden Dateien → Migration 4, Einträge bleiben erhalten."""
+    from utils import migrations
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _load_sql(db_path, os.path.join(FIXTURES, 'db_v1_0_1.sql'))
+    full = list(migrations.MIGRATIONS)
+    monkeypatch.setattr(migrations, 'MIGRATIONS', full[:3])
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute('ALTER TABLE plan_file DROP COLUMN parse_attempts')   # Schema wie in v1.1.0
+    conn.commit()
+    before = conn.execute('SELECT id, printer_file_id, needs_reparse FROM plan_file ORDER BY id').fetchall()
+    conn.close()
+    assert before and _versions(db_path)[-1] == 3
+    monkeypatch.setattr(migrations, 'MIGRATIONS', full)
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    after = conn.execute('SELECT id, printer_file_id, needs_reparse, parse_attempts FROM plan_file ORDER BY id').fetchall()
+    conn.close()
+    assert [r[:3] for r in after] == before and all(r[3] == 0 for r in after)
+    assert _versions(db_path)[-1] == migrations.latest_version()
+    assert glob.glob(str(instance / 'backups' / 'printcostcalc_*_v3.db'))

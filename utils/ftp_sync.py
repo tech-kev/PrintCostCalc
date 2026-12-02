@@ -2,6 +2,7 @@ import logging
 import re
 import ssl
 import socket
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from ftplib import FTP_TLS
@@ -83,13 +84,18 @@ def list_printer_files(ftp):
 
 
 def download_and_parse(ftp, remote_path):
-    """Download a .3mf file from the printer and parse it."""
+    """Download a .3mf file from the printer and parse it.
+
+    Die Datei landet in einer temporären Datei statt im Arbeitsspeicher – Projekte mit
+    vielen Plates sind schnell mehrere hundert MB groß.
+    """
     logger.debug("Downloading '%s' from printer", remote_path)
-    buf = BytesIO()
-    ftp.retrbinary('RETR ' + remote_path, buf.write)
-    data = buf.getvalue()
-    logger.debug("Downloaded '%s' (%d bytes), parsing", remote_path, len(data))
-    return _parse_3mf(data)
+    with tempfile.TemporaryFile(prefix='pcc-3mf-') as tmp:
+        ftp.retrbinary('RETR ' + remote_path, tmp.write, blocksize=64 * 1024)
+        size = tmp.tell()
+        tmp.seek(0)
+        logger.debug("Downloaded '%s' (%d bytes), parsing", remote_path, size)
+        return _parse_3mf(tmp)
 
 
 def parse_spool_locations(filename):
@@ -229,6 +235,7 @@ def sync_printer_files(app):
             remote_files = list_printer_files(ftp)
             new_count = 0
             reparsed = 0
+            just_tried = set()
             plan_spools = _plan_spools(settings)
 
             for rf in remote_files:
@@ -242,6 +249,8 @@ def sync_printer_files(app):
                     )
                     db.session.add(pf)
                     db.session.commit()
+                    _plan_mark_pending(pf)
+                    just_tried.add(rf['filename'])
 
                     # Download and parse metadata only (no calculation)
                     try:
@@ -268,7 +277,7 @@ def sync_printer_files(app):
             try:
                 from utils.plan_store import mark_presence
                 mark_presence([rf['filename'] for rf in remote_files])
-                reparsed = _plan_reparse(ftp, {rf['filename'] for rf in remote_files}, plan_spools)
+                reparsed = _plan_reparse(ftp, {rf['filename'] for rf in remote_files} - just_tried, plan_spools)
             except Exception as e:
                 db.session.rollback()
                 logger.error("Druckplanung: Abgleich fehlgeschlagen: %s", e)
@@ -298,6 +307,19 @@ def _plan_spools(settings):
     return spools
 
 
+def _plan_mark_pending(pf):
+    """Planer-Eintrag schon vor dem Parsen anlegen: Bricht das Einlesen ab, holt der
+    nächste Sync es über needs_reparse (mit Versuchszähler) nach."""
+    try:
+        from utils.plan_store import ensure_plan_file
+        plan_file = ensure_plan_file(pf)
+        plan_file.needs_reparse = True
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.error("Druckplanung: Eintrag für '%s' nicht angelegt: %s", pf.filename, e)
+
+
 def _plan_ingest(pf, parse_result, spools):
     try:
         from utils.plan_store import ingest_parse_result
@@ -317,25 +339,56 @@ def _plan_error(pf, error):
         db.session.rollback()
 
 
+MAX_PARSE_ATTEMPTS = 3
+
+
 def _plan_reparse(ftp, present, spools):
-    """Dateien mit needs_reparse erneut herunterladen und parsen (nur lesend)."""
+    """Dateien mit needs_reparse erneut herunterladen und parsen (nur lesend).
+
+    Vor jedem Versuch wird ein Zähler gespeichert. Bricht der Prozess beim Einlesen ab
+    (z. B. Speichermangel), sieht der nächste Durchlauf den Zähler und überspringt die Datei
+    nach MAX_PARSE_ATTEMPTS Versuchen – statt bei jedem Neustart wieder an ihr zu scheitern.
+    """
     from models import PlanFile
-    todo = (PlanFile.query.join(PrinterFile)
-            .filter(PlanFile.needs_reparse.is_(True)).all())
+    from utils.plan_store import ingest_parse_result
+    ids = [row[0] for row in (db.session.query(PlanFile.id).join(PrinterFile)
+                              .filter(PlanFile.needs_reparse.is_(True))
+                              .order_by(PlanFile.parse_attempts, PlanFile.id).all())]
     done = 0
-    for plan_file in todo:
-        pf = plan_file.printer_file
-        if pf.filename not in present:
+    for plan_file_id in ids:
+        plan_file = db.session.get(PlanFile, plan_file_id)
+        if plan_file is None:
             continue
+        pf = plan_file.printer_file
+        filename = pf.filename
+        if filename not in present:
+            continue
+        if (plan_file.parse_attempts or 0) >= MAX_PARSE_ATTEMPTS:
+            plan_file.needs_reparse = False
+            plan_file.parse_error = (f'Einlesen nach {MAX_PARSE_ATTEMPTS} Versuchen abgebrochen '
+                                     '(Datei zu groß oder beschädigt?). Mit „Neu einlesen“ erneut versuchen.')
+            db.session.commit()
+            logger.error("Druckplanung: '%s' übersprungen – Einlesen brach %d-mal ab", filename,
+                         MAX_PARSE_ATTEMPTS)
+            continue
+        plan_file.parse_attempts = (plan_file.parse_attempts or 0) + 1
+        db.session.commit()
         try:
-            logger.info("Druckplanung: lese '%s' neu ein", pf.filename)
-            result = download_and_parse(ftp, pf.filename)
-            from utils.plan_store import ingest_parse_result
+            logger.info("Druckplanung: lese '%s' neu ein (Versuch %d)", filename, plan_file.parse_attempts)
+            result = download_and_parse(ftp, filename)
             ingest_parse_result(pf, result, spools=spools)
+            plan_file = db.session.get(PlanFile, plan_file_id)
+            plan_file.parse_attempts = 0
+            db.session.commit()
             done += 1
         except Exception as e:
             db.session.rollback()
-            logger.error("Druckplanung: Neu einlesen von '%s' fehlgeschlagen: %s", pf.filename, e)
+            logger.error("Druckplanung: Neu einlesen von '%s' fehlgeschlagen: %s", filename, e)
+            plan_file = db.session.get(PlanFile, plan_file_id)
             plan_file.parse_error = str(e)[:1000]
             db.session.commit()
+        finally:
+            # Vorschaubilder & Co. der eingelesenen Datei nicht über die ganze Schleife im Speicher halten
+            db.session.expunge_all()
+            result = None
     return done
