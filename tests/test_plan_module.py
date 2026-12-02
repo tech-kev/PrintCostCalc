@@ -107,14 +107,14 @@ def login(client):
 
 
 def test_pages_and_api(setup_db, client):
-    from models import PlanPlateFilament, db
+    from models import PlanPlateFilament, PlanQueueEntry, db
     pf = add_file('5+1_schild.gcode.3mf', [{'index': 1, 'prediction': 7200, 'weight': 40,
                                             'filaments': [fil(1, '#C12E1F', 10), fil(2, '#1A1A1A', 30)]}])
     add_file('2+6_drache.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 20,
                                        'filaments': [fil(1, '#F4D03F', 10), fil(2, '#7B3FA0', 10)]}])
     login(client)
     for url in ['/plan', '/plan?filter=alle', '/plan?filter=unsicher', '/plan?filter=fehlt&archiv=1',
-                '/plan?p=unsortiert', '/settings']:
+                '/plan?p=unsortiert', '/plan/planner', '/settings']:
         assert client.get(url).status_code == 200, url
 
     r = client.post('/api/plan/projects', json={'name': 'Deko', 'priority': 'hoch'})
@@ -132,10 +132,24 @@ def test_pages_and_api(setup_db, client):
     f = db.session.get(PlanPlateFilament, f.id)
     assert f.match_state == 'manuell' and f.spool_location == '27' and f.snapshot_assign['location'] == '27'
 
+    r = client.post('/api/plan/queue', json={'action': 'add_all'})
+    assert r.get_json()['count'] == 2
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert 'Ablauf' in html and 'Spuleneinlagen' in html
     plate_id = pf.plates[0].id
+    assert client.post('/api/plan/queue', json={'action': 'remove', 'plate_ids': [plate_id]}).get_json()['count'] == 1
+    assert PlanQueueEntry.query.count() == 1
+
     r = client.patch(f'/api/plan/plates/{plate_id}', json={'status': 'gedruckt'})
     assert r.get_json()['archived'] is True
     assert client.patch(f'/api/plan/plates/{plate_id}', json={'status': 'druckt'}).status_code == 400
+
+    r = client.post('/api/plan/ams', json={'source': 'manuell', 'slots': [
+        {'slot': 0, 'state': 'belegt', 'material': 'PLA', 'color': '#F4D03F'},
+        {'slot': 1, 'spool_id': spool_27['id']}, {'slot': 2, 'state': 'leer'}]})
+    assert r.status_code == 200
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert 'manuell' in html
     assert client.get('/api/plan/status').get_json()['stamp']
 
 
@@ -187,7 +201,7 @@ def test_spoolman_down_module_keeps_working(setup_db, client, monkeypatch):
     pf = add_file('3_baum.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 3, 'filaments': [fil(1, '#2E8B57')]}])
     assert pf.plates[0].filaments[0].match_state == 'keine'     # ohne Spoolman keine Zuordnung
     login(client)
-    for url in ['/plan?filter=alle']:
+    for url in ['/plan?filter=alle', '/plan/planner']:
         r = client.get(url)
         assert r.status_code == 200 and 'Spoolman nicht erreichbar' in r.get_data(as_text=True)
     d = client.get(f'/api/plan/filaments/{pf.plates[0].filaments[0].id}').get_json()

@@ -338,6 +338,11 @@ div:not(.section-disabled) {
 }
 .plan-spool-option.active {
     background-color: rgba(var(--accent-rgb), 0.15);
+    border-color: var(--accent);
+    color: var(--bs-body-color);
+}
+.plan-spool-option.active .text-body-secondary {
+    color: var(--bs-secondary-color) !important;
 }
 @media (max-width: 767.98px) {
     .plan-tab-pane:not(.show-mobile) {
@@ -353,4 +358,8 @@ div:not(.section-disabled) {
 }
 .min-w-0 {
     min-width: 0;
+}
+.btn-primary:disabled, .btn-primary.disabled {
+    background-color: var(--accent);
+    border-color: var(--accent);
 }

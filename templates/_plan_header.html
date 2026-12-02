@@ -4,6 +4,7 @@
     <div class="d-flex flex-wrap gap-2">
         <ul class="nav nav-pills">
             <li class="nav-item"><a class="nav-link {{ 'active' if request.endpoint == 'plan.overview' }}" href="{{ url_for('plan.overview') }}"><i class="bi bi-folder2-open"></i> Ordner</a></li>
+            <li class="nav-item"><a class="nav-link {{ 'active' if request.endpoint == 'plan.planner' }}" href="{{ url_for('plan.planner') }}"><i class="bi bi-list-ol"></i> Planer</a></li>
         </ul>
         <button class="btn btn-outline-secondary" data-action="sync" title="Dateien vom Drucker holen"><i class="bi bi-arrow-clockwise"></i> <span class="d-none d-sm-inline">Synchronisieren</span></button>
     </div>

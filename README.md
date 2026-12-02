@@ -38,6 +38,9 @@
 | 💰 | **Endpreis anpassen** | Manuelles Aufrunden auf 50ct oder 1€ |
 | 💾 | **Import / Export** | Kalkulationen, Profile und Einstellungen als JSON sichern und wiederherstellen |
 | 👥 | **Benutzerverwaltung** | Admin/User-System mit Login |
+| 🗂️ | **Druckplanung** | Vorab geslicte Druckdateien in Projekten verwalten, Spulen zuordnen, Druckreihenfolge mit wenigen AMS-Wechseln planen |
+| 📡 | **Druckerüberwachung** | Laufende Drucke per lokalem MQTT erkennen und Plates automatisch als gedruckt markieren (nur lesend) |
+| 🌙 | **Darkmode** | Hell / Dunkel / System – pro Gerät umschaltbar |
 
 ---
 
@@ -77,11 +80,32 @@ Das Script klont das Repository, installiert alle Abhängigkeiten, erstellt eine
 
 > Danach erreichbar unter **http://localhost:5002**
 
+#### Nicht-interaktive Installation
+
+Ohne Rückfragen (z. B. für Automatisierung) steuern Umgebungsvariablen den Installer:
+
+| Variable | Bedeutung | Standard |
+|---|---|---|
+| `PCC_NONINTERACTIVE` | `1` = keine Rückfragen | – (interaktiv) |
+| `PCC_INSTALL_DIR` | Installationsverzeichnis | `/opt/printcostcalc` |
+| `PCC_PORT` | Port des Webservers | `5002` |
+| `PCC_REPO_URL` | Git-Repository | `https://github.com/tech-kev/PrintCostCalc.git` |
+| `PCC_BRANCH` | Branch oder Tag | `main` |
+
+```bash
+curl -sL https://raw.githubusercontent.com/tech-kev/PrintCostCalc/main/install.sh \
+  | sudo PCC_NONINTERACTIVE=1 PCC_PORT=5002 PCC_BRANCH=main bash
+```
+
 #### Update
 
 ```bash
 sudo bash /opt/printcostcalc/update.sh
 ```
+
+`update.sh` sichert zuerst die Datenbank nach `instance/backups/`, holt dann die neue Version, aktualisiert die Abhängigkeiten, startet die Services neu und prüft, ob `printcostcalc` (und `printsync`) wieder laufen. Das Script kopiert sich vorher nach `/tmp`, damit `git pull` es nicht während der Ausführung überschreibt. Andere Installationsverzeichnisse: `sudo PCC_INSTALL_DIR=/pfad bash update.sh`.
+
+Auch eine alte `update.sh` (v1.0.1) funktioniert: Die Datenbank-Migration läuft beim Start der App, nicht im Update-Script. Die systemd-Units müssen nicht angepasst werden.
 
 #### Deinstallation
 
@@ -109,12 +133,37 @@ Beim ersten Aufruf erscheint automatisch der **Setup-Assistent** zur Erstellung 
 | **Drucker-IP** | IP-Adresse des Bambu Lab Druckers | — |
 | **FTP-Zugriffscode** | Access Code des Druckers | — |
 | **Auto-Sync** | Automatische Synchronisation alle 5 Minuten | Aus |
+| **Seriennummer** | Seriennummer des Druckers (für MQTT) | — |
+| **Druckerüberwachung aktiv** | Laufende Drucke per MQTT erkennen | Aus |
+| **Farbabstand sicher / unsicher** | ΔE2000-Schwellen für die automatische Spulenzuordnung | 10 / 25 |
+| **Planer-Modus** | „Wenig Wechsel“ oder „Wenig Wechsel + lange Drucke über Nacht“ | Wenig Wechsel |
+| **Nachtfenster, Nachtdruck min., Wechselzeit** | Parameter des Nachtmodus | 22:00–07:00, 6 h, 5 min |
+| **Zeitzone** | Für Nachtfenster und Start-/Endzeiten | Europe/Berlin |
+
+Alle Einstellungen (inkl. Druckplanung) sind im JSON-Export/-Import enthalten.
+
+### Darkmode
+
+Oben rechts in der Navigation (auf Login/Setup oben rechts) lässt sich die Darstellung auf **Hell**, **Dunkel** oder **System** stellen. Die Wahl wird pro Gerät im Browser gespeichert und schon beim Laden der Seite gesetzt, damit nichts aufblitzt. Das PDF bleibt immer hell.
 
 ### Umgebungsvariablen
 
 | Variable | Beschreibung | Standard |
 |---|---|---|
 | `SECRET_KEY` | Flask Secret Key (unbedingt ändern!) | `printcostcalc-geheim-aendern` |
+| `DATABASE_URL` | Andere Datenbank als die SQLite-Datei in `instance/` | SQLite |
+| `PCC_WORKER_MODE` | `auto` (Standard), `off` = in diesem Prozess keinen Hintergrund-Worker starten | `auto` |
+
+### Datenbank, Migrationen und Backups
+
+- Beim Start prüft die App die Tabelle `schema_version` und führt fehlende, nummerierte Migrationen aus. Mehrere gleichzeitig startende Prozesse (Web + PrintSync) warten über `instance/migrate.lock` aufeinander.
+- **Vor jeder Migration** wird eine SQLite-Datenbank automatisch nach `instance/backups/printcostcalc_<zeitstempel>_v<alte-version>.db` gesichert; die letzten 10 Sicherungen bleiben erhalten. Bei einer anderen `DATABASE_URL` wird nur ein Hinweis geloggt – dann bitte selbst sichern.
+- Schlägt eine Migration fehl, bricht der Start mit einer klaren Meldung im Log ab (statt mit halbem Schema weiterzulaufen).
+- Wiederherstellen: Dienst stoppen, gewünschte Datei aus `instance/backups/` nach `instance/printcostcalc.db` kopieren, Dienst starten.
+
+### Hintergrund-Worker
+
+FTP-Sync und Druckerüberwachung laufen in **genau einem** Hintergrund-Worker. Alle Prozesse (Docker/gunicorn, `printcostcalc.service`, `printsync.service`) versuchen, die Sperre `instance/worker.lock` zu bekommen; nur der Halter arbeitet, die anderen versuchen es alle 60 s erneut und übernehmen, falls der Halter ausfällt. Den Zustand (PID, letzter Sync, MQTT-Status, letzter Fehler) zeigen die Einstellungen unter „Druckplanung“.
 
 ---
 
@@ -140,6 +189,51 @@ PrintSync läuft als eigenständiger Service (`printsync`) und prüft bei aktivi
 
 ---
 
+## Druckplanung
+
+Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte Druckdateien – unabhängig von der Kostenkalkulation. Gemeinsam genutzt werden nur Einstellungen, der FTP-Sync und Spoolman.
+
+![Druckplanung – Ordneransicht](screenshots/druckplanung-ordner.png)
+![Druckplanung – Planer](screenshots/druckplanung-planer.png)
+![Druckplanung – Spule zuordnen](screenshots/druckplanung-zuordnung.png)
+<img src="screenshots/druckplanung-mobil-dunkel.png" width="300" alt="Druckplanung – Handy, Darkmode">
+
+> Die Screenshots zeigen Demo-Daten (synthetische Dateien, `tests/demo/seed_app.py`) mit einer lokalen Spoolman-Testinstanz und dem Drucker-Simulator `tests/demo/printer_sim.py`.
+
+**Ordneransicht**
+- Neue Dateien aus dem FTP-Sync erscheinen automatisch unter „Unsortiert“ – pro Datei mit allen geslicten Plates (Vorschaubild, Zeit, Gramm, Filamente mit Farbpunkt und Ort-Nummer).
+- Projekte (Ordner) mit Priorität (normal/hoch/dringend), Fortschrittsbalken, Restzeit, Rest-Gramm und Status (offen / in Arbeit / fertig).
+- Dateien per Drag & Drop (Desktop) oder über das Kartenmenü (Handy) verschieben; Priorität pro Datei überschreibt die des Projekts.
+- Suche, Filter (offen, gedruckt, unsicher zugeordnet, nicht mehr auf dem Drucker) und Archiv. Sind alle Plates einer Datei gedruckt, wird sie archiviert – auf dem Drucker bleibt sie liegen. Dateien, die vom Drucker verschwinden, bleiben im Tool und bekommen einen Hinweis.
+- Plate-Status manuell setzbar (offen / gedruckt / abgebrochen). „Neu einlesen“ lädt eine Datei erneut per FTP (nur lesend) und parst sie.
+- Bestehende Drucker-Dateien aus älteren Versionen werden nach dem Update einmalig per FTP neu eingelesen, sobald der Drucker erreichbar ist.
+
+**Spulen-Zuordnung**
+- Dateinamen wie `11+1+49_name.gcode.3mf`: Die Zahlen sind Spoolman-**Orte** (location). Die Reihenfolge ist egal – die Zuordnung ist ein optimales Matching nach Material (muss passen) und Farbabstand (CIEDE2000). Ergebnis: **sicher** oder deutlich markiert **unsicher**.
+- Ohne Zahlen im Namen wird nichts automatisch zugeordnet; es gibt bis zu 3 Vorschläge zum Bestätigen.
+- Jede Zuordnung ist per Klick auf den Farbpunkt korrigierbar. Beim Zuordnen und beim Druckstart wird eine Momentaufnahme der Spule gespeichert und neben den Live-Werten aus Spoolman angezeigt (Abweichungen markiert).
+- Prognose: Gramm aller offenen Plates gegen das Restgewicht jeder Spule, mit Ersatzvorschlag (gleiches Spoolman-Filament, sonst gleiches Material + ähnliche Farbe, anderer Ort, genug Rest).
+- Spoolman wird **nur gelesen**. Ist es nicht erreichbar, funktioniert das Modul weiter und zeigt einen Hinweis.
+
+**Planer**
+- Links „Verfügbar“ (offene Plates nach Projekt), rechts „Im Plan“ – per Knöpfen, Checkboxen oder Drag & Drop; auf dem Handy als zwei Reiter. Der Plan wird gespeichert, gedruckte Plates erscheinen als erledigt.
+- Ressourcen sind einzelne Spulen; 1 AMS mit 4 Slots, keine externe Spule. Plates mit mehr als 4 Spulen werden als „nicht planbar“ markiert.
+- Wechselstrategie KTNS (die Spule, die am spätesten oder nie wieder gebraucht wird, fliegt raus), Reihenfolge per Greedy + lokaler Suche (deterministisch, < 2 s für 50 Plates). „Dringend“ steht immer vorne, „hoch“ weit vorne.
+- Modus „Wenig Wechsel + lange Drucke über Nacht“: Der Druck, der in das Nachtfenster läuft, soll mindestens X Stunden dauern.
+- Ausgabe als Schrittliste: Vorschaubild, Dauer, voraussichtlicher Start/Ende, AMS-Aktion („Ort 4 (Orange PLA) raus, Ort 6 (Lila PLA) rein“), AMS-Belegung danach und eine Begründung pro Schritt. Reicht eine Spule nicht, plant der Planer den Wechsel auf die Ersatzspule ein.
+- Startzustand des AMS kommt per MQTT vom Drucker oder wird manuell gesetzt (4 Slots: Spule oder Material + Farbe).
+
+### Druckerüberwachung (MQTT)
+
+1. In den Einstellungen unter **Druckplanung** die **Seriennummer** des Druckers eintragen (Drucker-Display → Einstellungen → Gerät, oder Bambu Studio). IP-Adresse und Zugriffscode kommen aus der FTP-Verbindung.
+2. **Druckerüberwachung aktiv** einschalten.
+
+PrintCostCalc verbindet sich per TLS (max. TLS 1.2) mit `<IP>:8883`, Benutzer `bblp`, abonniert `device/<Seriennummer>/report` und sendet nach dem Verbindungsaufbau **einmal** die Statusabfrage `pushall` – sonst nichts. Es werden keine Steuerbefehle gesendet. Erkannt werden Druckstart (Plate → „druckt“, Momentaufnahme der Spulen), Ende („gedruckt“) und Abbruch („abgebrochen“, bleibt planbar). Drucke, die keiner Datei zugeordnet werden können, werden angezeigt.
+
+> **Verbindungslimit:** Bambu-Drucker erlauben nur wenige gleichzeitige lokale MQTT-Verbindungen (Bambu Studio, Handy-App, Home Assistant …). Wird die Verbindung abgelehnt oder getrennt, versucht PrintCostCalc es mit wachsendem Abstand (5 s bis 5 min) erneut; der Status steht in den Einstellungen und in der Druckplanung.
+>
+> **Developer Mode:** Laut ha-bambulab-Dokumentation ist das *Lesen* von Statusdaten auch ohne Developer/LAN-Modus möglich; gesperrt sind dort nur Steuerbefehle. Für PrintCostCalc wurde das nicht am echten Drucker verifiziert.
+
 ## Spoolman-Integration
 
 1. In **Einstellungen** die Spoolman-URL eintragen (z.B. `http://192.168.1.100:7912`)
@@ -147,6 +241,25 @@ PrintSync läuft als eigenständiger Service (`printsync`) und prüft bei aktivi
 3. Im Kalkulationsformular bei jedem Filament über den <kbd>☁</kbd>-Button eine Spule auswählen — Preis, Gewicht und Typ werden automatisch übernommen
 
 ---
+
+## Tests
+
+Alle Tests laufen in Docker (benötigt nur Docker, git, curl und python3 auf dem Host):
+
+```bash
+# Unit-/Integrationstests (pytest) unter Python 3.10 und 3.13, inkl. Mosquitto als Drucker-Simulator
+tests/run_unit.sh
+
+# Docker: Neuinstallation + Upgrade von v1.0.1 und main mit bestehendem Volume
+tests/integration/docker.sh
+
+# Installer in systemd-Containern (Debian 12, Ubuntu 24.04): Neuinstallation und Upgrades
+# mit alter und neuer update.sh (benötigt docker run --privileged)
+tests/integration/installer.sh            # alles
+tests/integration/installer.sh debian12 new
+```
+
+Es liegen keine echten Druckdateien im Repository; die Parser-Tests erzeugen minimal nachgebaute 3MF-Dateien. Eigene echte Dateien (`*.gcode.3mf`) in `tests/fixtures/` werden zusätzlich geprüft (sie sind per `.gitignore` ausgeschlossen). Testdaten für Spoolman stammen aus einer lokalen Spoolman-0.22.1-Testinstanz (`tests/demo/seed_spoolman.py`).
 
 ## CLI-Benutzerverwaltung
 

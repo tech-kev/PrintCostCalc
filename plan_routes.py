@@ -57,9 +57,8 @@ def _plan_helpers():
 
 @bp.app_template_filter('dauer')
 def _dauer(seconds):
-    seconds = int(round(seconds or 0))
-    h, m = seconds // 3600, (seconds % 3600) // 60
-    return f'{h}h {m:02d}min' if h and m else (f'{h}h' if h else f'{m}min')
+    from utils.planner import fmt_duration
+    return fmt_duration(seconds)
 
 
 @bp.app_template_filter('wtag')
@@ -104,6 +103,24 @@ def overview():
                            events=events, stats_for=store.file_stats, forecast=forecast,
                            effective_priority=store.effective_priority,
                            to_local=lambda d: view.to_local(d, s))
+
+
+@bp.route('/plan/planner')
+@login_required
+def planner():
+    s = store.settings()
+    spools, spool_err = _spools()
+    ws = _worker_state()
+    try:
+        data = view.build_planner(s, ws, spools, spool_err)
+    except Exception:
+        logger.exception("Planberechnung fehlgeschlagen")
+        raise
+    events = PlanPrintEvent.query.order_by(PlanPrintEvent.id.desc()).limit(5).all()
+    return render_template('plan_planner.html', settings=s, d=data, ws=ws, spools=spools,
+                           spool_by_id=view.spool_map(spools), spool_err=spool_err, events=events,
+                           plate_label=view.plate_label, effective_priority=store.effective_priority,
+                           to_local=lambda dt: view.to_local(dt, s))
 
 
 # ── Projekte ─────────────────────────────────────────────────────────────
@@ -307,7 +324,92 @@ def filament_assign(fid):
     return jsonify({'status': 'ok', 'match_state': f.match_state})
 
 
-# ── Status ───────────────────────────────────────────────────────────────
+# ── Plan (Queue) & AMS ───────────────────────────────────────────────────
+
+@bp.route('/api/plan/queue', methods=['POST'])
+@login_required
+def queue_action():
+    d = _json()
+    action = d.get('action')
+    if action == 'add':
+        n = store.queue_add([int(x) for x in d.get('plate_ids') or []])
+    elif action == 'remove':
+        n = store.queue_remove([int(x) for x in d.get('plate_ids') or []])
+    elif action == 'add_all':
+        n = store.queue_add([p.id for p in view.available_plates()])
+    elif action == 'add_project':
+        pid = d.get('project_id')
+        plates = view.available_plates()
+        if pid in (None, '', 0, '0', 'unsortiert'):
+            sel = [p for p in plates if p.file.project_id is None]
+        else:
+            sel = [p for p in plates if p.file.project_id == int(pid)]
+        n = store.queue_add([p.id for p in sel])
+    elif action == 'clear_done':
+        q = store.get_queue()
+        n = store.queue_remove([e.plate_id for e in q.entries if e.plate and e.plate.status == 'gedruckt'])
+    else:
+        return jsonify({'error': 'Unbekannte Aktion'}), 400
+    return jsonify({'status': 'ok', 'count': n})
+
+
+@bp.route('/api/plan/ams', methods=['POST'])
+@login_required
+def ams_update():
+    d = _json()
+    s = store.settings()
+    if d.get('source') in ('auto', 'manuell'):
+        s.plan_ams_source = d['source']
+    slots = store.ams_manual_slots()
+    spools, _ = _spools()
+    by_id = view.spool_map(spools)
+    for row in d.get('slots') or []:
+        try:
+            i = int(row.get('slot'))
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= i < 4:
+            continue
+        slot = slots[i]
+        spool_id = row.get('spool_id')
+        if spool_id:
+            sp = by_id.get(int(spool_id))
+            slot.state = 'belegt'
+            slot.spoolman_spool_id = int(spool_id)
+            slot.material = (sp or {}).get('material') or (row.get('material') or '').upper()
+            cols = (sp or {}).get('colors') or []
+            slot.color = cols[0] if cols else norm_hex(row.get('color'))
+        elif row.get('state') == 'belegt':
+            slot.state = 'belegt'
+            slot.spoolman_spool_id = None
+            slot.material = (row.get('material') or '').strip().upper()
+            slot.color = norm_hex(row.get('color'))
+        else:
+            slot.state = 'leer'
+            slot.spoolman_spool_id = None
+            slot.material = ''
+            slot.color = ''
+        slot.updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok'})
+
+
+@bp.route('/api/plan/ams/from-mqtt', methods=['POST'])
+@login_required
+def ams_from_mqtt():
+    """Aktuelle MQTT-Belegung als manuellen Stand übernehmen."""
+    ws = _worker_state()
+    slots_in = (ws.printer_state or {}).get('ams_slots') or []
+    slots = store.ams_manual_slots()
+    for t in slots_in[:4]:
+        slot = slots[int(t.get('slot', 0))]
+        slot.state = 'leer' if t.get('empty') else 'belegt'
+        slot.material = '' if t.get('empty') else (t.get('material') or '')
+        slot.color = '' if t.get('empty') else norm_hex(t.get('color'))
+        slot.spoolman_spool_id = None
+    db.session.commit()
+    return jsonify({'status': 'ok', 'count': len(slots_in)})
+
 
 @bp.route('/api/plan/status')
 @login_required

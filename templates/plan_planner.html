@@ -1,0 +1,283 @@
+{% extends "base.html" %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot with context %}
+{% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
+{% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
+{% block content %}
+{% include '_plan_header.html' %}
+{% set r = d.result %}
+{% set res = d.resources %}
+
+{# ── AMS-Startzustand ── #}
+<div class="card shadow-sm mb-3">
+    <div class="card-body py-2 d-flex flex-wrap align-items-center gap-3">
+        <div>
+            <div class="small text-body-secondary">AMS jetzt
+                {% if d.ams_source == 'mqtt' %}<span class="badge text-bg-success">vom Drucker (MQTT)</span>{% else %}<span class="badge text-bg-secondary">manuell</span>{% endif %}
+            </div>
+            <div class="plan-ams mt-1" id="amsNow">
+                {% for key in d.init_keys %}{{ res_dot(key, res, 24) }}{% endfor %}
+            </div>
+        </div>
+        <div class="small text-body-secondary flex-grow-1">
+            {% for t in d.trays %}{% if not t.empty and d.init_keys[loop.index0] and d.init_keys[loop.index0].startswith('unknown:') %}
+            <div>Slot {{ loop.index }}: {{ t.material or '?' }} {% if t.color %}{{ color_dot([t.color], 12) }}{% endif %} – keiner Spule im Plan zugeordnet, muss ggf. raus.</div>
+            {% endif %}{% endfor %}
+            {% if d.ams_source == 'manuell' and settings.mqtt_enabled and (ws.printer_state or {}).get('ams_slots') %}
+            <div>MQTT-Daten liegen vor. <button class="btn btn-link btn-sm p-0" data-action="ams-source" data-value="auto">MQTT verwenden</button></div>
+            {% endif %}
+        </div>
+        <div class="d-flex gap-2">
+            <button class="btn btn-sm btn-outline-secondary" data-action="ams-edit"><i class="bi bi-pencil"></i> AMS manuell setzen</button>
+        </div>
+    </div>
+</div>
+
+{# ── Mobile Reiter ── #}
+<ul class="nav nav-tabs d-md-none mb-2">
+    <li class="nav-item"><a class="nav-link active" href="#" data-mobile-tab="avail">Verfügbar ({{ d.available_count }})</a></li>
+    <li class="nav-item"><a class="nav-link" href="#" data-mobile-tab="plan">Im Plan ({{ d.open_entries|length }})</a></li>
+</ul>
+
+<div class="row g-3 mb-4">
+    {# ── Verfügbar ── #}
+    <div class="col-md-6 plan-tab-pane show-mobile" data-pane="avail">
+        <div class="card shadow-sm h-100">
+            <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <strong>Verfügbar <span class="badge text-bg-secondary">{{ d.available_count }}</span></strong>
+                <div class="d-flex flex-wrap gap-1">
+                    <button class="btn btn-sm btn-outline-primary" data-action="queue" data-queue-action="add_all"><i class="bi bi-chevron-double-right"></i> Alle offenen übernehmen</button>
+                    <button class="btn btn-sm btn-primary" data-action="queue" data-queue-action="add">Auswahl hinzufügen <i class="bi bi-arrow-right"></i></button>
+                </div>
+            </div>
+            <div class="card-body py-2 border-bottom d-flex gap-2">
+                <input type="search" class="form-control form-control-sm" id="availSearch" placeholder="Suchen…">
+                <select class="form-select form-select-sm" id="availFilter" style="max-width: 190px">
+                    <option value="">Alle</option>
+                    <option value="dringend">Priorität dringend</option>
+                    <option value="hoch">Priorität hoch</option>
+                    <option value="unsicher">Zuordnung unsicher/fehlt</option>
+                </select>
+            </div>
+            <div class="plan-list" id="availList" data-drop-side="avail">
+                {% for g in d.groups %}
+                {% set gid = g.project.id if g.project else 0 %}
+                <div data-group="{{ gid }}">
+                    <div class="d-flex justify-content-between align-items-center px-2 py-1 bg-body-tertiary border-bottom">
+                        <label class="small fw-medium d-flex align-items-center gap-2 mb-0">
+                            <input type="checkbox" class="form-check-input mt-0" data-check-group="{{ gid }}">
+                            {% if g.project %}<i class="bi bi-folder"></i> {{ g.project.name }} {{ prio_badge(g.project.priority) }}{% else %}<i class="bi bi-inbox"></i> Unsortiert{% endif %}
+                            <span class="text-body-secondary fw-normal">· {{ g.plates|length }} · {{ g.rest_s|dauer }}</span>
+                        </label>
+                        <button class="btn btn-sm btn-link p-0" data-action="queue" data-queue-action="add_project" data-project-id="{{ gid }}">Ganzes Projekt übernehmen</button>
+                    </div>
+                    {% for p in g.plates %}
+                    {% set unsure = p.filaments|selectattr('match_state', 'in', ['auto_unsicher', 'vorschlag', 'keine'])|list %}
+                    <div class="plan-row" draggable="true" data-plate-id="{{ p.id }}" data-side="avail"
+                         data-search="{{ plate_label(p)|lower }}" data-prio="{{ effective_priority(p.file) }}" data-unsure="{{ 1 if unsure else 0 }}">
+                        <input type="checkbox" class="form-check-input mt-0" data-plate-id="{{ p.id }}" aria-label="auswählen">
+                        {% if p.preview_image %}<img src="data:image/png;base64,{{ p.preview_image }}" class="plan-thumb plan-thumb-sm" alt="" loading="lazy">{% else %}<span class="plan-thumb plan-thumb-sm"></span>{% endif %}
+                        <div class="flex-grow-1 min-w-0">
+                            <div class="small fw-medium text-truncate">{{ plate_label(p) }} {{ prio_badge(effective_priority(p.file)) }} {% if p.status == 'abgebrochen' %}{{ status_badge(p.status) }}{% endif %}</div>
+                            <div class="d-flex flex-wrap gap-1 align-items-center">
+                                {% for f in p.filaments %}{{ filament_chip(f, spool_by_id) }}{% endfor %}
+                                <span class="small text-body-secondary ms-1">{{ p.print_seconds|dauer }} · {{ '%.0f'|format(p.weight_g) }} g</span>
+                            </div>
+                        </div>
+                        <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="add_plate" data-plate-id="{{ p.id }}" title="In den Plan"><i class="bi bi-arrow-right"></i></button>
+                    </div>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <div class="text-body-secondary small p-3">Keine offenen Plates außerhalb des Plans.</div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    {# ── Im Plan ── #}
+    <div class="col-md-6 plan-tab-pane" data-pane="plan">
+        <div class="card shadow-sm h-100">
+            <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <strong>Im Plan <span class="badge text-bg-secondary">{{ d.open_entries|length }}</span></strong>
+                <button class="btn btn-sm btn-outline-danger" data-action="queue" data-queue-action="remove"><i class="bi bi-arrow-left"></i> Entfernen</button>
+            </div>
+            <div class="plan-list" id="queueList" data-drop-side="plan">
+                {% for e in d.printing %}
+                <div class="plan-row bg-primary-subtle">
+                    <span class="spinner-grow spinner-grow-sm text-primary" aria-hidden="true"></span>
+                    {% if e.plate.preview_image %}<img src="data:image/png;base64,{{ e.plate.preview_image }}" class="plan-thumb plan-thumb-sm" alt="">{% endif %}
+                    <div class="flex-grow-1 small"><strong>Druckt gerade:</strong> {{ plate_label(e.plate) }}</div>
+                </div>
+                {% endfor %}
+                                {% for st in r.steps %}
+                {% set p = st.item.meta.plate %}
+                <div class="plan-row" draggable="true" data-plate-id="{{ p.id }}" data-side="plan">
+                    <input type="checkbox" class="form-check-input mt-0" data-plate-id="{{ p.id }}" aria-label="auswählen">
+                    <span class="badge text-bg-secondary">{{ st.n }}</span>
+                    {% if p.preview_image %}<img src="data:image/png;base64,{{ p.preview_image }}" class="plan-thumb plan-thumb-sm" alt="" loading="lazy">{% endif %}
+                    <div class="flex-grow-1 min-w-0">
+                        <div class="small fw-medium text-truncate">{{ st.label }} {{ prio_badge(st.item.priority) }}</div>
+                        <div class="d-flex flex-wrap gap-1 align-items-center">
+                            {% for f in p.filaments %}{{ filament_chip(f, spool_by_id) }}{% endfor %}
+                            <span class="small text-body-secondary ms-1">{{ st.duration_s|dauer }}</span>
+                        </div>
+                    </div>
+                    <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="remove_plate" data-plate-id="{{ p.id }}" title="Aus dem Plan entfernen"><i class="bi bi-x-lg"></i></button>
+                </div>
+                {% endfor %}
+                {% for u in r.unplannable %}
+                {% set p = u.item.meta.plate %}
+                <div class="plan-row bg-danger-subtle" draggable="true" data-plate-id="{{ p.id }}" data-side="plan">
+                    <input type="checkbox" class="form-check-input mt-0" data-plate-id="{{ p.id }}" aria-label="auswählen">
+                    <i class="bi bi-slash-circle text-danger"></i>
+                    <div class="flex-grow-1 small"><strong>{{ u.label }}</strong><br><span class="text-danger">Nicht planbar: {{ u.reason }}</span></div>
+                </div>
+                {% endfor %}
+                {% if not r.steps and not r.unplannable and not d.printing %}
+                <div class="text-body-secondary small p-3">Noch nichts im Plan. Plates links auswählen und hinzufügen – oder hierher ziehen.</div>
+                {% endif %}
+                {% if d.done %}
+                <details class="px-2 py-1">
+                    <summary class="small text-body-secondary">Erledigt ({{ d.done|length }})
+                        <button class="btn btn-link btn-sm p-0 ms-2" data-action="queue" data-queue-action="clear_done">aus dem Plan entfernen</button></summary>
+                    {% for e in d.done %}
+                    <div class="plan-row opacity-75">
+                        <i class="bi bi-check-circle-fill text-success"></i>
+                        {% if e.plate.preview_image %}<img src="data:image/png;base64,{{ e.plate.preview_image }}" class="plan-thumb plan-thumb-sm" alt="">{% endif %}
+                        <div class="flex-grow-1 small">{{ plate_label(e.plate) }}{% if e.plate.printed_at %} · {{ to_local(e.plate.printed_at).strftime('%d.%m. %H:%M') }}{% endif %}</div>
+                    </div>
+                    {% endfor %}
+                </details>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+{# ── Ablauf ── #}
+{% if r.steps %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-2">
+    <h4 class="mb-0">Ablauf</h4>
+    <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + lange Drucke über Nacht' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
+        · Start {{ d.now.strftime('%d.%m. %H:%M') }} · <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a></div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-6 col-lg-3"><div class="card shadow-sm h-100"><div class="card-body py-2">
+        <div class="small text-body-secondary">Gesamtdauer</div><div class="fs-5 fw-semibold">{{ r.totals.duration_s|dauer }}</div>
+        <div class="small text-body-secondary">Druckzeit {{ r.totals.print_s|dauer }}</div></div></div></div>
+    <div class="col-6 col-lg-3"><div class="card shadow-sm h-100"><div class="card-body py-2">
+        <div class="small text-body-secondary">Spuleneinlagen</div><div class="fs-5 fw-semibold">{{ r.totals.insertions }}</div>
+        <div class="small text-body-secondary">davon Wechsel (Spule raus): {{ r.totals.swaps }}</div></div></div></div>
+    <div class="col-12 col-lg-6"><div class="card shadow-sm h-100"><div class="card-body py-2">
+        <div class="small text-body-secondary mb-1">Gramm pro Spule (Plan) gegen Rest</div>
+        <div class="d-flex flex-wrap gap-2">
+            {% for g in r.totals.grams %}
+            <span class="badge {{ 'text-bg-danger' if g.ok == false else ('text-bg-warning' if not g.assigned else 'bg-body-secondary text-body border') }} d-inline-flex align-items-center gap-1" title="{{ g.label }}">
+                {{ color_dot([g.color] if g.color else [], 12) }} {{ res[g.resource].short if res.get(g.resource) else '?' }}:
+                {{ '%.0f'|format(g.needed) }} g{% if g.remaining is not none %} / {{ '%.0f'|format(g.remaining) }} g{% endif %}
+            </span>
+            {% endfor %}
+        </div></div></div></div>
+</div>
+
+{% for w in r.warnings %}
+<div class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill"></i> {{ w.text }}</div>
+{% endfor %}
+
+<div class="d-flex flex-column gap-2 mb-4" id="planSteps">
+    {% for st in r.steps %}
+    {% set has_action = st.actions|length > 0 %}
+    <div class="card shadow-sm plan-step {{ 'has-action' if has_action }} {{ 'has-warning' if st.warnings }}">
+        <div class="card-body py-2">
+            <div class="d-flex flex-column flex-md-row gap-3 align-items-md-start">
+                <div class="d-flex gap-3 align-items-start flex-grow-1 min-w-0">
+                <div class="fs-4 fw-bold text-body-secondary" style="min-width: 2ch">{{ st.n }}</div>
+                {% if st.item.preview %}<img src="data:image/png;base64,{{ st.item.preview }}" class="plan-thumb" alt="" loading="lazy">{% endif %}
+                <div class="flex-grow-1 min-w-0" style="min-width: 200px">
+                    <div class="fw-medium">{{ st.label }} {{ prio_badge(st.item.priority) }}
+                        {% if st.night %}<span class="badge text-bg-dark"><i class="bi bi-moon-stars"></i> Nachtdruck</span>{% endif %}</div>
+                    <div class="small text-body-secondary">
+                        <i class="bi bi-clock"></i> {{ st.duration_s|dauer }} ·
+                        {{ st.start|wtag }}
+                        – {{ st.end|wtag }}
+                    </div>
+                    <div class="small mt-1 {{ 'fw-semibold' if has_action }}"><i class="bi bi-arrow-left-right"></i> {{ st.action_text }}</div>
+                    {% if st.reasons %}<ul class="plan-reasons mt-1">{% for reason in st.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+                    {% for w in st.warnings %}<div class="small text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w }}</div>{% endfor %}
+                </div>
+                </div>
+                <div class="text-md-end flex-shrink-0">
+                    <div class="small text-body-secondary">AMS danach</div>
+                    <div class="plan-ams">{% for key in st.ams_after %}{{ res_dot(key, res, 20) }}{% endfor %}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+{% endblock %}
+
+{% block modals %}
+{% include '_plan_modals.html' %}
+<!-- AMS manuell -->
+<div class="modal fade" id="amsModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <form class="modal-content" id="amsForm">
+            <div class="modal-header">
+                <h5 class="modal-title">AMS-Inhalt manuell setzen</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-body-secondary">Nur Startzustand für den Planer – es wird nichts an den Drucker gesendet.
+                    Entweder eine Spule wählen oder Material + Farbe angeben.</p>
+                {% set manual = d.trays if d.ams_source == 'manuell' else [] %}
+                {% for i in range(4) %}
+                {% set t = manual[i] if manual|length > i else {} %}
+                <div class="row g-2 align-items-end mb-2">
+                    <div class="col-12 col-md-1 fw-medium">Slot {{ i + 1 }}</div>
+                    <div class="col-4 col-md-2">
+                        <label class="form-label small mb-0">Zustand</label>
+                        <select class="form-select form-select-sm" name="state_{{ i }}">
+                            <option value="leer" {{ 'selected' if t.get('empty', true) }}>leer</option>
+                            <option value="belegt" {{ 'selected' if not t.get('empty', true) }}>belegt</option>
+                        </select>
+                    </div>
+                    <div class="col-8 col-md-4">
+                        <label class="form-label small mb-0">Spule (Spoolman)</label>
+                        <select class="form-select form-select-sm" name="spool_{{ i }}">
+                            <option value="">– keine –</option>
+                            {% for sp in spools|sort(attribute='location') if not sp.archived %}
+                            <option value="{{ sp.id }}" {{ 'selected' if t.get('spool_id') == sp.id }}>{{ sp.location or '–' }} · {{ sp.name }} ({{ sp.material }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small mb-0">Material</label>
+                        <input class="form-control form-control-sm" name="material_{{ i }}" value="{{ t.get('material') or '' }}" placeholder="PLA">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small mb-0">Farbe</label>
+                        <input type="color" class="form-control form-control-sm form-control-color w-100" name="color_{{ i }}" value="#{{ t.get('color') or '888888' }}">
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="modal-footer">
+                {% if (ws.printer_state or {}).get('ams_slots') %}
+                <button type="button" class="btn btn-outline-secondary me-auto" data-action="ams-from-mqtt">Aktuelle MQTT-Daten übernehmen</button>
+                {% endif %}
+                {% if settings.plan_ams_source == 'manuell' %}
+                <button type="button" class="btn btn-outline-secondary" data-action="ams-source" data-value="auto">Wieder MQTT verwenden</button>
+                {% endif %}
+                <button type="submit" class="btn btn-primary">Speichern</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/plan.js') }}"></script>
+{% endblock %}

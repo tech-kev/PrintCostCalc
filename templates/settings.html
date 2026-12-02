@@ -126,6 +126,43 @@
                             Größere Abstände werden nur als Vorschlag angeboten.</div>
                     </div>
 
+                    <h6 class="text-body-secondary small text-uppercase mb-2">Planer</h6>
+                    <div class="mb-3">
+                        <label for="plan_mode" class="form-label">Modus</label>
+                        <select class="form-select" id="plan_mode" name="plan_mode">
+                            <option value="wechsel" {{ 'selected' if settings.plan_mode != 'nacht' }}>Wenig Wechsel</option>
+                            <option value="nacht" {{ 'selected' if settings.plan_mode == 'nacht' }}>Wenig Wechsel + lange Drucke über Nacht</option>
+                        </select>
+                        <div class="form-text">Prioritäten (dringend/hoch) haben immer Vorrang vor dem Modus.</div>
+                    </div>
+                    <div class="row mb-3">
+                        <div class="col-6 col-md-3">
+                            <label for="plan_night_start" class="form-label">Nacht ab</label>
+                            <input type="time" class="form-control" id="plan_night_start" name="plan_night_start"
+                                   value="{{ settings.plan_night_start or '22:00' }}">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label for="plan_night_end" class="form-label">Nacht bis</label>
+                            <input type="time" class="form-control" id="plan_night_end" name="plan_night_end"
+                                   value="{{ settings.plan_night_end or '07:00' }}">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label for="plan_night_min_hours" class="form-label">Nachtdruck min. (h)</label>
+                            <input type="number" class="form-control" id="plan_night_min_hours" name="plan_night_min_hours"
+                                   step="0.5" min="0" value="{{ settings.plan_night_min_hours if settings.plan_night_min_hours is not none else 6 }}">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label for="plan_change_minutes" class="form-label">Wechselzeit (min)</label>
+                            <input type="number" class="form-control" id="plan_change_minutes" name="plan_change_minutes"
+                                   step="1" min="0" value="{{ settings.plan_change_minutes if settings.plan_change_minutes is not none else 5 }}">
+                        </div>
+                    </div>
+                    <div class="mb-1">
+                        <label for="plan_timezone" class="form-label">Zeitzone</label>
+                        <input type="text" class="form-control" id="plan_timezone" name="plan_timezone"
+                               value="{{ settings.plan_timezone or 'Europe/Berlin' }}" placeholder="Europe/Berlin">
+                        <div class="form-text">Für Nachtfenster und voraussichtliche Start-/Endzeiten.</div>
+                    </div>
                 </div>
             </div>
 
