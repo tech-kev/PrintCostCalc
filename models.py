@@ -125,7 +125,11 @@ class Calculation(db.Model):
     # Status: 'pending' (from slicer) or 'confirmed' (normal)
     status = db.Column(db.String(20), default='confirmed', nullable=False)
 
+    # Aus einem Druckplanungs-Projekt erstellt (lose Verknüpfung; Projekt löschen → NULL)
+    plan_project_id = db.Column(db.Integer, db.ForeignKey('plan_project.id'), nullable=True)
+
     printer_profile = db.relationship('PrinterProfile', backref='calculations')
+    plan_project = db.relationship('PlanProject', backref='calculations')
 
 
 class PrinterFile(db.Model):
@@ -176,7 +180,7 @@ class WorkerState(db.Model):
 
 
 # ── Druckplanung ────────────────────────────────────────────────────────
-# Eigenständiges Modul; mit der Kostenkalkulation inhaltlich nicht verknüpft.
+# Eigenständiges Modul; einzige Verbindung zur Kostenkalkulation: Calculation.plan_project_id.
 # Daten gelten global (nicht pro Benutzer).
 
 PLAN_PRIORITIES = ('normal', 'hoch', 'dringend')

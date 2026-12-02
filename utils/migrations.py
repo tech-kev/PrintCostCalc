@@ -201,6 +201,10 @@ def _m007_zweitspule_zentral(conn):
     conn.execute(text('UPDATE plan_plate_filament SET backup_spool_id = NULL'))
 
 
+def _m008_projekt_kalkulation(conn):
+    add_column_if_missing(conn, 'calculation', 'plan_project_id', 'INTEGER')
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -209,6 +213,7 @@ MIGRATIONS = [
     (5, 'Druckplanung: Abwesenheiten, fixierte Positionen, kein Auto-Archiv', _m005_planung_feedback),
     (6, 'Druckplanung: Anzahl/Ausschuss/Kommentar, Zweitspule, Wechselspulen, Plan pro Exemplar', _m006_mengen_zweitspule),
     (7, 'Druckplanung: Zweitspule zentral als Nachfüllspule je Spule', _m007_zweitspule_zentral),
+    (8, 'Kalkulation aus Druckplanungs-Projekt', _m008_projekt_kalkulation),
 ]
 
 

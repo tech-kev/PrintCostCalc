@@ -14,6 +14,38 @@
     {% if printer_file_id %}
     <input type="hidden" name="printer_file_id" value="{{ printer_file_id }}">
     {% endif %}
+    {% if project_info and not edit %}
+    <input type="hidden" name="plan_project_id" value="{{ project_info.project.id }}">
+    {% endif %}
+    {% set linked_project = project_info.project if project_info else (calculation.plan_project if edit and calculation and calculation.plan_project_id else none) %}
+    {% if project_info %}
+    <div class="alert alert-info small">
+        <div>
+            <i class="bi bi-folder2-open"></i>
+            {{ 'Mit aktuellen Werten aus' if project_info.refreshed else 'Vorbefüllt aus' }} Projekt
+            <a href="{{ url_for('plan.overview', p=project_info.project.id) }}" class="alert-link">{{ project_info.project.name }}</a>:
+            {{ project_info.plate_count }} Plate{{ '' if project_info.plate_count == 1 else 's' }},
+            {{ project_info.print_count }} Druck{{ '' if project_info.print_count == 1 else 'e' }} (geplante Anzahl).
+            {% if project_info.refreshed %}Druckzeit, Gewicht, Filamente und Vorschaubilder wurden ersetzt – erst „Speichern“ übernimmt sie.{% endif %}
+        </div>
+        {% if project_info.unassigned_count %}
+        <div class="mt-1 text-warning-emphasis">
+            <i class="bi bi-exclamation-triangle-fill"></i>
+            {{ project_info.unassigned_count }} Filament{{ '' if project_info.unassigned_count == 1 else 'e' }} ohne Spulenzuordnung – Preis bitte eintragen oder per <i class="bi bi-cloud-download"></i> aus Spoolman laden.
+        </div>
+        {% endif %}
+        {% if project_info.spool_err %}
+        <div class="mt-1 text-warning-emphasis"><i class="bi bi-exclamation-triangle-fill"></i> {{ project_info.spool_err }}</div>
+        {% endif %}
+    </div>
+    {% elif linked_project %}
+    <div class="alert alert-secondary small d-flex flex-wrap align-items-center gap-2">
+        <span><i class="bi bi-folder2-open"></i> Erstellt aus Projekt
+            <a href="{{ url_for('plan.overview', p=linked_project.id) }}" class="alert-link">{{ linked_project.name }}</a></span>
+        <a href="{{ url_for('calculation_refresh_from_project', calc_id=calculation.id) }}" class="btn btn-sm btn-outline-secondary ms-auto">
+            <i class="bi bi-arrow-repeat"></i> Aus Projekt aktualisieren</a>
+    </div>
+    {% endif %}
 
     <!-- ═══ Print Info ═══ -->
     <div class="section-block mb-4">

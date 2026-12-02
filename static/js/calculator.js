@@ -108,10 +108,19 @@ document.addEventListener('DOMContentLoaded', function () {
         var row = document.createElement('div');
         row.className = 'filament-row card card-body p-2 mb-2';
         if (data.location) row.dataset.location = data.location;
+        if (data.color) row.dataset.color = data.color;
+        if (data.plan_key) row.dataset.planKey = data.plan_key;
+        if (data.unassigned) row.classList.add('border-warning');
 
         var html = '<div class="row g-2 align-items-end">';
+        if (data.color && /^[0-9a-fA-F]{6}$/.test(data.color)) {
+            html += '<div class="col-auto d-flex align-items-end"><span class="d-inline-block rounded-circle border mb-2" style="width:14px;height:14px;background:#' + data.color + '"></span></div>';
+        }
         if (data.location) {
             html += '<div class="col-auto d-flex align-items-end"><span class="badge bg-secondary mb-1">Ort ' + escAttr(data.location) + '</span></div>';
+        }
+        if (data.unassigned) {
+            html += '<div class="col-auto d-flex align-items-end"><span class="badge text-bg-warning mb-1 fil-unassigned" title="Im Projekt keiner Spule zugeordnet – Preis prüfen">ohne Spule</span></div>';
         }
         html +=
             '<div class="col">' +
@@ -183,6 +192,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 spool_price: parseFloat(row.querySelector('.fil-price').value) || 0,
                 spool_weight: parseFloat(row.querySelector('.fil-weight').value) || 1000,
                 location: row.dataset.location || '',
+                color: row.dataset.color || '',
+                plan_key: row.dataset.planKey || '',
             });
         });
         filamentsJsonField.value = JSON.stringify(items);
@@ -245,6 +256,9 @@ document.addEventListener('DOMContentLoaded', function () {
         activeFilamentRow.querySelector('.fil-price').value = spool.price || 0;
         activeFilamentRow.querySelector('.fil-weight').value = spool.spool_weight || 1000;
         if (spool.location) activeFilamentRow.dataset.location = spool.location;
+        activeFilamentRow.classList.remove('border-warning');
+        var badge = activeFilamentRow.querySelector('.fil-unassigned');
+        if (badge) badge.remove();
         updateFilamentsJson();
         calculate();
         activeFilamentRow = null;
