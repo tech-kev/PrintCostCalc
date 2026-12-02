@@ -1,0 +1,46 @@
+{# Makros der Druckplanung #}
+
+{% macro color_dot(colors, size=16, title='') -%}
+{%- set cols = colors if colors is not string else [colors] -%}
+{%- if cols and cols|length > 1 -%}
+<span class="plan-dot" style="width:{{ size }}px;height:{{ size }}px;background:conic-gradient({% for c in cols %}#{{ c }} {{ (loop.index0 * 100 / cols|length)|round(1) }}% {{ (loop.index * 100 / cols|length)|round(1) }}%{{ ', ' if not loop.last }}{% endfor %})" title="{{ title }}"></span>
+{%- elif cols and cols[0] -%}
+<span class="plan-dot" style="width:{{ size }}px;height:{{ size }}px;background:#{{ cols[0] }}" title="{{ title }}"></span>
+{%- else -%}
+<span class="plan-dot plan-dot-empty" style="width:{{ size }}px;height:{{ size }}px" title="{{ title }}"></span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro filament_chip(f, spool_by_id) -%}
+{%- set ml = MATCH_LABELS[f.match_state] -%}
+{%- set sp = spool_by_id.get(f.spoolman_spool_id) if f.spoolman_spool_id else none -%}
+<button type="button" class="btn btn-sm plan-chip border-{{ ml[1] }} {{ 'plan-chip-warn' if f.match_state in ('auto_unsicher', 'vorschlag', 'keine') }}"
+        data-filament-id="{{ f.id }}" title="{{ f.material }} #{{ f.color }} · {{ '%.1f'|format(f.used_g or 0) }} g – {{ ml[0] }}{% if sp %} – {{ sp.name }}{% endif %}">
+    {{ color_dot([f.color] if f.color else [], 14) }}
+    {%- if f.spool_location %}<span class="plan-loc">{{ f.spool_location }}</span>{% endif %}
+    <i class="bi {{ ml[2] }} text-{{ ml[1] }}"></i>
+</button>
+{%- endmacro %}
+
+{% macro res_dot(key, resources, size=22) -%}
+{%- if key is none -%}
+<span class="plan-ams-slot" title="leer">{{ color_dot([], size) }}<span class="plan-ams-label">leer</span></span>
+{%- elif key.startswith('unknown:') -%}
+<span class="plan-ams-slot" title="unbekannte Belegung"><span class="plan-dot plan-dot-unknown" style="width:{{ size }}px;height:{{ size }}px">?</span><span class="plan-ams-label">?</span></span>
+{%- else -%}
+{%- set r = resources.get(key, {}) -%}
+<span class="plan-ams-slot" title="{{ r.label or key }}">{{ color_dot(r.colors or ([r.color] if r.color else []), size) }}<span class="plan-ams-label">{{ r.short or '?' }}</span></span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro status_badge(status) -%}
+{%- set sl = STATUS_LABELS.get(status, (status, 'secondary')) -%}
+<span class="badge text-bg-{{ sl[1] }}">{{ sl[0] }}</span>
+{%- endmacro %}
+
+{% macro prio_badge(prio) -%}
+{%- if prio and prio != 'normal' -%}
+{%- set pl = PRIORITY_LABELS[prio] -%}
+<span class="badge text-bg-{{ pl[1] }}"><i class="bi bi-flag-fill"></i> {{ pl[0] }}</span>
+{%- endif -%}
+{%- endmacro %}

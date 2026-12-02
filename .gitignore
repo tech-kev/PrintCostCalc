@@ -33,3 +33,4 @@ Thumbs.db
 # Test files
 *.3mf
 *.gcode
+.playwright-mcp/

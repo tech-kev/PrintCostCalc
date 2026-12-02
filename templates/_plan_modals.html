@@ -1,0 +1,54 @@
+<!-- Projekt anlegen/bearbeiten -->
+<div class="modal fade" id="projectModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <form class="modal-content" id="projectForm">
+            <div class="modal-header">
+                <h5 class="modal-title" id="projectModalTitle">Neues Projekt</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" name="id">
+                <div class="mb-3">
+                    <label class="form-label" for="projectName">Name</label>
+                    <input class="form-control" id="projectName" name="name" required maxlength="200">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="projectDescription">Beschreibung</label>
+                    <textarea class="form-control" id="projectDescription" name="description" rows="2"></textarea>
+                </div>
+                <div class="mb-1">
+                    <label class="form-label" for="projectPriority">Priorität</label>
+                    <select class="form-select" id="projectPriority" name="priority">
+                        <option value="normal">Normal</option>
+                        <option value="hoch">Hoch</option>
+                        <option value="dringend">Dringend</option>
+                    </select>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="submit" class="btn btn-primary">Speichern</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Zuordnung Filament ↔ Spule -->
+<div class="modal fade" id="filamentModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Spule zuordnen</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body" id="filamentModalBody">
+                <div class="text-center py-4"><div class="spinner-border text-secondary"></div></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-danger me-auto" id="filamentUnassign">Zuordnung entfernen</button>
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="button" class="btn btn-primary" id="filamentSave" disabled>Zuordnen</button>
+            </div>
+        </div>
+    </div>
+</div>

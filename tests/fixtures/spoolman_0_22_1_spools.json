@@ -1,0 +1,322 @@
+[
+ {
+  "id": 1,
+  "filament": {
+   "id": 1,
+   "name": "PLA Basic Rot",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "C12E1F",
+   "extra": {}
+  },
+  "remaining_weight": 820.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 180.0,
+  "remaining_length": 274932.56792174676,
+  "used_length": 60351.051495017586,
+  "location": "1",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 2,
+  "filament": {
+   "id": 2,
+   "name": "PLA Basic Gelb",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "F4D03F",
+   "extra": {}
+  },
+  "remaining_weight": 40.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 960.0,
+  "remaining_length": 13411.344776670576,
+  "used_length": 321872.27464009385,
+  "location": "2",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 3,
+  "filament": {
+   "id": 3,
+   "name": "PLA Basic Grün",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "2E8B57",
+   "extra": {}
+  },
+  "remaining_weight": 640.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 360.0,
+  "remaining_length": 214581.5164267292,
+  "used_length": 120702.10299003517,
+  "location": "3",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 4,
+  "filament": {
+   "id": 4,
+   "name": "PLA Basic Orange",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "F28C28",
+   "extra": {}
+  },
+  "remaining_weight": 300.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 700.0,
+  "remaining_length": 100585.08582502932,
+  "used_length": 234698.5335917351,
+  "location": "4",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 5,
+  "filament": {
+   "id": 5,
+   "name": "PLA Basic Schwarz",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "1A1A1A",
+   "extra": {}
+  },
+  "remaining_weight": 900.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 100.0,
+  "remaining_length": 301755.25747508794,
+  "used_length": 33528.36194167644,
+  "location": "5",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 6,
+  "filament": {
+   "id": 6,
+   "name": "PLA Basic Lila",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "7B3FA0",
+   "extra": {}
+  },
+  "remaining_weight": 510.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 490.0,
+  "remaining_length": 170994.64590254988,
+  "used_length": 164288.97351421457,
+  "location": "6",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 7,
+  "filament": {
+   "id": 7,
+   "name": "PLA Basic Weiß",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "F5F5F5",
+   "extra": {}
+  },
+  "remaining_weight": 950.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 50.0,
+  "remaining_length": 318519.4384459262,
+  "used_length": 16764.18097083822,
+  "location": "11",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 8,
+  "filament": {
+   "id": 8,
+   "name": "PETG HF Blau",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PETG",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "1F5FBF",
+   "extra": {}
+  },
+  "remaining_weight": 700.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 300.0,
+  "remaining_length": 234698.5335917351,
+  "used_length": 100585.08582502932,
+  "location": "12",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 9,
+  "filament": {
+   "id": 2,
+   "name": "PLA Basic Gelb",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "F4D03F",
+   "extra": {}
+  },
+  "remaining_weight": 1000.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 0.0,
+  "remaining_length": 335283.6194167644,
+  "used_length": 0.0,
+  "location": "27",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 10,
+  "filament": {
+   "id": 5,
+   "name": "PLA Basic Schwarz",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "color_hex": "1A1A1A",
+   "extra": {}
+  },
+  "remaining_weight": 120.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 880.0,
+  "remaining_length": 40234.03433001173,
+  "used_length": 295049.58508675266,
+  "location": "49",
+  "archived": false,
+  "extra": {}
+ },
+ {
+  "id": 11,
+  "filament": {
+   "id": 9,
+   "name": "PLA Silk Dual Silber/Gold",
+   "vendor": {
+    "id": 1,
+    "name": "Bambu Lab",
+    "extra": {}
+   },
+   "material": "PLA",
+   "price": 19.99,
+   "density": 1.24,
+   "diameter": 1.75,
+   "weight": 1000.0,
+   "spool_weight": 250.0,
+   "multi_color_hexes": "C0C0C0,D4AF37",
+   "multi_color_direction": "coaxial",
+   "extra": {}
+  },
+  "remaining_weight": 760.0,
+  "initial_weight": 1000.0,
+  "spool_weight": 250.0,
+  "used_weight": 240.0,
+  "remaining_length": 254815.55075674097,
+  "used_length": 80468.06866002346,
+  "location": "30",
+  "archived": false,
+  "extra": {}
+ }
+]

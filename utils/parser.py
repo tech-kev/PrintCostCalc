@@ -2,6 +2,7 @@ import base64
 import logging
 import re
 import zipfile
+import xml.etree.ElementTree as ET
 from io import BytesIO
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ def _parse_3mf(data):
         'preview_image_base64': None,
         'preview_images': [],
         'filament_type': None,
+        'plates': [],
     }
     try:
         zf = zipfile.ZipFile(BytesIO(data))
@@ -41,6 +43,10 @@ def _parse_3mf(data):
             _extract_bambu_xml(content, result)
         except Exception:
             pass
+        try:
+            result['plates'] = extract_plates(zf)
+        except Exception as e:
+            logger.warning("Plate-Auswertung fehlgeschlagen: %s", e)
 
     # Find thumbnails only for sliced plates
     try:
@@ -85,6 +91,88 @@ def _parse_3mf(data):
                  result['filament_weight_grams'], result['filament_type'],
                  len(result['preview_images']))
     return result
+
+
+def _attr_float(el, name):
+    try:
+        return float(el.get(name))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _norm_color(value):
+    """'#FFAA00' / 'FFAA00FF' → 'FFAA00' (Großbuchstaben, ohne Alpha)."""
+    if not value:
+        return ''
+    v = value.strip().lstrip('#').upper()
+    if len(v) == 8:
+        v = v[:6]
+    return v if re.fullmatch(r'[0-9A-F]{6}', v) else ''
+
+
+def extract_plates(zf):
+    """Plates aus Metadata/slice_info.config (Bambu Studio / OrcaSlicer).
+
+    Pro tatsächlich geslicter Plate (prediction > 0):
+      index, print_seconds, weight_g, preview_image (Metadata/plate_<index>.png, base64),
+      filaments: [{slicer_id, material, color, used_g, used_m, tray_info_idx}]
+
+    Der Verbrauch kommt ausschließlich aus slice_info.config – die Filamentliste aus
+    project_settings gilt fürs ganze Projekt, nicht pro Plate.
+    Format: <plate><metadata key="index" value="1"/>…<filament id="1" tray_info_idx="GFA00"
+            type="PLA" color="#FFFFFF" used_m="7.38" used_g="22.41"/></plate>
+    """
+    names = set(zf.namelist())
+    if 'Metadata/slice_info.config' not in names:
+        return []
+    raw = zf.read('Metadata/slice_info.config')
+    root = ET.fromstring(raw)
+    plates = []
+    for pos, plate in enumerate(root.findall('plate'), start=1):
+        meta = {m.get('key'): m.get('value') for m in plate.findall('metadata')}
+        try:
+            prediction = int(float(meta.get('prediction') or 0))
+        except ValueError:
+            prediction = 0
+        if prediction <= 0:
+            continue
+        try:
+            index = int(meta.get('index'))
+        except (TypeError, ValueError):
+            index = pos
+        try:
+            weight = float(meta.get('weight') or 0)
+        except ValueError:
+            weight = 0.0
+        filaments = []
+        for fil in plate.findall('filament'):
+            try:
+                slicer_id = int(fil.get('id'))
+            except (TypeError, ValueError):
+                slicer_id = len(filaments) + 1
+            filaments.append({
+                'slicer_id': slicer_id,
+                'material': (fil.get('type') or '').strip().upper(),
+                'color': _norm_color(fil.get('color')),
+                'used_g': round(_attr_float(fil, 'used_g'), 2),
+                'used_m': round(_attr_float(fil, 'used_m'), 2),
+                'tray_info_idx': fil.get('tray_info_idx') or '',
+            })
+        preview = None
+        png = f'Metadata/plate_{index}.png'
+        if png in names:
+            preview = base64.b64encode(zf.read(png)).decode('ascii')
+        if not weight:
+            weight = round(sum(f['used_g'] for f in filaments), 2)
+        plates.append({
+            'index': index,
+            'print_seconds': prediction,
+            'weight_g': round(weight, 2),
+            'filaments': filaments,
+            'preview_image': preview,
+        })
+    plates.sort(key=lambda p: p['index'])
+    return plates
 
 
 def _extract_bambu_xml(content, result):
@@ -198,6 +286,7 @@ def _parse_gcode(content):
         'filament_weight_grams': None,
         'preview_image_base64': None,
         'filament_type': None,
+        'plates': [],
     }
 
     # Extract thumbnail if present

@@ -1,0 +1,217 @@
+{% extends "base.html" %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge with context %}
+{% block title %}Druckplanung — PrintCostCalc{% endblock %}
+{% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
+{% block content %}
+{% include '_plan_header.html' %}
+
+{% if data.pending_reparse %}
+<div class="alert alert-info py-2 small">
+    <i class="bi bi-hourglass-split"></i> {{ data.pending_reparse }} Datei(en) warten auf das einmalige Neu-Einlesen
+    (Plates und Filamente). Das passiert automatisch beim nächsten FTP-Sync, sobald der Drucker erreichbar ist.
+</div>
+{% endif %}
+
+<div class="row g-3">
+    <!-- Projekte -->
+    <div class="col-lg-3">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h6 class="mb-0 text-body-secondary text-uppercase small">Projekte</h6>
+            <button class="btn btn-sm btn-outline-primary" data-action="project-new">
+                <i class="bi bi-folder-plus"></i> Neu
+            </button>
+        </div>
+        <div class="list-group shadow-sm" id="projectList">
+            {% set qs = '&filter=' ~ flt ~ ('&archiv=1' if archive else '') %}
+            <a href="?p=alle{{ qs }}" class="list-group-item list-group-item-action plan-project {{ 'active' if project_sel == 'alle' }}">
+                <div class="d-flex justify-content-between"><strong>Alle Dateien</strong>
+                    <span class="small text-body-secondary">{{ data.all_stats.done }}/{{ data.all_stats.total }}</span></div>
+            </a>
+            <a href="?p=unsortiert{{ qs }}" class="list-group-item list-group-item-action plan-project {{ 'active' if project_sel == 'unsortiert' }}"
+               data-drop-project="">
+                <div class="d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-inbox"></i> Unsortiert</span>
+                    <span class="badge text-bg-secondary">{{ data.unsorted.count }}</span>
+                </div>
+                {% set st = data.unsorted.stats %}
+                <div class="progress mt-1" role="progressbar" aria-valuenow="{{ st.percent }}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-bar bg-accent" style="width: {{ st.percent }}%"></div>
+                </div>
+                <div class="small text-body-secondary mt-1">{{ st.done }}/{{ st.total }} Plates · {{ st.rest_s|dauer }} · {{ '%.0f'|format(st.rest_g) }} g</div>
+            </a>
+            {% for row in data.projects %}
+            {% set p = row.project %}{% set st = row.stats %}
+            <a href="?p={{ p.id }}{{ qs }}" class="list-group-item list-group-item-action plan-project {{ 'active' if project_sel == p.id|string }}"
+               data-drop-project="{{ p.id }}">
+                <div class="d-flex justify-content-between align-items-center gap-2">
+                    <span class="text-truncate fw-medium">{% if p.archived %}<i class="bi bi-archive"></i> {% endif %}{{ p.name }}</span>
+                    <span class="d-flex gap-1">
+                        {{ prio_badge(p.priority) }}
+                        <span class="badge text-bg-{{ PROJECT_STATUS[st.status] }}">{{ st.status }}</span>
+                    </span>
+                </div>
+                <div class="progress mt-1" role="progressbar" aria-valuenow="{{ st.percent }}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-bar {{ 'bg-success' if st.status == 'fertig' else 'bg-accent' }}" style="width: {{ st.percent }}%"></div>
+                </div>
+                <div class="small text-body-secondary mt-1">{{ st.done }}/{{ st.total }} Plates · Rest {{ st.rest_s|dauer }} · {{ '%.0f'|format(st.rest_g) }} g</div>
+            </a>
+            {% endfor %}
+        </div>
+        <div class="small text-body-secondary mt-2 d-none d-lg-block">
+            <i class="bi bi-arrows-move"></i> Dateien per Drag &amp; Drop auf ein Projekt ziehen – oder über das Menü der Karte verschieben.
+        </div>
+        {% if forecast %}
+        <div class="card shadow-sm mt-3">
+            <div class="card-header py-2 small fw-medium"><i class="bi bi-graph-down"></i> Spulen-Prognose (alle offenen Plates)</div>
+            <ul class="list-group list-group-flush small">
+                {% for row in forecast %}
+                <li class="list-group-item py-1 {{ 'list-group-item-danger' if row.ok == false }}">
+                    <div class="d-flex justify-content-between align-items-center gap-2">
+                        <span>{{ color_dot(row.info.colors, 12) }} {{ row.info.label }}</span>
+                        <span class="text-nowrap">{{ '%.0f'|format(row.needed) }} / {{ '%.0f'|format(row.remaining) if row.remaining is not none else '?' }} g</span>
+                    </div>
+                    {% if row.ok == false %}
+                    <div class="small">{% if row.replacement %}Reicht nicht – Ersatz: Ort {{ row.replacement.location }} ({{ row.replacement.name }}, {{ '%.0f'|format(row.replacement.remaining_weight or 0) }} g){% else %}Reicht nicht – keine Ersatzspule mit genug Rest gefunden{% endif %}</div>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+        {% if sel_project %}
+        <div class="card shadow-sm mt-3">
+            <div class="card-body py-2">
+                <div class="small text-body-secondary">{{ sel_project.description or 'Keine Beschreibung' }}</div>
+                <div class="d-flex flex-wrap gap-1 mt-2">
+                    <button class="btn btn-sm btn-outline-secondary" data-action="project-edit" data-project='{{ {"id": sel_project.id, "name": sel_project.name, "description": sel_project.description or "", "priority": sel_project.priority}|tojson }}'>
+                        <i class="bi bi-pencil"></i> Bearbeiten</button>
+                    <button class="btn btn-sm btn-outline-secondary" data-action="project-move" data-dir="up" data-id="{{ sel_project.id }}" title="nach oben"><i class="bi bi-arrow-up"></i></button>
+                    <button class="btn btn-sm btn-outline-secondary" data-action="project-move" data-dir="down" data-id="{{ sel_project.id }}" title="nach unten"><i class="bi bi-arrow-down"></i></button>
+                    <button class="btn btn-sm btn-outline-secondary" data-action="project-archive" data-id="{{ sel_project.id }}" data-value="{{ 'false' if sel_project.archived else 'true' }}">
+                        <i class="bi bi-archive"></i> {{ 'Zurückholen' if sel_project.archived else 'Archivieren' }}</button>
+                    <button class="btn btn-sm btn-outline-danger" data-action="project-delete" data-id="{{ sel_project.id }}" data-name="{{ sel_project.name }}">
+                        <i class="bi bi-trash"></i></button>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Dateien -->
+    <div class="col-lg-9">
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+            <input type="search" class="form-control form-control-sm" id="planSearch" placeholder="Suchen…" style="max-width: 220px">
+            <div class="btn-group btn-group-sm flex-wrap" role="group" aria-label="Filter">
+                {% for key, label in filters.items() %}
+                <a href="?p={{ project_sel }}&filter={{ key }}{{ '&archiv=1' if archive }}" class="btn btn-outline-secondary {{ 'active' if flt == key }}">{{ label }}</a>
+                {% endfor %}
+            </div>
+            <a href="?p={{ project_sel }}&filter={{ flt }}{{ '' if archive else '&archiv=1' }}" class="btn btn-sm {{ 'btn-secondary' if archive else 'btn-outline-secondary' }} ms-auto">
+                <i class="bi bi-archive"></i> {{ 'Archiv verlassen' if archive else 'Archiv' }}
+            </a>
+        </div>
+
+        {% if archive %}
+        <div class="alert alert-secondary py-2 small"><i class="bi bi-archive"></i> Archiv: fertig gedruckte bzw. manuell archivierte Dateien.</div>
+        {% endif %}
+
+        {% if data.files %}
+        <div class="row g-3" id="planGrid">
+            {% for pf in data.files %}
+            {% set fs = stats_for(pf) %}
+            {% set name = pf.printer_file.filename|dname %}
+            <div class="col-md-6 col-xxl-4 plan-card-col" data-search="{{ name|lower }} {{ (pf.project.name if pf.project else 'unsortiert')|lower }}">
+                <div class="card shadow-sm h-100 plan-card {{ 'border-warning' if not pf.on_printer }}" draggable="true" data-file-id="{{ pf.id }}">
+                    <div class="card-header d-flex justify-content-between align-items-start gap-2 py-2">
+                        <div class="min-w-0">
+                            <div class="fw-medium text-break">{{ name }}</div>
+                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                {{ prio_badge(effective_priority(pf)) }}
+                                {% if pf.plates|length > 1 %}<span class="badge bg-body-secondary text-body border">{{ fs.done }}/{{ fs.total }} Plates</span>{% endif %}
+                                {% if not pf.on_printer %}<span class="badge text-bg-warning" title="Die Datei liegt nicht mehr auf dem Drucker. Sie bleibt hier erhalten."><i class="bi bi-exclamation-triangle"></i> nicht mehr auf Drucker</span>{% endif %}
+                                {% if pf.needs_reparse %}<span class="badge text-bg-info"><i class="bi bi-hourglass-split"></i> wird neu eingelesen</span>{% endif %}
+                                {% if pf.parse_error %}<span class="badge text-bg-danger" title="{{ pf.parse_error }}">Lesefehler</span>{% endif %}
+                                {% if project_sel == 'alle' and pf.project %}<span class="badge text-bg-secondary"><i class="bi bi-folder"></i> {{ pf.project.name }}</span>{% endif %}
+                            </div>
+                        </div>
+                        <div class="dropdown">
+                            <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-label="Menü"><i class="bi bi-three-dots-vertical"></i></button>
+                            <ul class="dropdown-menu dropdown-menu-end">
+                                <li><h6 class="dropdown-header">Verschieben nach</h6></li>
+                                <li><button class="dropdown-item" data-action="file-move" data-file-id="{{ pf.id }}" data-project-id=""><i class="bi bi-inbox"></i> Unsortiert</button></li>
+                                {% for row in data.projects %}
+                                <li><button class="dropdown-item" data-action="file-move" data-file-id="{{ pf.id }}" data-project-id="{{ row.project.id }}"><i class="bi bi-folder"></i> {{ row.project.name }}</button></li>
+                                {% endfor %}
+                                <li><hr class="dropdown-divider"></li>
+                                <li><h6 class="dropdown-header">Priorität (überschreibt Projekt)</h6></li>
+                                {% for pr in ['', 'normal', 'hoch', 'dringend'] %}
+                                <li><button class="dropdown-item {{ 'active' if (pf.priority or '') == pr }}" data-action="file-priority" data-file-id="{{ pf.id }}" data-value="{{ pr }}">{{ PRIORITY_LABELS[pr][0] if pr else 'wie Projekt' }}</button></li>
+                                {% endfor %}
+                                <li><hr class="dropdown-divider"></li>
+                                <li><button class="dropdown-item" data-action="file-rematch" data-file-id="{{ pf.id }}"><i class="bi bi-magic"></i> Zuordnung neu berechnen</button></li>
+                                <li><button class="dropdown-item" data-action="file-reparse" data-file-id="{{ pf.id }}"><i class="bi bi-arrow-repeat"></i> Neu einlesen</button></li>
+                                <li><button class="dropdown-item" data-action="file-archive" data-file-id="{{ pf.id }}" data-value="{{ 'false' if pf.archived else 'true' }}"><i class="bi bi-archive"></i> {{ 'Aus Archiv holen' if pf.archived else 'Archivieren' }}</button></li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="card-body py-2">
+                        {% if not pf.plates %}
+                        <div class="text-body-secondary small py-2">
+                            {% if pf.needs_reparse %}Plates werden beim nächsten Sync vom Drucker gelesen.{% else %}Keine geslicte Plate gefunden.{% endif %}
+                        </div>
+                        {% endif %}
+                        {% for plate in pf.plates %}
+                        <div class="plan-plate d-flex gap-2 py-2">
+                            {% if plate.preview_image %}
+                            <img src="data:image/png;base64,{{ plate.preview_image }}" class="plan-thumb" alt="Plate {{ plate.plate_index }}" loading="lazy">
+                            {% else %}
+                            <div class="plan-thumb d-flex align-items-center justify-content-center text-body-secondary"><i class="bi bi-box fs-3"></i></div>
+                            {% endif %}
+                            <div class="flex-grow-1 min-w-0">
+                                <div class="d-flex justify-content-between align-items-center gap-1">
+                                    <span class="small fw-medium">{% if pf.plates|length > 1 %}Plate {{ plate.plate_index }}{% else %}&nbsp;{% endif %}</span>
+                                    <div class="dropdown">
+                                        <button class="btn btn-link p-0 text-decoration-none" data-bs-toggle="dropdown" title="Status ändern">{{ status_badge(plate.status) }} <i class="bi bi-caret-down-fill small text-body-secondary"></i></button>
+                                        <ul class="dropdown-menu dropdown-menu-end">
+                                            {% for stv in ['offen', 'gedruckt', 'abgebrochen'] %}
+                                            <li><button class="dropdown-item {{ 'active' if plate.status == stv }}" data-action="plate-status" data-plate-id="{{ plate.id }}" data-value="{{ stv }}">{{ STATUS_LABELS[stv][0] }}</button></li>
+                                            {% endfor %}
+                                        </ul>
+                                    </div>
+                                </div>
+                                <div class="small text-body-secondary">
+                                    <i class="bi bi-clock"></i> {{ plate.print_seconds|dauer }}
+                                    &nbsp;<i class="bi bi-box"></i> {{ '%.1f'|format(plate.weight_g) }} g
+                                    {% if plate.printed_at %}&nbsp;<i class="bi bi-check2"></i> {{ to_local(plate.printed_at).strftime('%d.%m. %H:%M') }}{% elif plate.started_at and plate.status == 'druckt' %}&nbsp;<i class="bi bi-play"></i> {{ to_local(plate.started_at).strftime('%d.%m. %H:%M') }}{% endif %}
+                                </div>
+                                <div class="d-flex flex-wrap gap-1 mt-1">
+                                    {% for f in plate.filaments %}{{ filament_chip(f, spool_by_id) }}{% endfor %}
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        <div class="text-body-secondary text-center py-4 d-none" id="planNoResults">Keine Treffer.</div>
+        {% else %}
+        <div class="text-center text-body-secondary py-5">
+            <i class="bi bi-kanban" style="font-size: 3rem;"></i>
+            <p class="mt-3">Keine Dateien für diese Auswahl.</p>
+            <p class="small">Neue Dateien vom Drucker erscheinen nach dem FTP-Sync automatisch unter „Unsortiert“.
+                Die Dateinamen-Konvention <code>11+1+49_name.gcode.3mf</code> ordnet Spoolman-Orte automatisch zu.</p>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}
+
+{% block modals %}
+{% include '_plan_modals.html' %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/plan.js') }}"></script>
+{% endblock %}

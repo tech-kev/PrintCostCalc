@@ -7,7 +7,7 @@ YELLOW='\033[1;33m'
 BOLD='\033[1m'
 NC='\033[0m'
 
-INSTALL_DIR="/opt/printcostcalc"
+INSTALL_DIR="${PCC_INSTALL_DIR:-/opt/printcostcalc}"
 
 if [[ $EUID -ne 0 ]]; then
     echo -e "  ${RED}✖${NC}  Dieses Script muss als root ausgeführt werden: ${BOLD}sudo bash uninstall.sh${NC}"

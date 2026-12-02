@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 import argparse
 import getpass
+import os
 import sys
+
+# CLI-Werkzeug: keinen Hintergrund-Worker starten
+os.environ.setdefault('PCC_WORKER_MODE', 'off')
 
 from werkzeug.security import generate_password_hash
 

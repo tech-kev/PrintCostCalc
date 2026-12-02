@@ -1,0 +1,342 @@
+{
+ "_source": "Auszug aus ha-bambulab (MIT-Lizenz, Copyright (c) 2023 ha-bambulab contributors), custom_components/bambu_lab/pybambu/mock_data/*.json, Commit e1696e76b13a70b4890c1515ab1403585d1b5593. Nur die von PrintCostCalc ausgewerteten Felder wurden übernommen.",
+ "MOCK-P2S": {
+  "print": {
+   "command": "push_status",
+   "gcode_state": "RUNNING",
+   "subtask_name": "Rear Dry Pod AMS 2 PRO ",
+   "gcode_file": "/data/Metadata/plate_1.gcode",
+   "mc_percent": 64,
+   "mc_remaining_time": 62,
+   "plate_idx": 1,
+   "ams": {
+    "ams_exist_bits": "1",
+    "tray_exist_bits": "f",
+    "tray_now": "3",
+    "ams": [
+     {
+      "id": "0",
+      "tray": [
+       {
+        "id": "0",
+        "tray_type": "PLA",
+        "tray_color": "FFFFFFFF",
+        "tray_info_idx": "GFA01",
+        "tray_sub_brands": "PLA Matte",
+        "cols": [
+         "FFFFFFFF"
+        ],
+        "remain": 41,
+        "state": 11
+       },
+       {
+        "id": "1",
+        "tray_type": "PLA",
+        "tray_color": "000000FF",
+        "tray_info_idx": "GFA01",
+        "tray_sub_brands": "PLA Matte",
+        "cols": [
+         "000000FF"
+        ],
+        "remain": 39,
+        "state": 11
+       },
+       {
+        "id": "2",
+        "tray_type": "PLA",
+        "tray_color": "000000FF",
+        "tray_info_idx": "GFL99",
+        "tray_sub_brands": "",
+        "cols": [
+         "000000FF"
+        ],
+        "remain": -1,
+        "state": 11
+       },
+       {
+        "id": "3",
+        "tray_type": "PETG",
+        "tray_color": "FFFFFFFF",
+        "tray_info_idx": "GFG99",
+        "tray_sub_brands": "",
+        "cols": [
+         "FFFFFFFF"
+        ],
+        "remain": -1,
+        "state": 11
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "MOCK-X1CMULTIAMS": {
+  "print": {
+   "command": "push_status",
+   "gcode_state": "FINISH",
+   "subtask_name": "Garden Hose Healer: Male fitting",
+   "gcode_file": "/data/Metadata/plate_1.gcode",
+   "mc_percent": 100,
+   "mc_remaining_time": 0,
+   "plate_idx": 1,
+   "ams": {
+    "ams_exist_bits": "17",
+    "tray_exist_bits": "10eff",
+    "tray_now": "255",
+    "ams": [
+     {
+      "id": "0",
+      "tray": [
+       {
+        "id": "0",
+        "tray_type": "PLA",
+        "tray_color": "000000FF",
+        "tray_info_idx": "GFA01",
+        "tray_sub_brands": "PLA Matte",
+        "cols": [
+         "000000FF"
+        ],
+        "remain": 93,
+        "state": 11
+       },
+       {
+        "id": "1",
+        "tray_type": "PLA",
+        "tray_color": "7D6556FF",
+        "tray_info_idx": "GFA01",
+        "tray_sub_brands": "PLA Matte",
+        "cols": [
+         "7D6556FF"
+        ],
+        "remain": 100,
+        "state": 11
+       },
+       {
+        "id": "2",
+        "tray_type": "PLA",
+        "tray_color": "4D3324FF",
+        "tray_info_idx": "GFA01",
+        "tray_sub_brands": "PLA Matte",
+        "cols": [
+         "4D3324FF"
+        ],
+        "remain": 100,
+        "state": 11
+       },
+       {
+        "id": "3",
+        "tray_type": "PLA",
+        "tray_color": "AE835BFF",
+        "tray_info_idx": "GFA01",
+        "tray_sub_brands": "PLA Matte",
+        "cols": [
+         "AE835BFF"
+        ],
+        "remain": 83,
+        "state": 11
+       }
+      ]
+     },
+     {
+      "id": "1",
+      "tray": [
+       {
+        "id": "0",
+        "tray_type": "ABS",
+        "tray_color": "D32941FF",
+        "tray_info_idx": "GFB00",
+        "tray_sub_brands": "ABS",
+        "cols": [
+         "D32941FF"
+        ],
+        "remain": 21,
+        "state": 11
+       },
+       {
+        "id": "1",
+        "tray_type": "ABS",
+        "tray_color": "489FDFFF",
+        "tray_info_idx": "GFB00",
+        "tray_sub_brands": "ABS",
+        "cols": [
+         "489FDFFF"
+        ],
+        "remain": 20,
+        "state": 11
+       },
+       {
+        "id": "2",
+        "tray_type": "ABS",
+        "tray_color": "FFFFFFFF",
+        "tray_info_idx": "GFB00",
+        "tray_sub_brands": "ABS",
+        "cols": [
+         "FFFFFFFF"
+        ],
+        "remain": 71,
+        "state": 11
+       },
+       {
+        "id": "3",
+        "tray_type": "ABS",
+        "tray_color": "87909AFF",
+        "tray_info_idx": "GFB00",
+        "tray_sub_brands": "ABS",
+        "cols": [
+         "87909AFF"
+        ],
+        "remain": 100,
+        "state": 11
+       }
+      ]
+     },
+     {
+      "id": "2",
+      "tray": [
+       {
+        "id": "0",
+        "state": 0
+       },
+       {
+        "id": "1",
+        "tray_type": "ABS",
+        "tray_color": "FF6A13FF",
+        "tray_info_idx": "GFB00",
+        "tray_sub_brands": "ABS",
+        "cols": [
+         "FF6A13FF"
+        ],
+        "remain": 100,
+        "state": 11
+       },
+       {
+        "id": "2",
+        "tray_type": "ABS",
+        "tray_color": "789D4AFF",
+        "tray_info_idx": "GFB00",
+        "tray_sub_brands": "ABS",
+        "cols": [
+         "789D4AFF"
+        ],
+        "remain": 62,
+        "state": 11
+       },
+       {
+        "id": "3",
+        "tray_type": "ABS",
+        "tray_color": "000000FF",
+        "tray_info_idx": "GFB00",
+        "tray_sub_brands": "ABS",
+        "cols": [
+         "000000FF"
+        ],
+        "remain": 100,
+        "state": 11
+       }
+      ]
+     },
+     {
+      "id": "128",
+      "tray": [
+       {
+        "id": "0",
+        "tray_type": "PA-CF",
+        "tray_color": "000000FF",
+        "tray_info_idx": "GFN04",
+        "tray_sub_brands": "PAHT-CF",
+        "cols": [
+         "000000FF"
+        ],
+        "remain": 100,
+        "state": 11
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "MOCK-A1": {
+  "print": {
+   "command": "push_status",
+   "gcode_state": "IDLE",
+   "subtask_name": "",
+   "gcode_file": "",
+   "mc_percent": 0,
+   "mc_remaining_time": 0,
+   "ams": {
+    "ams_exist_bits": "1",
+    "tray_exist_bits": "f",
+    "tray_now": "255",
+    "ams": [
+     {
+      "id": "0",
+      "tray": [
+       {
+        "id": "0",
+        "tray_type": "PLA",
+        "tray_color": "76D9F4FF",
+        "tray_info_idx": "P8d19ba6",
+        "tray_sub_brands": "",
+        "cols": [
+         "76D9F4FF"
+        ],
+        "remain": 100
+       },
+       {
+        "id": "1",
+        "tray_type": "PLA",
+        "tray_color": "FFF144FF",
+        "tray_info_idx": "P3a4d8cf",
+        "tray_sub_brands": "",
+        "cols": [
+         "FFF144FF"
+        ],
+        "remain": 100
+       },
+       {
+        "id": "2",
+        "tray_type": "PLA",
+        "tray_color": "FF80FFFF",
+        "tray_info_idx": "P8d19ba6",
+        "tray_sub_brands": "",
+        "cols": [
+         "FF80FFFF"
+        ],
+        "remain": 100
+       },
+       {
+        "id": "3",
+        "tray_type": "PLA",
+        "tray_color": "0ACC38FF",
+        "tray_info_idx": "P3a4d8cf",
+        "tray_sub_brands": "",
+        "cols": [
+         "0ACC38FF"
+        ],
+        "remain": 100
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "MOCK-P1PNOAMS": {
+  "print": {
+   "command": "push_status",
+   "gcode_state": "FINISH",
+   "subtask_name": "sensor_altanlås_v2_v3",
+   "gcode_file": "",
+   "mc_percent": 100,
+   "mc_remaining_time": 0,
+   "ams": {
+    "ams_exist_bits": "0",
+    "tray_exist_bits": "0",
+    "tray_now": "254",
+    "ams": []
+   }
+  }
+ }
+}

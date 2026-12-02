@@ -1,32 +1,26 @@
-"""Standalone FTP sync worker process for Docker deployment."""
-import logging
-import time
+"""Eigenständiger Worker-Prozess (printsync.service).
 
-from app import app
-from models import Settings
-from utils.ftp_sync import sync_printer_files
+Startet denselben Hintergrund-Worker wie die Web-App. Durch die Dateisperre
+instance/worker.lock läuft trotzdem immer nur genau ein Worker: Hält der
+Web-Prozess die Sperre schon, wartet dieser Prozess und übernimmt erst, wenn der
+Halter wegfällt.
+"""
+import logging
+import os
+
+# Muss vor dem Import von app gesetzt werden, damit der Import keinen zweiten Worker startet.
+os.environ['PCC_WORKER_MODE'] = 'standalone'
+
+from app import app  # noqa: E402
+from utils.worker import run_worker_forever  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(name)s] %(levelname)s %(message)s')
 logger = logging.getLogger(__name__)
 
 
 def main():
-    logger.info("FTP sync worker started")
-
-    while True:
-        with app.app_context():
-            settings = Settings.query.first()
-            if settings and settings.ftp_sync_enabled and settings.ftp_host:
-                try:
-                    result = sync_printer_files(app)
-                    if result.get('new_files', 0) > 0:
-                        logger.info(f"Sync: {result['new_files']} neue Dateien")
-                    else:
-                        logger.debug(f"Sync: keine neuen Dateien")
-                except Exception as e:
-                    logger.error(f"Sync error: {e}")
-
-        time.sleep(300)
+    logger.info("PrintSync-Prozess gestartet (PID %s)", os.getpid())
+    run_worker_forever(app, process_name='printsync')
 
 
 if __name__ == '__main__':

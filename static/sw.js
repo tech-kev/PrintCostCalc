@@ -1,10 +1,11 @@
-var CACHE_NAME = 'printcostcalc-v3';
+var CACHE_NAME = 'printcostcalc-v4';
 var STATIC_ASSETS = [
     '/',
     '/static/css/style.css',
     '/static/js/calculator.js',
     '/static/js/sync.js',
     '/static/js/spoolman.js',
+    '/static/js/theme.js',
     '/static/icons/icon.svg',
     '/manifest.json',
     'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css',
