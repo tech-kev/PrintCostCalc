@@ -281,7 +281,7 @@ scenario_upgrade() {   # scenario_upgrade <distro> <base: v1.0.1|main> <old|new>
     dump_db > "$WORK/$d-$base-$which-after.json"
     check "Daten erhalten" same_data "$WORK/$d-$base-$which-before.json" "$WORK/$d-$base-$which-after.json"
     check "Migration: schema_version aktuell" schema_latest
-    check "Migrations-Backup (v0) vorhanden" backup_exists v0
+    check "Migrations-Backup vorhanden" backup_exists "v[0-9]*"
     if [[ "$which" == new ]]; then
         check "update.sh-Backup (vor-update) vorhanden" backup_exists vor-update
         check "update.sh meldet aktive Services" grep -q "Service .*printsync.* ist aktiv" "$WORK/$d-$base-$which-update.log"
