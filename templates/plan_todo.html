@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, plate_img with context %}
+{% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
+{% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
+{% macro res_line(key, res) -%}
+{%- if key is none -%}leer
+{%- elif key.startswith('unknown:') -%}unbekannte Spule
+{%- else -%}{% set r = res.get(key, {}) %}{{ color_dot(r.colors or ([r.color] if r.color else []), 16) }}
+<strong>{{ 'Ort ' ~ r.location if r.location else (r.short or '?') }}</strong> {{ r.name or '' }}{% if r.material and r.material not in (r.name or '') %} <span class="text-body-secondary">{{ r.material }}</span>{% endif %}
+{%- endif -%}
+{%- endmacro %}
+{% block content %}
+{% set r = d.result %}
+{% set res = d.resources %}
+<div class="plan-todo mx-auto">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+        <h4 class="mb-0"><i class="bi bi-list-check"></i> Nächste Schritte</h4>
+        <a href="{{ url_for('plan.planner') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-list-ol"></i> Planer</a>
+    </div>
+    <div id="planMessages"></div>
+    {% if spool_err %}<div class="alert alert-warning py-2 small"><i class="bi bi-cloud-slash"></i> {{ spool_err }}</div>{% endif %}
+
+    {# ── Läuft gerade ── #}
+    {% set job = (ws.printer_state or {}).get('job') or {} %}
+    {% set running = job.gcode_state in ('RUNNING', 'PAUSE', 'PREPARE') %}
+    {% if running or d.printing %}
+    <div class="card shadow-sm mb-3 border-primary">
+        <div class="card-body py-2">
+            <div class="small text-body-secondary"><span class="spinner-grow spinner-grow-sm text-primary" aria-hidden="true"></span>
+                {{ 'Pausiert' if job.gcode_state == 'PAUSE' else 'Druckt gerade' }}</div>
+            {% if running %}
+            <div class="fw-semibold">{{ job.subtask_name or 'unbekannt' }}{% if job.plate_index %} · Plate {{ job.plate_index }}{% endif %}</div>
+            {% if job.mc_percent is not none %}
+            <div class="progress my-1" style="height: 8px"><div class="progress-bar bg-accent" style="width: {{ job.mc_percent }}%"></div></div>
+            <div class="small text-body-secondary">{{ job.mc_percent }} %{% if job.mc_remaining_time %} · noch {{ (job.mc_remaining_time * 60)|dauer }} · fertig ca. {{ d.now.strftime('%H:%M') }}{% endif %}</div>
+            {% endif %}
+            {% endif %}
+            {% for e in d.printing %}
+            <div class="d-flex align-items-center gap-2 mt-2">
+                {{ plate_img(e.plate, 'plan-thumb plan-thumb-sm') }}
+                <div class="flex-grow-1 small">{{ plate_label(e.plate) }}
+                    {% if not running and e.plate.started_at %}<div class="text-body-secondary">gestartet {{ to_local(e.plate.started_at).strftime('%H:%M') }} · fertig ca. {{ d.now.strftime('%H:%M') }}</div>{% endif %}</div>
+            </div>
+            <div class="d-flex gap-2 mt-2">
+                <button class="btn btn-success flex-grow-1" data-action="plate-status" data-plate-id="{{ e.plate.id }}" data-value="gedruckt"><i class="bi bi-check-lg"></i> Fertig</button>
+                <button class="btn btn-outline-danger" data-action="plate-status" data-plate-id="{{ e.plate.id }}" data-value="abgebrochen"
+                        data-confirm="Druck als abgebrochen markieren? Die Plate bleibt offen und kommt wieder in den Plan."><i class="bi bi-x-lg"></i> Abgebrochen</button>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% for w in r.warnings %}<div class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill"></i> {{ w.text }}</div>{% endfor %}
+    {% for t, rl in d.reels.items() if rl.needed and not rl.ok %}
+    <div class="alert alert-warning py-2 small"><i class="bi bi-recycle"></i> Zu wenig {{ rl.label }}-Leerspulen für die Refills im Plan ({{ rl.free|length }} frei, {{ rl.needed|length }} gebraucht).</div>
+    {% endfor %}
+
+    {% if not r.steps %}
+    <div class="text-center text-body-secondary py-5">
+        <i class="bi bi-cup-hot" style="font-size: 2.5rem"></i>
+        <p class="mt-2">Nichts geplant. Am Laptop im <a href="{{ url_for('plan.planner') }}">Planer</a> Plates hinzufügen.</p>
+    </div>
+    {% endif %}
+
+    {% for st in r.steps %}
+    {% set p = st.item.meta.plate %}
+    {% if loop.index == 6 %}<details class="mb-3"><summary class="text-body-secondary small mb-2">Weitere {{ r.steps|length - 5 }} Schritte</summary>{% endif %}
+    {% if st.idle %}
+    <div class="plan-idle small text-body-secondary mb-2"><i class="bi bi-pause-circle"></i> Pause {{ st.idle.from|wtag }} – {{ st.idle.to|wtag }}{% if st.idle.name %} ({{ st.idle.name }}){% endif %}</div>
+    {% endif %}
+    <div class="card shadow-sm mb-3 plan-todo-step {{ 'border-accent' if loop.first }}" data-plate-id="{{ p.id }}">
+        <div class="card-body">
+            <div class="d-flex gap-3 align-items-start">
+                <div class="plan-todo-n">{{ st.n }}</div>
+                <div class="flex-grow-1 min-w-0">
+                    <div class="fw-semibold text-break">{{ st.label }}</div>
+                    <div class="small text-body-secondary">
+                        <i class="bi bi-clock"></i> {{ st.start|wtag }} – {{ st.end|wtag }} · {{ st.duration_s|dauer }}
+                    </div>
+                    <div class="d-flex flex-wrap gap-1 mt-1">
+                        {{ prio_badge(st.item.priority) }}
+                        {% if st.pinned %}<span class="badge text-bg-primary"><i class="bi bi-pin-angle-fill"></i> fixiert</span>{% endif %}
+                        {% for name in st.through %}<span class="badge text-bg-dark"><i class="bi {{ 'bi-moon-stars' if 'acht' in name else 'bi-briefcase' }}"></i> {{ name }}</span>{% endfor %}
+                    </div>
+                </div>
+                {{ plate_img(p, 'plan-thumb') }}
+            </div>
+
+            {% if st.actions %}
+            <div class="mt-3">
+                <div class="small fw-medium mb-1"><i class="bi bi-arrow-left-right"></i> AMS vorher</div>
+                <ul class="list-group plan-todo-checks">
+                    {% for a in st.actions|sort(attribute='type', reverse=true) %}
+                    <li class="list-group-item">
+                        <label class="d-flex align-items-center gap-2 mb-0">
+                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-{{ a.type }}-{{ a.slot }}">
+                            <span class="badge {{ 'text-bg-danger' if a.type == 'out' else 'text-bg-success' }}">Slot {{ a.slot + 1 }} {{ 'raus' if a.type == 'out' else 'rein' }}</span>
+                            <span class="min-w-0">{{ res_line(a.res, res) }}</span>
+                        </label>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% else %}
+            <div class="small text-body-secondary mt-2"><i class="bi bi-check2"></i> Keine AMS-Änderung</div>
+            {% endif %}
+            {% for w in st.warnings %}<div class="small text-warning-emphasis mt-1"><i class="bi bi-exclamation-triangle"></i> {{ w }}</div>{% endfor %}
+
+            <div class="d-flex justify-content-between align-items-end mt-3 gap-2">
+                <div>
+                    <div class="small text-body-secondary">AMS danach</div>
+                    <div class="plan-ams">{% for key in st.ams_after %}{{ res_dot(key, res, 22) }}{% endfor %}</div>
+                </div>
+                <div class="d-flex gap-1">
+                    {% if loop.first and not running and not d.printing %}
+                    <button class="btn btn-primary" data-action="plate-status" data-plate-id="{{ p.id }}" data-value="druckt"
+                            data-ams-after='{{ st.ams_after|tojson }}' title="Druck gestartet (falls der Drucker es nicht automatisch meldet)"><i class="bi bi-play-fill"></i> Gestartet</button>
+                    {% endif %}
+                    <div class="dropdown">
+                        <button class="btn btn-outline-secondary" data-bs-toggle="dropdown" aria-label="Mehr"><i class="bi bi-three-dots-vertical"></i></button>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><button class="dropdown-item" data-action="plate-status" data-plate-id="{{ p.id }}" data-value="druckt" data-ams-after='{{ st.ams_after|tojson }}'><i class="bi bi-play"></i> Als „druckt“ markieren</button></li>
+                            <li><button class="dropdown-item" data-action="plate-status" data-plate-id="{{ p.id }}" data-value="gedruckt" data-confirm="Plate als gedruckt markieren?"><i class="bi bi-check-lg"></i> Als gedruckt markieren</button></li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% if loop.last and loop.length > 5 %}</details>{% endif %}
+    {% endfor %}
+
+    {% if r.steps %}
+    <div class="small text-body-secondary text-center mb-4">
+        {{ r.steps|length }} Schritte · fertig ca. {{ r.steps[-1].end|wtag }} · {{ r.totals.insertions }} Spuleneinlagen
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/plan.js') }}"></script>
+{% endblock %}

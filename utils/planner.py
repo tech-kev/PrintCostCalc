@@ -15,24 +15,33 @@ Reihenfolge: Greedy (größte Überschneidung mit dem AMS-Inhalt) mit mehreren S
 danach lokale Suche (Insert, Swap, 2-opt, Or-opt) mit festem Bewertungsbudget –
 deterministisch, unabhängig von der Rechnergeschwindigkeit.
 
+Zeitachse
+  * Abwesenheiten (Wochenplan, z. B. Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr):
+    Ein Druck startet nur, wenn jemand da ist – Spulenwechsel inklusive, sie müssen vor
+    Beginn der Abwesenheit erledigt sein. Endet ein Druck während einer Abwesenheit, steht
+    der Drucker bis zu deren Ende still (Leerlauf).
+
 Kosten
-  * Modus "wechsel": Anzahl der Spuleneinlagen.
-  * Modus "nacht":   zusätzlich Zeitachse ab jetzt (Druckdauer + Wechselzeit). Der Druck,
-    der in ein Nachtfenster hineinläuft bzw. darin startet, soll mindestens X h dauern,
-    sonst Strafkosten. Endet er vor Fensterende, wartet der nächste Druck bis
-    Fensterende (es wird nachts niemand die Platte wechseln).
+  * Anzahl der Spuleneinlagen.
+  * Gesamtdauer bis zum Ende des letzten Drucks (= Leerlauf + Wechselzeiten):
+      Modus "nacht" ("Abwesenheiten nutzen"): ein Spulenwechsel ist `change_value_s`
+      Leerlauf wert – lange Drucke wandern dadurch von selbst in Nacht und Arbeitszeit.
+      Modus "wechsel": nur als Gleichstandsregel.
   * Priorität "dringend" steht hart vorne, "hoch" bekommt eine starke Positionsstrafe.
     Prioritäten übersteuern den Modus.
+  * Fixierte Plates (Item.pin) stehen fest an ihrer Position; optimiert wird nur der Rest.
 """
 import itertools
+import random
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 
 SLOTS = 4
 HIGH_POSITION_WEIGHT = 2.0
-NIGHT_PENALTY = 1.5
 URGENT_VIOLATION = 1e6
+# Modus "wechsel": Gesamtdauer nur als Gleichstandsregel (100 h ≈ 0,04 Einlagen)
+TIME_TIEBREAK_PER_S = 1e-7
 # Bewertungsbudget der lokalen Suche: ~EVAL_WORK / Anzahl Plates Simulationen.
 # Fest statt zeitbasiert, damit das Ergebnis auf jedem Rechner gleich ist.
 EVAL_WORK = 320000
@@ -48,16 +57,17 @@ class Item:
     priority: str = 'normal'
     preview: str = None
     meta: dict = field(default_factory=dict)
+    pin: int = None                      # feste Position (0-basiert) oder None
 
 
 @dataclass
 class Config:
-    mode: str = 'wechsel'                # 'wechsel' | 'nacht'
+    mode: str = 'wechsel'                # 'wechsel' | 'nacht' (= Abwesenheiten nutzen)
     now: datetime = None
-    night_start: time = time(22, 0)
-    night_end: time = time(7, 0)
-    night_min_s: int = 6 * 3600
+    # [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': time, 'end': time}]
+    absences: list = field(default_factory=list)
     change_s: int = 300
+    change_value_s: int = 3600          # so viel Leerlauf ist ein Spulenwechsel wert
     eval_budget: int = None             # None = EVAL_WORK / Anzahl Plates
 
 
@@ -80,21 +90,39 @@ def fmt_duration(seconds):
     return f'{m}min'
 
 
-# ── Nachtfenster ─────────────────────────────────────────────────────────
+# ── Abwesenheiten ────────────────────────────────────────────────────────
 
-def night_windows(now, start, end, days=60):
-    """Liste (beginn, ende) der Nachtfenster ab dem Vortag."""
-    if start == end:
-        return []
-    out = []
-    base = datetime.combine(now.date() - timedelta(days=1), time(0, 0))
+WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+
+
+def absence_intervals(now, absences, days=14):
+    """Konkrete Abwesenheiten [(beginn, ende, name)] ab dem Vortag, überlappende zusammengefasst.
+
+    Über Mitternacht gehende Abwesenheiten zählen zum Wochentag ihres Beginns."""
+    raw = []
+    base = now.date() - timedelta(days=1)
     for d in range(days + 2):
         day = base + timedelta(days=d)
-        ws = datetime.combine(day.date(), start)
-        we = datetime.combine(day.date(), end)
-        if we <= ws:
-            we += timedelta(days=1)
-        out.append((ws, we))
+        for a in absences or []:
+            start, end = a.get('start'), a.get('end')
+            if start is None or end is None or start == end:
+                continue
+            if day.weekday() not in (a.get('days') or range(7)):
+                continue
+            ws = datetime.combine(day, start)
+            we = datetime.combine(day, end)
+            if we <= ws:
+                we += timedelta(days=1)
+            raw.append((ws, we, a.get('name') or 'Abwesend'))
+    raw.sort()
+    out = []
+    for ws, we, name in raw:
+        if out and ws <= out[-1][1]:
+            ps, pe, pn = out[-1]
+            names = pn if name in pn.split(' + ') else f'{pn} + {name}'
+            out[-1] = (ps, max(pe, we), names)
+        else:
+            out.append((ws, we, name))
     return out
 
 
@@ -113,12 +141,37 @@ class Problem:
         self.durations = [max(0, int(it.duration_s or 0)) for it in items]
         self.evals = 0
         self.now = config.now or datetime.now()
-        self.windows = []
-        if config.mode == 'nacht':
-            self.windows = night_windows(self.now, config.night_start, config.night_end,
+        self.windows = absence_intervals(self.now, config.absences,
                                          days=max(7, sum(self.durations) // 86400 + 7))
         self.win_s = [((a - self.now).total_seconds(), (b - self.now).total_seconds())
-                      for a, b in self.windows]
+                      for a, b, _ in self.windows if b > self.now]
+        self.win_names = [n for a, b, n in self.windows if b > self.now]
+        self.win_starts = [a for a, _ in self.win_s]
+        if config.mode == 'nacht':
+            self.time_weight = 1.0 / max(60, int(config.change_value_s or 3600))
+        else:
+            self.time_weight = TIME_TIEBREAK_PER_S
+        # Fixierte Positionen: {position: item-index}; optimiert wird nur über self.free
+        n = len(items)
+        self.pinned = {}
+        for p, i in sorted((it.pin, i) for i, it in enumerate(items) if it.pin is not None):
+            p = min(max(int(p), 0), n - 1)
+            free_pos = [q for q in range(n) if q not in self.pinned]
+            p = min(free_pos, key=lambda q: (abs(q - p), q))
+            self.pinned[p] = i
+        pinned_idx = set(self.pinned.values())
+        self.free = [i for i in range(n) if i not in pinned_idx]
+
+    def expand(self, free_order):
+        """Reihenfolge der freien Plates → vollständige Reihenfolge mit den fixierten."""
+        if not self.pinned:
+            return list(free_order)
+        it = iter(free_order)
+        return [self.pinned[pos] if pos in self.pinned else next(it)
+                for pos in range(len(self.items))]
+
+    def cost(self, free_order):
+        return self.simulate(self.expand(free_order))
 
     def simulate(self, order, substitutions=None, record=False, retire=()):
         """Kosten einer Reihenfolge (KTNS). Mit record=True zusätzlich die Schrittdetails.
@@ -208,65 +261,74 @@ class Problem:
                               'ams_after': list(slots)})
         cost += insertions
 
-        night_bad = 0
-        night_flags = None
-        timeline = None
-        if self.windows or record:
-            timeline, night_bad, night_flags = self._timeline(order, ins_counts)
-            if self.config.mode == 'nacht':
-                cost += NIGHT_PENALTY * night_bad
+        if self.win_s or record:
+            timeline, _ = self._timeline(order, ins_counts)
+            makespan = timeline[-1][1] if timeline else 0.0
+        else:
+            # Ohne Abwesenheiten ist die Zeitachse lückenlos
+            timeline = None
+            makespan = sum(self.durations[i] for i in order) + self.config.change_s * insertions
+        cost += self.time_weight * makespan
         if not record:
             return cost
         base = self.now
         return {'cost': cost, 'insertions': insertions, 'swaps': swaps, 'steps': steps,
-                'timeline': [(base + timedelta(seconds=a), base + timedelta(seconds=b)) for a, b in timeline],
-                'night_bad': night_bad, 'night_flags': night_flags}
+                'timeline': [(base + timedelta(seconds=a), base + timedelta(seconds=b)) for a, b in timeline]}
 
-    def _timeline(self, order, ins_counts):
-        """Start/Ende je Schritt in Sekunden ab jetzt. Im Nachtmodus mit Warten bis Fensterende."""
+    def _window_at(self, t):
+        """Index der Abwesenheit, in der t liegt (beginn ≤ t < ende), sonst None."""
+        k = bisect_right(self.win_starts, t) - 1
+        if k >= 0 and self.win_s[k][1] > t:
+            return k
+        return None
+
+    def ready_start(self, ready, change):
+        """Frühester Druckstart: jemand ist da, und die Wechsel sind vor der nächsten Abwesenheit erledigt."""
+        windows = self.win_s
+        s = ready
+        while True:
+            k = self._window_at(s)
+            if k is not None:
+                s = windows[k][1]
+                continue
+            if change > 0:
+                k = bisect_right(self.win_starts, s)
+                if k < len(windows) and windows[k][0] < s + change:
+                    s = windows[k][1]
+                    continue
+            return s + change
+
+    def _timeline(self, order, ins_counts, detail=False):
+        """Start/Ende je Schritt in Sekunden ab jetzt, mit Warten auf das Ende von Abwesenheiten.
+
+        Rückgabe: [(start, ende)], mit detail=True zusätzlich je Schritt
+        {'idle': s, 'wait_name': str|None, 'through': [Namen]}, sonst None."""
         change_s = self.config.change_s
         durations = self.durations
         windows = self.win_s
-        night_min = self.config.night_min_s
         t = 0.0
         out = []
-        flags = []
-        night_bad = 0
-        handled = -1          # Index des letzten Fensters, dessen Nachtdruck feststeht
-        wi = 0
-        nw = len(windows)
+        info = [] if detail else None
         for pos, idx in enumerate(order):
-            start = t + change_s * ins_counts[pos]
-            dur = durations[idx]
-            night = None
-            if nw:
-                while wi < nw and windows[wi][1] <= start:
-                    wi += 1
-                if wi < nw and windows[wi][0] <= start and wi <= handled:
-                    # Nachtdruck dieses Fensters läuft schon → bis Fensterende warten
-                    start = windows[wi][1]
-                    wi += 1
-                    while wi < nw and windows[wi][1] <= start:
-                        wi += 1
-                end = start + dur
-                if wi < nw and wi > handled and start < windows[wi][1] and end > windows[wi][0]:
-                    handled = wi
-                    ok = dur >= night_min
-                    if not ok:
-                        night_bad += 1
-                    night = {'ok': ok}
-            else:
-                end = start + dur
+            change = change_s * ins_counts[pos]
+            start = self.ready_start(t, change) if windows else t + change
+            end = start + durations[idx]
             out.append((start, end))
-            flags.append(night)
+            if detail:
+                idle = start - change - t
+                wait = self._window_at(t) if idle > 0 else None
+                k = bisect_right(self.win_starts, end)
+                through = [self.win_names[j] for j in range(max(0, k - 8), k)
+                           if windows[j][0] < end and windows[j][1] > start]
+                info.append({'idle': idle, 'wait_name': self.win_names[wait] if wait is not None else None,
+                             'through': through})
             t = end
-        return out, night_bad, flags
+        return out, info
 
 
 def _greedy(problem, first=None):
     """Greedy: nächste Plate mit den wenigsten fehlenden Spulen bzw. größter Überschneidung."""
-    n = len(problem.items)
-    remaining = list(range(n))
+    remaining = list(problem.free)
     order = []
     loaded = [s for s in problem.initial if s is not None]
     recent = {r: i for i, r in enumerate(loaded)}
@@ -308,8 +370,8 @@ def _greedy(problem, first=None):
 
 
 def _local_search(problem, order, budget):
-    """Insert-, Swap-, 2-opt- und Or-opt-Nachbarschaften, first improvement."""
-    best_cost = problem.simulate(order)
+    """Insert-, Swap-, 2-opt- und Or-opt-Nachbarschaften, first improvement (nur freie Plates)."""
+    best_cost = problem.cost(order)
     n = len(order)
     if n < 2:
         return order, best_cost
@@ -323,7 +385,7 @@ def _local_search(problem, order, budget):
                     continue
                 cand = order[:i] + order[i + 1:]
                 cand.insert(j, order[i])
-                c = problem.simulate(cand)
+                c = problem.cost(cand)
                 if c < best_cost - 1e-9:
                     order, best_cost, improved = cand, c, True
                     break
@@ -340,7 +402,7 @@ def _local_search(problem, order, budget):
                     if j == i or problem.evals >= budget:
                         continue
                     cand = rest[:j] + block + rest[j:]
-                    c = problem.simulate(cand)
+                    c = problem.cost(cand)
                     if c < best_cost - 1e-9:
                         order, best_cost, improved = cand, c, True
                         break
@@ -357,7 +419,7 @@ def _local_search(problem, order, budget):
                     break
                 cand = list(order)
                 cand[i], cand[j] = cand[j], cand[i]
-                c = problem.simulate(cand)
+                c = problem.cost(cand)
                 if c < best_cost - 1e-9:
                     order, best_cost, improved = cand, c, True
                     break
@@ -371,7 +433,7 @@ def _local_search(problem, order, budget):
                 if problem.evals >= budget:
                     break
                 cand = order[:i] + order[i:j][::-1] + order[j:]
-                c = problem.simulate(cand)
+                c = problem.cost(cand)
                 if c < best_cost - 1e-9:
                     order, best_cost, improved = cand, c, True
                     break
@@ -381,19 +443,23 @@ def _local_search(problem, order, budget):
 
 
 def optimize(problem, base_order=None):
-    """Beste gefundene Reihenfolge (Liste von Item-Indizes) und Kosten."""
-    n = len(problem.items)
-    if n == 0:
+    """Beste gefundene Reihenfolge (Liste von Item-Indizes, inkl. fixierter) und Kosten."""
+    n = len(problem.free)
+    if len(problem.items) == 0:
         return [], 0.0
+    if n == 0:
+        full = problem.expand([])
+        return full, problem.simulate(full)
     budget = problem.config.eval_budget or max(2000, EVAL_WORK // max(n, 8))
     starts = []
     # Die gespeicherte Reihenfolge zuerst: bei gleichen Kosten bleibt der Plan stabil
     # (neue Plates werden "angehängt" statt alles umzuwerfen).
+    free_set = set(problem.free)
     if base_order is not None:
-        starts.append(list(base_order))
+        starts.append([i for i in base_order if i in free_set])
     starts.append(_greedy(problem))
     # Mehrere Greedy-Starts (jede Plate einmal vorne), begrenzt für große Pläne
-    first_candidates = list(range(n)) if n <= 30 else []
+    first_candidates = list(problem.free) if n <= 30 else []
     for f in first_candidates:
         if problem.urgent[f] or not any(problem.urgent):
             starts.append(_greedy(problem, first=f))
@@ -404,7 +470,7 @@ def optimize(problem, base_order=None):
         if key in seen:
             continue
         seen.add(key)
-        scored.append((problem.simulate(s), len(scored), s))
+        scored.append((problem.cost(s), len(scored), s))
     scored.sort(key=lambda t: (t[0], t[1]))
     best_order, best_cost = scored[0][2], scored[0][0]
     # Lokale Suche auf den besten Startlösungen; das Budget wird aufgeteilt
@@ -415,18 +481,33 @@ def optimize(problem, base_order=None):
         o, c = _local_search(problem, list(s), limit)
         if c < best_cost - 1e-9:
             best_order, best_cost = o, c
-    return best_order, best_cost
+    # Restbudget: Iterated Local Search – Teilstück verschieben ("Kick"), erneut lokal suchen.
+    # Hilft vor allem mit Abwesenheiten, wo die Kosten sprunghaft sind. Fester Seed → deterministisch.
+    rnd = random.Random(n)
+    stale = 0
+    while n >= 3 and problem.evals < budget and stale < 30:
+        cand = list(best_order)
+        i, j = sorted(rnd.sample(range(n + 1), 2))
+        block = cand[i:j]
+        rest = cand[:i] + cand[j:]
+        k = rnd.randrange(len(rest) + 1)
+        cand = rest[:k] + (block[::-1] if rnd.random() < 0.3 else block) + rest[k:]
+        o, c = _local_search(problem, cand, budget)
+        if c < best_cost - 1e-9:
+            best_order, best_cost, stale = o, c, 0
+        else:
+            stale += 1
+    return problem.expand(best_order), best_cost
 
 
 def brute_force(problem):
     """Exaktes Optimum durch Ausprobieren aller Reihenfolgen (nur für kleine Tests)."""
-    n = len(problem.items)
     best = None
-    for perm in itertools.permutations(range(n)):
-        c = problem.simulate(list(perm))
+    for perm in itertools.permutations(problem.free):
+        c = problem.cost(list(perm))
         if best is None or c < best[0] - 1e-9:
             best = (c, list(perm))
-    return best[1], best[0]
+    return problem.expand(best[1]), best[0]
 
 
 # ── Öffentliche Schnittstelle ────────────────────────────────────────────
@@ -521,9 +602,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
                           'ok': None if rem is None else g <= rem + 1e-6,
                           'assigned': info.get('assigned', True)})
 
-    total_s = 0
-    if sim['timeline']:
-        total_s = int((sim['timeline'][-1][1] - config.now).total_seconds())
+    total_s = int((steps[-1]['end'] - config.now).total_seconds()) if steps else 0
     return {
         'steps': steps,
         'unplannable': [{'id': u['item'].id, 'label': u['item'].label, 'reason': u['reason'],
@@ -534,7 +613,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
             'print_s': sum(problem.durations),
             'insertions': sim['insertions'],
             'swaps': sim['swaps'],
-            'night_bad': sim['night_bad'],
+            'idle_s': sum(st['idle_s'] for st in steps),
             'grams': gram_rows,
         },
         'cost': sim['cost'],
@@ -596,7 +675,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
                  for st in raw]
     if shown_ins:
         shown_ins[0] += len(prefetch)
-    tl, _, night_flags = problem._timeline(order, shown_ins)
+    tl, tinfo = problem._timeline(order, shown_ins, detail=True)
     base = problem.now
     ams = list(problem.initial)
     for st in raw:
@@ -645,22 +724,26 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             elif shared:
                 names = ' + '.join(_res_short(res_info, r) for r in shared)
                 reasons.append(f'nach Schritt {pos}, weil {names} schon im AMS ist')
+        if it.pin is not None:
+            reasons.append(f'fixiert an Position {pos + 1}')
         if it.priority == 'dringend':
             reasons.append('nach vorne wegen Priorität dringend')
         elif it.priority == 'hoch':
             reasons.append('nach vorne wegen Priorität hoch')
         warns = []
-        night = night_flags[pos] if night_flags else None
-        if night and config.mode == 'nacht':
-            if night['ok']:
-                reasons.append(f'Nachtdruck, {fmt_duration(it.duration_s)}')
-            else:
-                warns.append(f'Läuft in die Nacht, dauert aber nur {fmt_duration(it.duration_s)} '
-                             f'(Ziel ≥ {fmt_duration(config.night_min_s)})')
+        ti = tinfo[pos]
+        if ti['through']:
+            reasons.append(f'läuft während {" + ".join(dict.fromkeys(ti["through"]))} durch '
+                           f'({fmt_duration(it.duration_s)})')
         unassigned = [r for r in st['need'] if not res_info.get(r, {}).get('assigned', True)]
         if unassigned:
             warns.append('nicht zugeordnet: ' + ', '.join(_res_text(res_info, r) for r in unassigned))
         start, end = base + timedelta(seconds=tl[pos][0]), base + timedelta(seconds=tl[pos][1])
+        idle = None
+        if ti['idle'] >= 60:
+            change = config.change_s * shown_ins[pos]
+            idle = {'from': start - timedelta(seconds=change + ti['idle']),
+                    'to': start - timedelta(seconds=change), 'name': ti['wait_name']}
         steps.append({
             'n': pos + 1,
             'item': it,
@@ -675,6 +758,9 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             'need': list(st['need']),
             'reasons': reasons,
             'warnings': warns,
-            'night': bool(night and night['ok'] and config.mode == 'nacht'),
+            'through': list(dict.fromkeys(ti['through'])),
+            'idle': idle,
+            'idle_s': ti['idle'],
+            'pinned': it.pin is not None,
         })
     return steps

@@ -14,10 +14,17 @@
 {% macro filament_chip(f, spool_by_id) -%}
 {%- set ml = MATCH_LABELS[f.match_state] -%}
 {%- set sp = spool_by_id.get(f.spoolman_spool_id) if f.spoolman_spool_id else none -%}
+{%- set same = f.plate.filaments|selectattr('spoolman_spool_id', 'equalto', f.spoolman_spool_id)|rejectattr('id', 'equalto', f.id)|list if f.spoolman_spool_id else [] -%}
+{%- set tip -%}
+Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f'|format(f.used_g or 0) }} g – {{ ml[0] }}
+{%- if sp %} – Ort {{ sp.location or '–' }}: {{ sp.filament_name or sp.name }}{% if sp.archived %} (archiviert){% endif %}{% endif %}
+{%- if same %}&#10;Dieselbe Spule nutzt auch Filament {{ same|map(attribute='slicer_filament_id')|join(', ') }} ({% for o in same %}#{{ o.color }}{{ ', ' if not loop.last }}{% endfor %}) – der Slicer hat dafür {{ same|length + 1 }} Farbslots angelegt, gedruckt wird alles von dieser einen Spule.{% endif %}
+{%- endset -%}
 <button type="button" class="btn btn-sm plan-chip border-{{ ml[1] }} {{ 'plan-chip-warn' if f.match_state in ('auto_unsicher', 'vorschlag', 'keine') }}"
-        data-filament-id="{{ f.id }}" title="{{ f.material }} #{{ f.color }} · {{ '%.1f'|format(f.used_g or 0) }} g – {{ ml[0] }}{% if sp %} – {{ sp.name }}{% endif %}">
+        data-filament-id="{{ f.id }}" title="{{ tip|trim }}">
     {{ color_dot([f.color] if f.color else [], 14) }}
     {%- if f.spool_location %}<span class="plan-loc">{{ f.spool_location }}</span>{% endif %}
+    {%- if same %}<sup class="text-body-secondary" aria-hidden="true">F{{ f.slicer_filament_id }}</sup>{% endif %}
     <i class="bi {{ ml[2] }} text-{{ ml[1] }}"></i>
 </button>
 {%- endmacro %}

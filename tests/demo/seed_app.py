@@ -44,6 +44,10 @@ FILES = [
     ('1+2+3+4+5_regenbogen.gcode.3mf', [{'index': 1, 'prediction': 9 * 3600, 'weight': 200,
                                           'filaments': [fil(i, c, 40) for i, c in enumerate(['#C12E1F', '#F4D03F', '#2E8B57', '#F28C28', '#1A1A1A'], 1)]}], None),
     ('4_orange-hell.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 20, 'filaments': [fil(1, '#FFB870', 20)]}], None),
+    # Zwei Slicer-Farbslots, die beide auf dieselbe Spule passen (Ort 6)
+    ('6_lila-zwei-slots.gcode.3mf', [{'index': 1, 'prediction': 2 * 3600, 'weight': 40,
+                                      'filaments': [fil(1, '#7B3FA0', 25), fil(2, '#7D41A3', 15)]}], 'Ersatzteile'),
+    ('kalibrierung.gcode.3mf', [{'index': 1, 'prediction': 600, 'weight': 3, 'filaments': [fil(1, '#F5F5F5', 3)]}], None),
 ]
 
 with app.app_context():
@@ -53,6 +57,9 @@ with app.app_context():
     s.spoolman_url = SPOOLMAN
     s.ftp_host = '192.0.2.10'
     s.ftp_access_code = 'DUMMYCODE'
+    s.plan_mode = 'nacht'
+    s.plan_absences = [{'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:30', 'end': '05:00'},
+                       {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00'}]
     db.session.add(s)
     db.session.commit()
     projects = {}
@@ -75,4 +82,12 @@ with app.app_context():
         db.session.commit()
         plate_ids += [p.id for p in plan_file.plates]
     queue_add(plate_ids[:8])
+    # Kalibrierung ausblenden, Benchy als gedruckt
+    from utils.plan_store import set_plate_status
+    for f in PrinterFile.query.all():
+        if f.filename == '/kalibrierung.gcode.3mf':
+            f.plan_file.archived = True
+        if f.filename == '/benchy.gcode.3mf':
+            set_plate_status(f.plan_file.plates[0], 'gedruckt')
+    db.session.commit()
     print('Demo-Daten angelegt:', len(FILES), 'Dateien')

@@ -122,7 +122,7 @@ def plan_db(app_ctx, monkeypatch):
     with open(os.path.join(FIXTURES, 'spoolman_0_22_1_spools.json'), encoding='utf-8') as f:
         raw = json.load(f)
     sm.clear_cache()
-    monkeypatch.setattr(sm, 'get_spools', lambda url: [sm._spool_to_dict(s) for s in raw])
+    monkeypatch.setattr(sm, 'get_spools', lambda url, include_archived=False: [sm._spool_to_dict(s) for s in raw])
     for model in (PlanPrintEvent, PlanQueueEntry, PlanPlateFilament, PlanPlate, PlanFile, PlanProject, PrinterFile):
         model.query.delete()
     st = db.session.get(WorkerState, 1)
@@ -174,11 +174,11 @@ def test_service_handles_reports(plan_db, flask_app):
     db.session.refresh(p1)
     assert p1.status == 'abgebrochen'
 
-    # erneut drucken → fertig → alle gedruckt → Datei archiviert (bleibt auf dem Drucker)
+    # erneut drucken → fertig → alle gedruckt; Datei bleibt sichtbar (Filter "Gedruckt"), kein Auto-Archiv
     svc.handle_report({'print': {'gcode_state': 'RUNNING'}})
     svc.handle_report({'print': {'gcode_state': 'FINISH'}})
     db.session.refresh(plan_db)
-    assert p1.status == 'gedruckt' and plan_db.archived and plan_db.on_printer
+    assert p1.status == 'gedruckt' and not plan_db.archived and plan_db.on_printer
 
     # nicht zuordenbarer Druck wird protokolliert
     svc.handle_report({'print': {'gcode_state': 'RUNNING', 'subtask_name': 'fremder_druck',

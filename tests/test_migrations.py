@@ -116,6 +116,36 @@ def test_fresh_database_has_no_backup(tmp_path):
     assert not glob.glob(str(instance / 'backups' / '*.db'))
 
 
+def test_m005_night_to_absences_and_no_auto_archive(tmp_path):
+    import json
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute('DELETE FROM schema_version WHERE version >= 5')
+    conn.execute("INSERT INTO settings (id, plan_night_start, plan_night_end, plan_absences) VALUES (1, '22:00', '06:00', NULL)")
+    conn.execute("INSERT INTO printer_file (id, filename) VALUES (1, '/fertig.gcode.3mf'), (2, '/halb.gcode.3mf')")
+    conn.execute('INSERT INTO plan_file (id, printer_file_id, archived, on_printer, needs_reparse, sort_order) '
+                 'VALUES (1, 1, 1, 1, 0, 0), (2, 2, 1, 1, 0, 0)')
+    conn.execute("INSERT INTO plan_plate (file_id, plate_index, print_seconds, weight_g, status) VALUES "
+                 "(1, 1, 60, 1, 'gedruckt'), (1, 2, 60, 1, 'gedruckt'), (2, 1, 60, 1, 'gedruckt'), (2, 2, 60, 1, 'offen')")
+    conn.execute("INSERT INTO plan_project (id, name, priority, sort_order, archived) VALUES (1, 'Alt', 'normal', 0, 1)")
+    conn.commit()
+    conn.close()
+    res = _run_init(str(instance), db_path)
+    assert res['from'] == 4 and res['to'] >= 5
+    conn = sqlite3.connect(db_path)
+    absences = json.loads(conn.execute('SELECT plan_absences FROM settings WHERE id = 1').fetchone()[0])
+    archived = dict(conn.execute('SELECT id, archived FROM plan_file').fetchall())
+    proj = conn.execute('SELECT archived FROM plan_project').fetchone()[0]
+    pin_cols = {r[1] for r in conn.execute('PRAGMA table_info(plan_queue_entry)')}
+    conn.close()
+    assert absences == [{'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '22:00', 'end': '06:00'}]
+    assert archived == {1: 0, 2: 1}, 'fertig gedruckte wieder sichtbar, manuell ausgeblendete bleiben'
+    assert proj == 0 and 'pin_position' in pin_cols
+
+
 def test_backup_rotation_keeps_last_10(tmp_path):
     from utils.migrations import backup_sqlite
     db_path = str(tmp_path / 'x.db')

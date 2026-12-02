@@ -363,3 +363,81 @@ div:not(.section-disabled) {
     background-color: var(--accent);
     border-color: var(--accent);
 }
+
+/* Planer: fixierte Plates, Leerlauf, Wochenplan, AMS-Dialog */
+.plan-row-pinned {
+    background-color: rgba(var(--bs-primary-rgb), 0.07);
+}
+.plan-row-actions .btn {
+    padding: 0.1rem 0.4rem;
+}
+.plan-idle {
+    padding: 2px 10px;
+    border-left: 4px dotted var(--bs-border-color);
+    margin-left: 12px;
+}
+.ams-slot-empty input {
+    opacity: 0.45;
+}
+.plan-week-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+}
+.plan-week-day {
+    width: 1.8rem;
+    font-size: 0.75rem;
+    color: var(--bs-secondary-color);
+}
+.plan-week-bar, .plan-week-scale {
+    position: relative;
+    flex-grow: 1;
+    height: 12px;
+}
+.plan-week-bar {
+    background: rgba(var(--accent-rgb), 0.18);
+    border-radius: 3px;
+    overflow: hidden;
+}
+.plan-week-seg {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--bs-secondary-bg);
+    background: repeating-linear-gradient(45deg, var(--bs-secondary-color) 0 2px, var(--bs-secondary-bg) 2px 6px);
+    opacity: 0.8;
+}
+.plan-week-scale span {
+    position: absolute;
+    transform: translateX(-50%);
+    font-size: 0.65rem;
+    color: var(--bs-secondary-color);
+}
+
+/* Handy-Ansicht "Nächste Schritte" */
+.plan-todo {
+    max-width: 640px;
+}
+.plan-todo-n {
+    font-size: 1.8rem;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--bs-secondary-color);
+    min-width: 1.6ch;
+}
+.plan-todo-step.border-accent {
+    border: 2px solid var(--accent);
+}
+.plan-todo-checks .list-group-item {
+    padding: 0.6rem 0.75rem;
+}
+.plan-todo-checks input[type="checkbox"] {
+    width: 1.4em;
+    height: 1.4em;
+    flex-shrink: 0;
+}
+.plan-todo-checks label:has(input:checked) {
+    opacity: 0.5;
+    text-decoration: line-through;
+}

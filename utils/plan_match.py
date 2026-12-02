@@ -110,9 +110,20 @@ def optimal_assignment(cost):
     return [j if 0 <= j < m and cost[i][j] < BIG else -1 for i, j in enumerate(result)]
 
 
-def suggestions_for(filament, spools, unsure, limit=3, exclude_ids=()):
+def suggestion_key(d, spool, needed_g=0.0, sure=10.0):
+    """Sortierung für Vorschläge: Farbe (sicher passende gleichwertig), dann genug Rest,
+    angebrochene Spule mit Ort vor neuer/verpackter Spule, dann weniger Rest zuerst aufbrauchen."""
+    remaining = spool.get('remaining_weight') or 0
+    enough = needed_g <= 0 or remaining >= needed_g
+    has_location = bool(str(spool.get('location') or '').strip())
+    return (0.0 if d <= sure else round(d, 1), not enough, not has_location, bool(spool.get('verpackt')),
+            remaining if enough else -remaining, spool.get('id') or 0)
+
+
+def suggestions_for(filament, spools, unsure, limit=3, exclude_ids=(), sure=10.0):
     """Bis zu `limit` Spulen: Material passt, Farbe nah (ΔE ≤ unsure)."""
     key = material_key(filament.get('material'))
+    needed = filament.get('used_g') or 0.0
     out = []
     for s in spools:
         if s.get('archived') or s.get('id') in exclude_ids:
@@ -121,10 +132,10 @@ def suggestions_for(filament, spools, unsure, limit=3, exclude_ids=()):
             continue
         d = color_cost(filament.get('color'), s)
         if d <= unsure:
-            out.append((d, -(s.get('remaining_weight') or 0), s.get('id'), s))
-    out.sort(key=lambda t: (t[0], t[1], t[2]))
+            out.append((suggestion_key(d, s, needed, sure), d, s))
+    out.sort(key=lambda t: t[0])
     return [{'spool_id': s['id'], 'location': str(s.get('location') or ''), 'delta_e': round(d, 1)}
-            for d, _, _, s in out[:limit]]
+            for _, d, s in out[:limit]]
 
 
 def match_filaments(filaments, spools, locations, sure=10.0, unsure=25.0):
@@ -173,13 +184,13 @@ def match_filaments(filaments, spools, locations, sure=10.0, unsure=25.0):
                                     'location': str(best[1].get('location') or ''),
                                     'delta_e': round(best[0], 1), 'suggestions': []}
             else:
-                sugg = suggestions_for(f, active, unsure)
+                sugg = suggestions_for(f, active, unsure, sure=sure)
                 result[f['key']] = {'state': 'vorschlag' if sugg else 'keine', 'spool_id': None,
                                     'location': '', 'delta_e': None, 'suggestions': sugg}
         return result
 
     for f in filaments:
-        sugg = suggestions_for(f, active, unsure)
+        sugg = suggestions_for(f, active, unsure, sure=sure)
         result[f['key']] = {'state': 'vorschlag' if sugg else 'keine', 'spool_id': None,
                             'location': '', 'delta_e': None, 'suggestions': sugg}
     return result

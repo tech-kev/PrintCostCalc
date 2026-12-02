@@ -35,11 +35,16 @@ class Settings(db.Model):
     mqtt_enabled = db.Column(db.Boolean, default=False)
     plan_color_sure = db.Column(db.Float, default=10.0)      # ΔE2000 bis hier: sichere Zuordnung
     plan_color_unsure = db.Column(db.Float, default=25.0)    # ΔE2000 bis hier: unsichere Zuordnung
-    plan_mode = db.Column(db.String(20), default='wechsel')  # 'wechsel' | 'nacht'
+    plan_mode = db.Column(db.String(20), default='wechsel')  # 'wechsel' | 'nacht' (= Abwesenheiten nutzen)
+    # Alt (bis Migration 5): einziges Nachtfenster – ersetzt durch plan_absences
     plan_night_start = db.Column(db.String(5), default='22:00')
     plan_night_end = db.Column(db.String(5), default='07:00')
     plan_night_min_hours = db.Column(db.Float, default=6.0)
     plan_change_minutes = db.Column(db.Float, default=5.0)
+    # Wochenplan: [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': '23:30', 'end': '05:00'}]
+    plan_absences = db.Column(db.JSON, default=lambda: [
+        {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:00', 'end': '07:00'}])
+    plan_change_value_minutes = db.Column(db.Float, default=60.0)   # Leerlauf, den ein Spulenwechsel wert ist
     plan_timezone = db.Column(db.String(64), default='Europe/Berlin')
     plan_ams_source = db.Column(db.String(10), default='auto')   # 'auto' (MQTT, sonst manuell) | 'manuell'
 
@@ -197,6 +202,7 @@ class PlanFile(db.Model):
     printer_file_id = db.Column(db.Integer, db.ForeignKey('printer_file.id'), unique=True, nullable=False)
     project_id = db.Column(db.Integer, db.ForeignKey('plan_project.id'), nullable=True)
     priority = db.Column(db.String(10), nullable=True)          # None = Projekt-Priorität
+    # Manuell ausgeblendet (z. B. Kalibrierdateien). Gedruckte Dateien werden NICHT mehr automatisch archiviert.
     archived = db.Column(db.Boolean, default=False, nullable=False)
     on_printer = db.Column(db.Boolean, default=True, nullable=False)
     needs_reparse = db.Column(db.Boolean, default=False, nullable=False)
@@ -270,6 +276,7 @@ class PlanQueueEntry(db.Model):
     queue_id = db.Column(db.Integer, db.ForeignKey('plan_queue.id'), nullable=False)
     plate_id = db.Column(db.Integer, db.ForeignKey('plan_plate.id'), nullable=False)
     position = db.Column(db.Integer, default=0, nullable=False)
+    pin_position = db.Column(db.Integer, nullable=True)      # fest an Position (1-basiert), None = frei
     added_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     plate = db.relationship('PlanPlate')

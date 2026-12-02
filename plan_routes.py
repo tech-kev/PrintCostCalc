@@ -9,8 +9,8 @@ from models import (PLAN_PRIORITIES, PlanAmsSlot, PlanFile, PlanPlate, PlanPlate
 from utils import plan_store as store
 from utils import plan_view as view
 from utils.colors import color_name, norm_hex
-from utils.plan_match import color_cost, material_key
-from utils.spoolman import get_spools_cached
+from utils.plan_match import color_cost, material_key, suggestion_key, suggestions_for
+from utils.spoolman import get_spools_cached, needs_empty_reel, reel_summary
 
 logger = logging.getLogger(__name__)
 bp = Blueprint('plan', __name__)
@@ -44,6 +44,18 @@ def _spools():
     spools, err = get_spools_cached(s.spoolman_url)
     if err:
         err = f'{err} – die Druckplanung funktioniert weiter, Live-Werte fehlen.'
+    return spools, err
+
+
+def _spools_fresh():
+    """Spulen holen und weggefallene Zuordnungen (archivierte/gelöschte Spulen) neu berechnen."""
+    spools, err = _spools()
+    if spools and not err:
+        try:
+            store.refresh_stale_assignments(spools)
+        except Exception:
+            db.session.rollback()
+            logger.exception("Neuberechnung weggefallener Zuordnungen fehlgeschlagen")
     return spools, err
 
 
@@ -83,9 +95,8 @@ def overview():
     flt = request.args.get('filter', 'offen')
     if flt not in view.FILTERS:
         flt = 'offen'
-    archive = request.args.get('archiv') == '1'
-    data = view.overview(project_sel, flt, archive)
-    spools, spool_err = _spools()
+    spools, spool_err = _spools_fresh()
+    data = view.overview(project_sel, flt)
     ws = _worker_state()
     events = PlanPrintEvent.query.order_by(PlanPrintEvent.id.desc()).limit(5).all()
     open_plates = [p for p in view.available_plates()]
@@ -98,7 +109,7 @@ def overview():
         except ValueError:
             sel_project = None
     return render_template('plan_overview.html', settings=s, data=data, project_sel=project_sel,
-                           sel_project=sel_project, flt=flt, filters=view.FILTERS, archive=archive,
+                           sel_project=sel_project, flt=flt, filters=view.FILTERS,
                            spool_by_id=view.spool_map(spools), spool_err=spool_err, ws=ws,
                            events=events, stats_for=store.file_stats, forecast=forecast,
                            effective_priority=store.effective_priority,
@@ -109,7 +120,7 @@ def overview():
 @login_required
 def planner():
     s = store.settings()
-    spools, spool_err = _spools()
+    spools, spool_err = _spools_fresh()
     ws = _worker_state()
     try:
         data = view.build_planner(s, ws, spools, spool_err)
@@ -120,6 +131,20 @@ def planner():
     return render_template('plan_planner.html', settings=s, d=data, ws=ws, spools=spools,
                            spool_by_id=view.spool_map(spools), spool_err=spool_err, events=events,
                            plate_label=view.plate_label, effective_priority=store.effective_priority,
+                           to_local=lambda dt: view.to_local(dt, s))
+
+
+@bp.route('/plan/jetzt')
+@login_required
+def todo():
+    """Handy-Ansicht: laufender Druck und die nächsten Schritte als Checkliste."""
+    s = store.settings()
+    spools, spool_err = _spools_fresh()
+    ws = _worker_state()
+    data = view.build_planner(s, ws, spools, spool_err)
+    events = PlanPrintEvent.query.order_by(PlanPrintEvent.id.desc()).limit(5).all()
+    return render_template('plan_todo.html', settings=s, d=data, ws=ws, spool_err=spool_err, events=events,
+                           spool_by_id=view.spool_map(spools), plate_label=view.plate_label,
                            to_local=lambda dt: view.to_local(dt, s))
 
 
@@ -267,14 +292,52 @@ def file_rematch(fid):
 @login_required
 def plate_update(pid):
     p = db.session.get(PlanPlate, pid) or abort(404)
-    status = _json().get('status')
-    if status not in ('offen', 'gedruckt', 'abgebrochen'):
+    d = _json()
+    status = d.get('status')
+    if status not in ('offen', 'druckt', 'gedruckt', 'abgebrochen'):
         return jsonify({'error': 'Ungültiger Status'}), 400
+    if status == 'druckt':
+        # Manuell gestartet (z. B. ohne MQTT): andere "druckt" beenden
+        for other in PlanPlate.query.filter(PlanPlate.status == 'druckt', PlanPlate.id != p.id).all():
+            store.set_plate_status(other, 'gedruckt')
     store.set_plate_status(p, status)
-    if status == 'offen' and p.file.archived:
-        p.file.archived = False
+    if status == 'druckt' and d.get('ams_after') is not None:
+        _ams_apply_keys(d.get('ams_after'))
+    store.get_queue().updated_at = store.utcnow()
     db.session.commit()
-    return jsonify({'status': 'ok', 'archived': p.file.archived})
+    return jsonify({'status': 'ok'})
+
+
+def _ams_apply_keys(keys):
+    """AMS-Belegung nach einem Schritt (Ressourcen-Schlüssel) als manuellen Stand übernehmen –
+    nur wenn der Planer mit manuellem AMS arbeitet (mit MQTT kommt die Belegung vom Drucker)."""
+    s = store.settings()
+    ws = _worker_state()
+    if s.plan_ams_source != 'manuell' and (ws.printer_state or {}).get('ams_slots'):
+        return
+    spools, _ = _spools()
+    by_id = view.spool_map(spools)
+    slots = store.ams_manual_slots()
+    for i, key in enumerate((keys or [])[:4]):
+        slot = slots[i]
+        if isinstance(key, str) and key.startswith('unknown:'):
+            continue
+        if not key:
+            slot.state, slot.spoolman_spool_id, slot.material, slot.color = 'leer', None, '', ''
+        elif key.startswith('spool:'):
+            sid = int(key.split(':')[1])
+            sp = by_id.get(sid) or {}
+            cols = sp.get('colors') or []
+            slot.state, slot.spoolman_spool_id = 'belegt', sid
+            slot.material = sp.get('material') or ''
+            slot.color = cols[0] if cols else ''
+        elif key.startswith('mat:'):
+            _, mat, col = key.split(':', 2)
+            slot.state, slot.spoolman_spool_id = 'belegt', None
+            slot.material, slot.color = mat, '' if col == '------' else col
+        slot.updated_at = store.utcnow()
+    s.plan_ams_source = 'manuell'
+
 
 
 # ── Zuordnung ────────────────────────────────────────────────────────────
@@ -288,7 +351,19 @@ def _spool_row(sp, filament=None):
         'material': sp.get('material') or '', 'colors': sp.get('colors') or [],
         'remaining': sp.get('remaining_weight'), 'delta_e': d,
         'material_ok': filament is None or material_key(sp.get('material')) == material_key(filament.material),
+        'refill': sp.get('refill'), 'verpackt': sp.get('verpackt'),
+        'needs_reel': needs_empty_reel(sp), 'reel_type': sp.get('reel_type'),
     }
+
+
+def _open_plan_spool_ids(exclude_filament_id=None):
+    """Spulen, die offenen Plates zugeordnet sind (für den Leerspulen-Bedarf)."""
+    q = (db.session.query(PlanPlateFilament.spoolman_spool_id).join(PlanPlate).join(PlanFile)
+         .filter(PlanPlate.status.in_(store.OPEN_STATES), PlanFile.archived.is_(False),
+                 PlanPlateFilament.spoolman_spool_id.isnot(None)))
+    if exclude_filament_id is not None:
+        q = q.filter(PlanPlateFilament.id != exclude_filament_id)
+    return [row[0] for row in q.all()]
 
 
 @bp.route('/api/plan/filaments/<int:fid>')
@@ -296,11 +371,20 @@ def _spool_row(sp, filament=None):
 def filament_detail(fid):
     f = db.session.get(PlanPlateFilament, fid) or abort(404)
     spools, err = _spools()
+    s = store.settings()
+    sure, unsure = s.plan_color_sure or 10.0, s.plan_color_unsure or 25.0
     by_id = view.spool_map(spools)
     live = by_id.get(f.spoolman_spool_id)
-    rows = [_spool_row(sp, f) for sp in spools if not sp.get('archived')]
-    rows.sort(key=lambda r: (not r['material_ok'], r['delta_e'] if r['delta_e'] is not None else 999,
-                             r['location'], r['id']))
+    active = [sp for sp in spools if not sp.get('archived')]
+    rows = [_spool_row(sp, f) for sp in active]
+    order = {sp['id']: suggestion_key(color_cost(f.color, sp), sp, f.used_g or 0, sure) for sp in active}
+    rows.sort(key=lambda r: (not r['material_ok'], order[r['id']]))
+    # Vorschläge live berechnen (die beim Einlesen gespeicherten können veraltet sein)
+    sugg = suggestions_for({'material': f.material, 'color': f.color, 'used_g': f.used_g}, active, unsure,
+                           sure=sure)
+    siblings = [{'slicer_id': o.slicer_filament_id, 'color': o.color, 'used_g': o.used_g}
+                for o in f.plate.filaments
+                if o.id != f.id and o.spoolman_spool_id and o.spoolman_spool_id == f.spoolman_spool_id]
     from utils.spoolman import spool_snapshot
     return jsonify({
         'id': f.id,
@@ -312,17 +396,21 @@ def filament_detail(fid):
         'match_state': f.match_state, 'match_label': MATCH_LABELS.get(f.match_state, ('', '', ''))[0],
         'delta_e': f.match_delta_e,
         'spool_id': f.spoolman_spool_id, 'location': f.spool_location,
-        'suggestions': [dict(s, **({'name': by_id[s['spool_id']]['name'], 'colors': by_id[s['spool_id']].get('colors'),
-                                    'remaining': by_id[s['spool_id']].get('remaining_weight')}
-                                   if s.get('spool_id') in by_id else {}))
-                        for s in (f.suggestions or [])],
+        'spool_gone': bool(f.spoolman_spool_id and (live is None or live.get('archived'))),
+        'siblings': siblings,
+        'suggestions': [dict(x, name=by_id[x['spool_id']]['name'], colors=by_id[x['spool_id']].get('colors'),
+                             remaining=by_id[x['spool_id']].get('remaining_weight'),
+                             refill=by_id[x['spool_id']].get('refill'),
+                             needs_reel=needs_empty_reel(by_id[x['spool_id']]))
+                        for x in sugg],
         'snapshot_assign': f.snapshot_assign,
         'snapshot_start': f.snapshot_start,
         'live': spool_snapshot(live) if live else None,
         'spools': rows,
+        'reels': reel_summary(spools, _open_plan_spool_ids(exclude_filament_id=f.id)) if spools else None,
         'spoolman_error': err,
-        'sure': store.settings().plan_color_sure,
-        'unsure': store.settings().plan_color_unsure,
+        'sure': sure,
+        'unsure': unsure,
     })
 
 
@@ -364,6 +452,14 @@ def queue_action():
         else:
             sel = [p for p in plates if p.file.project_id == int(pid)]
         n = store.queue_add([p.id for p in sel])
+    elif action == 'pin':
+        pos = d.get('position')
+        n = int(store.queue_set_pin(int(d.get('plate_id')), int(pos) if pos not in (None, '') else None))
+    elif action == 'pin_move':
+        e = next((x for x in store.get_queue().entries if x.plate_id == int(d.get('plate_id'))), None)
+        if e is None or not e.pin_position:
+            return jsonify({'error': 'Plate ist nicht fixiert'}), 400
+        n = int(store.queue_set_pin(e.plate_id, max(1, e.pin_position + (-1 if d.get('dir') == 'up' else 1))))
     elif action == 'clear_done':
         q = store.get_queue()
         n = store.queue_remove([e.plate_id for e in q.entries if e.plate and e.plate.status == 'gedruckt'])
