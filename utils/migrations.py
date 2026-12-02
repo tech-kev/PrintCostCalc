@@ -183,6 +183,24 @@ def _m006_mengen_zweitspule(conn):
     conn.execute(text('ALTER TABLE plan_queue_entry_new RENAME TO plan_queue_entry'))
 
 
+def _m007_zweitspule_zentral(conn):
+    """Zweitspulen pro Filament → zentrale Nachfüllspule je Spule (plan_replacements)."""
+    import json
+    rows = conn.execute(text('SELECT spoolman_spool_id, backup_spool_id FROM plan_plate_filament '
+                             'WHERE backup_spool_id IS NOT NULL AND spoolman_spool_id IS NOT NULL '
+                             'ORDER BY id')).fetchall()
+    for sid, current in conn.execute(text('SELECT id, plan_replacements FROM settings')).fetchall():
+        try:
+            data = json.loads(current) if isinstance(current, str) else dict(current or {})
+        except ValueError:
+            data = {}
+        for spool, backup in rows:
+            data.setdefault(str(spool), int(backup))
+        conn.execute(text('UPDATE settings SET plan_replacements = :d WHERE id = :id'),
+                     {'d': json.dumps(data), 'id': sid})
+    conn.execute(text('UPDATE plan_plate_filament SET backup_spool_id = NULL'))
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -190,6 +208,7 @@ MIGRATIONS = [
     (4, 'Druckplanung: Zähler für Einlese-Versuche', _m004_parse_attempts),
     (5, 'Druckplanung: Abwesenheiten, fixierte Positionen, kein Auto-Archiv', _m005_planung_feedback),
     (6, 'Druckplanung: Anzahl/Ausschuss/Kommentar, Zweitspule, Wechselspulen, Plan pro Exemplar', _m006_mengen_zweitspule),
+    (7, 'Druckplanung: Zweitspule zentral als Nachfüllspule je Spule', _m007_zweitspule_zentral),
 ]
 
 

@@ -250,21 +250,16 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     for e in open_entries:
         plate = e.plate
         copy_no[plate.id] = copy_no.get(plate.id, (plate.printed_count or 0) + (1 if plate.status == 'druckt' else 0)) + 1
-        res_keys, grams, backups = [], {}, {}
+        res_keys, grams = [], {}
         for f in plate.filaments:
             key = res(store.filament_resource_key(f))
             if key not in res_keys:
                 res_keys.append(key)
             grams[key] = grams.get(key, 0.0) + (f.used_g or 0.0)
-            bkey = store.filament_backup_key(f)
-            if bkey:
-                backups.setdefault(key, res(bkey))
-                if bkey not in res_keys:
-                    res_keys.append(bkey)
         items.append(Item(id=e.id, label=_copy_label(plate, copy_no[plate.id]), duration_s=plate.print_seconds,
                           resources=res_keys, grams=grams, priority=store.effective_priority(plate.file),
                           meta={'plate': plate, 'entry': e, 'project': plate.file.project},
-                          pin=(e.pin_position - 1) if e.pin_position else None, backups=backups))
+                          pin=(e.pin_position - 1) if e.pin_position else None))
 
     # Spulen, die Plates im Plan brauchen (nur liegen im AMS zählt nicht) – nicht als Ersatz verwenden
     needed_spool_ids = {r.get('spool_id') for r in resources.values() if r.get('spool_id')}
@@ -296,10 +291,6 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     )
     unsure = settings.plan_color_unsure or 25.0
     overrides = store.replacement_overrides()
-    backup_of = {}
-    for it in items:
-        for prim, back in (it.backups or {}).items():
-            backup_of.setdefault(prim, back)
 
     def replacement_for(key, needed_g):
         info = resources.get(key) or {}
@@ -307,12 +298,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         if not sp:
             return None
         fixed = spool_by_id.get(overrides.get(sp['id']))
-        partner = (resources.get(backup_of.get(key)) or {}).get('spool')
         if fixed and not fixed.get('archived'):
-            rep = fixed
-        elif partner and not partner.get('archived'):
-            # Die Zweitspule liegt ohnehin im AMS – sie ist auch für die übrigen Drucke der Ersatz
-            rep = partner
+            rep = fixed           # zentral festgelegte Nachfüllspule
         else:
             from utils.plan_match import find_replacement
             rep = find_replacement(sp, needed_g, spools, unsure=unsure, exclude_ids=needed_spool_ids)

@@ -221,7 +221,8 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Jede Zuordnung ist per Klick auf den Farbpunkt korrigierbar. Die Auswahl zeigt nur Spulen mit passendem Material (andere per Schalter) und markiert Refills (SpoolDesk-Feld `refill`). Für Refills ohne Nummer zeigt der Dialog, ob noch eine freie Leerspule des passenden Typs (Standard bzw. ABS/ASA, Logik wie [SpoolDesk](https://github.com/tech-kev/spooldesk)) da ist. Vorschläge bevorzugen angebrochene Spulen mit Ort und genug Rest.
 - Wird eine zugeordnete Spule in Spoolman archiviert oder gelöscht, ordnet PrintCostCalc das Filament über die Orte im Dateinamen neu zu. Klappt das nicht, bleibt es offen und wird manuell zugeordnet.
 - Nutzen zwei Slicer-Farbslots dieselbe Spule, erklärt das der Hover-Text des Farbpunkts.
-- **Zweitspule:** Pro Filament lässt sich eine zweite Spule festlegen. Beide liegen dann gleichzeitig im AMS (Auto-Nachfüllen), was die erste nicht mehr hat, rechnet der Planer der zweiten an.
+- **Nachfüllspule (zentral je Spule):** Im Zuordnungsdialog oder im Hinweis „reicht nicht“ legst du fest, welche Spule nachfüllt (sonst sucht der Planer automatisch). Reicht eine Spule nicht, kommt die Nachfüllspule in dem Druck, in dem die alte leer wird, mit ins AMS (Auto-Nachfüllen) – die alte wird aufgebraucht, danach plant der Planer nur noch mit der neuen. Der Farbpunkt zeigt sie als „25 +29“.
+- Spulennamen enthalten den Hersteller (z. B. „Ort 82 (Bambu Lab Black PLA)“).
 - Die Spulensuche findet Ort, Spoolman-ID (`#12`), Name, Hersteller, Material, Farbe und „refill“ – jedes Suchwort am Wortanfang („29“ findet Ort 29, nicht „1290 g“).
 - Bezeichnungen kommen aus Spoolman (z. B. „Ort 53 (Matte Latte Brown PLA)“).
 - Beim Zuordnen und beim Druckstart wird eine Momentaufnahme der Spule gespeichert und neben den Live-Werten aus Spoolman angezeigt (Abweichungen markiert).
@@ -236,7 +237,7 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - **Keine Wechsel vor einer Abwesenheit** (Option je Abwesenheit, z. B. morgens vor der Arbeit): Der Planer legt die Spule schon vorher ein (z. B. am Vorabend, wenn der Slot frei ist) oder wählt eine andere Reihenfolge. Geht das nicht sinnvoll, wechselt er trotzdem – mit Hinweis.
 - **Fixieren:** Per Pin-Knopf (in der Liste oder im Ablauf) bleibt ein Druck fest an seiner Position (mit ↑/↓ verschiebbar); der Planer sortiert nur den Rest.
 - Plates mit Anzahl > 1 stehen einmal pro offenem Exemplar im Plan (1/10, 2/10 …) und lassen sich einzeln fixieren oder entfernen.
-- Reicht eine Spule nicht, ist die **Wechselspule** im Hinweis wählbar (sonst automatisch; eine Zweitspule wird bevorzugt).
+- Reicht eine Spule nicht, ist die **Nachfüllspule** im Hinweis wählbar (sonst automatisch). Bleiben weniger als 2 g übrig oder ist kein Slot für beide frei, wird stattdessen vor dem Druck getauscht.
 - Alle auswählen / abwählen; „Hinzufügen“ und „Entfernen“ sind nur mit Auswahl aktiv. Projektzugehörigkeit steht an jedem Druck.
 - Ausgabe als Schrittliste: Vorschaubild, Dauer, voraussichtlicher Start/Ende, AMS-Aktion („Ort 4 (Orange PLA) raus, Ort 6 (Lila PLA) rein“), AMS-Belegung danach und eine Begründung pro Schritt. Reicht eine Spule nicht, plant der Planer den Wechsel auf die Ersatzspule ein.
 - Startzustand des AMS kommt per MQTT vom Drucker oder wird manuell gesetzt (4 Slots: Spule – Material und Farbe kommen dann aus Spoolman – oder Material + Farbe).

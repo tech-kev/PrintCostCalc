@@ -65,9 +65,18 @@ def _spools_fresh():
     return spools, err
 
 
+def _refill_for(spool_id):
+    """Zentral festgelegte Nachfüllspule (pro Anfrage einmal geladen)."""
+    cache = request.environ.setdefault('pcc.refills', None)
+    if cache is None:
+        cache = request.environ['pcc.refills'] = store.replacement_overrides()
+    return cache.get(spool_id)
+
+
 @bp.app_context_processor
 def _plan_helpers():
     return {
+        'refill_for': _refill_for,
         'MATCH_LABELS': MATCH_LABELS, 'STATUS_LABELS': STATUS_LABELS,
         'PRIORITY_LABELS': PRIORITY_LABELS, 'PROJECT_STATUS': PROJECT_STATUS,
     }
@@ -453,7 +462,12 @@ def filament_detail(fid):
         'match_state': f.match_state, 'match_label': MATCH_LABELS.get(f.match_state, ('', '', ''))[0],
         'delta_e': f.match_delta_e,
         'spool_id': f.spoolman_spool_id, 'location': f.spool_location,
-        'backup_spool_id': f.backup_spool_id,
+        # Zentrale Nachfüllspule der zugeordneten Spule (gilt für alle Drucke mit dieser Spule)
+        'refill_for': ({'spool_id': f.spoolman_spool_id,
+                        'label': store.resource_info(f'spool:{f.spoolman_spool_id}', by_id)['label'],
+                        'current': store.replacement_overrides().get(f.spoolman_spool_id),
+                        'candidates': view.replacement_candidates(live, spools, unsure)}
+                       if live and not live.get('archived') else None),
         'spool_gone': bool(f.spoolman_spool_id and (live is None or live.get('archived'))),
         'siblings': siblings,
         'suggestions': [dict(x, name=by_id[x['spool_id']]['name'], colors=by_id[x['spool_id']].get('colors'),
@@ -487,8 +501,6 @@ def filament_assign(fid):
             return jsonify({'error': err or 'Spule nicht gefunden'}), 404
         if int(spool_id) != f.spoolman_spool_id or f.match_state != 'manuell':
             store.assign_spool(f, sp)
-        if 'backup_spool_id' in d:
-            store.set_backup_spool(f, d.get('backup_spool_id') or None)
     store.get_queue().updated_at = store.utcnow()
     db.session.commit()
     return jsonify({'status': 'ok', 'match_state': f.match_state})

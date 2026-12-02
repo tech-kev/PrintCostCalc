@@ -238,7 +238,9 @@ def test_plate_with_five_spools_is_not_plannable():
     assert r['order'] == ['ok']
 
 
-def test_spool_runs_out_replacement_is_planned():
+def test_spool_runs_out_refill_spool_joins_and_old_one_is_used_up():
+    """Gelb hat 25 g, 4 Drucke à 10 g: In Schritt 3 liegen Gelb (5 g Rest) und Gelb27 gemeinsam im AMS,
+    die alte Spule wird aufgebraucht, danach nur noch Gelb27."""
     res = dict(RES)
     res['Gelb'] = dict(res['Gelb'], remaining=25)
     items = [it('G1', 'Gelb', grams=10), it('G2', 'Gelb', grams=10), it('G3', 'Gelb', grams=10), it('G4', 'Gelb', grams=10)]
@@ -250,20 +252,32 @@ def test_spool_runs_out_replacement_is_planned():
 
     r = plan(items, res, [None] * 4, Config(now=NOW), base_order=[x.id for x in items], replacement_for=repl)
     w = r['warnings'][0]
-    assert w['text'] == 'Ort 2 (Gelb) reicht nur bis Schritt 2 → vor Schritt 3 Ort 27 (Gelb) einlegen'
-    assert calls == [('Gelb', 20)]
-    s3 = r['steps'][2]
-    assert ins_of(s3) == ['Gelb27']
-    assert any('als Ersatz' in x for x in s3['reasons'])
+    assert w['joined'] and w['text'].startswith('Ort 2 (Gelb) reicht in Schritt 3 nur noch für ca. 5 g → '
+                                                 'Ort 27 (Gelb) kommt als Nachfüllspule dazu ins AMS')
+    assert calls == [('Gelb', 15)]
+    s3, s4 = r['steps'][2], r['steps'][3]
+    assert ins_of(s3) == ['Gelb27'] and {'Gelb', 'Gelb27'} <= set(s3['ams_after'])
+    assert any('als Nachfüllspule zu' in x for x in s3['reasons'])
+    assert 'Gelb' not in s4['need'] and 'Gelb27' in s4['need']
     grams = {g['resource']: g['needed'] for g in r['totals']['grams']}
-    assert grams == {'Gelb': 20, 'Gelb27': 20}
+    assert grams == {'Gelb': 25, 'Gelb27': 15}
+
+
+def test_spool_almost_empty_is_swapped_not_joined():
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=21)
+    items = [it('G1', 'Gelb', grams=10), it('G2', 'Gelb', grams=10), it('G3', 'Gelb', grams=10)]
+    r = plan(items, res, [None] * 4, Config(now=NOW), base_order=['G1', 'G2', 'G3'],
+             replacement_for=lambda k, n: ('Gelb27', {'label': 'Ort 27 (Gelb)', 'remaining': 1000}))
+    w = r['warnings'][0]
+    assert not w['joined'] and w['text'] == 'Ort 2 (Gelb) reicht nur bis Schritt 2 → vor Schritt 3 Ort 27 (Gelb) einlegen'
 
 
 def test_spool_runs_out_without_replacement_warns():
     res = dict(RES)
     res['Rot'] = dict(res['Rot'], remaining=5)
     r = plan([it('A', 'Rot', grams=10)], res, [None] * 4, Config(now=NOW), replacement_for=lambda k, n: None)
-    assert 'keine Ersatzspule' in r['warnings'][0]['text']
+    assert 'keine Nachfüllspule' in r['warnings'][0]['text']
     assert r['totals']['grams'][0]['ok'] is False
 
 
@@ -345,25 +359,6 @@ def test_no_change_before_work_falls_back_with_warning():
     s1 = r['steps'][1]
     assert ins_of(s1) == ['Blau']
     assert any('Spulenwechsel direkt vor Arbeit' in w for w in s1['warnings'])
-
-
-# ── Zweitspule (Auto-Nachfüllen) ─────────────────────────────────────────
-
-def test_backup_spool_is_loaded_together_and_takes_the_rest():
-    res = dict(RES)
-    res['Rot'] = dict(res['Rot'], remaining=25)
-    res['Blau'] = dict(res['Blau'], remaining=1000)
-    a = it('A', 'Rot', grams=10)
-    b = Item(id='B', label='B', duration_s=3600, resources=['Rot', 'Blau'], grams={'Rot': 50},
-             backups={'Rot': 'Blau'})
-    r = plan([a, b], res, [None] * 4, Config(now=NOW), base_order=['A', 'B'],
-             replacement_for=lambda k, n: pytest.fail('keine Ersatzspule nötig'))
-    assert not r['warnings']
-    grams = {g['resource']: g['needed'] for g in r['totals']['grams']}
-    assert grams == {'Rot': 25, 'Blau': 35}
-    step_b = next(s for s in r['steps'] if s['id'] == 'B')
-    assert {'Rot', 'Blau'} <= set(step_b['ams_after'])
-    assert any('als Zweitspule' in x for x in step_b['reasons'])
 
 
 def test_change_just_before_work_start_counts_as_morning_change():

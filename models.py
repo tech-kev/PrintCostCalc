@@ -45,7 +45,8 @@ class Settings(db.Model):
     plan_absences = db.Column(db.JSON, default=lambda: [
         {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:00', 'end': '07:00'}])
     plan_change_value_minutes = db.Column(db.Float, default=60.0)   # Leerlauf, den ein Spulenwechsel wert ist
-    # Manuell festgelegte Wechselspulen: {"<spool_id>": <ersatz_spool_id>}
+    # Zentral festgelegte Nachfüllspulen: {"<spool_id>": <nachfüll_spool_id>} – reicht die Spule nicht,
+    # kommt die Nachfüllspule dazu ins AMS (Auto-Nachfüllen) und übernimmt danach
     plan_replacements = db.Column(db.JSON, default=dict)
     plan_timezone = db.Column(db.String(64), default='Europe/Berlin')
     plan_ams_source = db.Column(db.String(10), default='auto')   # 'auto' (MQTT, sonst manuell) | 'manuell'
@@ -259,7 +260,7 @@ class PlanPlateFilament(db.Model):
     # Zuordnung zur Spule
     spool_location = db.Column(db.String(64), default='')
     spoolman_spool_id = db.Column(db.Integer, nullable=True)
-    # Zweitspule: liegt zusammen mit der Hauptspule im AMS (Auto-Nachfüllen, wenn die erste leer ist)
+    # Veraltet (nur Migration 6/7): Zweitspule pro Filament – jetzt zentral in Settings.plan_replacements
     backup_spool_id = db.Column(db.Integer, nullable=True)
     match_state = db.Column(db.String(16), default='keine', nullable=False)
     match_delta_e = db.Column(db.Float, nullable=True)

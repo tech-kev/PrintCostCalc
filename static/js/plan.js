@@ -214,6 +214,7 @@
     var currentFil = null;
     var chosenSpool = null;
     var currentSpool = null;
+    var refillChanged = false;
 
     document.addEventListener('click', function (e) {
         var chip = e.target.closest('[data-filament-id]');
@@ -354,15 +355,17 @@
                     '</button>';
             });
             html += '</div><div id="reelPickInfo" class="small mt-2"></div>';
-            var same = d.spools.filter(function (s) { return s.material_ok && s.id !== d.spool_id; });
-            if (d.spool_id) {
-                html += '<h6 class="mt-3 mb-1">Zweitspule <small class="text-body-secondary fw-normal">– liegt zusammen mit der ersten im AMS, ' +
-                    'der Drucker füllt automatisch nach, wenn sie leer ist</small></h6>' +
-                    '<select class="form-select form-select-sm" id="backupSpool"><option value="">– keine –</option>' +
-                    same.map(function (s) {
-                        return '<option value="' + s.id + '"' + (s.id === d.backup_spool_id ? ' selected' : '') + '>' +
-                            esc((s.location || '–') + ' · ' + s.name + ' · ' + fmtG(s.remaining) + (s.delta_e !== null ? ' · ΔE ' + s.delta_e : '')) + '</option>';
-                    }).join('') + '</select>';
+            if (d.refill_for) {
+                var rf = d.refill_for;
+                html += '<h6 class="mt-3 mb-1">Nachfüllspule für ' + esc(rf.label) + '</h6>' +
+                    '<div class="form-text mt-0 mb-1">Gilt für alle Drucke mit dieser Spule: Reicht sie nicht, kommt die Nachfüllspule im ' +
+                    'betroffenen Druck mit ins AMS (Auto-Nachfüllen) – so wird die Spule aufgebraucht. Danach plant der Planer nur noch mit der neuen.</div>' +
+                    '<select class="form-select form-select-sm" id="refillSpool" data-spool-id="' + rf.spool_id + '">' +
+                    '<option value="">automatisch (passende Spule suchen)</option>' +
+                    rf.candidates.map(function (c) {
+                        return '<option value="' + c.id + '"' + (c.id === rf.current ? ' selected' : '') + '>' +
+                            esc(c.label + ' · ' + fmtG(c.remaining)) + '</option>';
+                    }).join('') + '</select><div class="small mt-1" id="refillSaved"></div>';
             }
             if (!d.spools.length) html += '<div class="text-body-secondary small">Keine Spulen aus Spoolman verfügbar.</div>';
             html += snapshotTable(d);
@@ -385,14 +388,24 @@
             filter.addEventListener('input', applyFilter);
             if (all) all.addEventListener('change', applyFilter);
             currentSpool = d.spool_id;
-            var backup = document.getElementById('backupSpool');
-            if (backup) backup.addEventListener('change', function () { document.getElementById('filamentSave').disabled = false; });
+            var refill = document.getElementById('refillSpool');
+            if (refill) refill.addEventListener('change', function () {
+                api('/api/plan/replacement', 'POST', {
+                    spool_id: parseInt(refill.dataset.spoolId, 10),
+                    replacement_id: refill.value ? parseInt(refill.value, 10) : null
+                }).then(function () {
+                    refillChanged = true;
+                    document.getElementById('refillSaved').innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> gespeichert</span>';
+                }).catch(fail);
+            });
         }).catch(function (err) {
             body.innerHTML = '<div class="alert alert-danger">' + esc(err.message) + '</div>';
         });
     }
 
     if (filModalEl) {
+        // Nachfüllspule geändert → Seite nach dem Schließen neu laden (Plan rechnet neu)
+        filModalEl.addEventListener('hidden.bs.modal', function () { if (refillChanged) reload(); });
         filModalEl.addEventListener('click', function (e) {
             var b = e.target.closest('[data-pick-spool]');
             if (!b) return;
@@ -404,12 +417,9 @@
             document.getElementById('filamentSave').disabled = false;
         });
         document.getElementById('filamentSave').addEventListener('click', function () {
-            var spool = chosenSpool || currentSpool;
-            if (!spool) return;
-            var body = { spool_id: parseInt(spool, 10) };
-            var backup = document.getElementById('backupSpool');
-            if (backup) body.backup_spool_id = backup.value ? parseInt(backup.value, 10) : null;
-            api('/api/plan/filaments/' + currentFil + '/assign', 'POST', body).then(reload).catch(fail);
+            if (!chosenSpool) return;
+            api('/api/plan/filaments/' + currentFil + '/assign', 'POST', { spool_id: parseInt(chosenSpool, 10) })
+                .then(reload).catch(fail);
         });
         document.getElementById('filamentUnassign').addEventListener('click', function () {
             api('/api/plan/filaments/' + currentFil + '/assign', 'POST', { spool_id: null }).then(reload).catch(fail);
