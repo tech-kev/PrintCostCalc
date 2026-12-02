@@ -116,10 +116,15 @@ def _m003_druckplanung(conn):
         'WHERE NOT EXISTS (SELECT 1 FROM plan_file x WHERE x.printer_file_id = pf.id)'))
 
 
+def _m004_parse_attempts(conn):
+    add_column_if_missing(conn, 'plan_file', 'parse_attempts', 'INTEGER DEFAULT 0 NOT NULL')
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
     (3, 'Druckplanung: Tabellen, Einstellungen, bestehende Dateien übernehmen', _m003_druckplanung),
+    (4, 'Druckplanung: Zähler für Einlese-Versuche', _m004_parse_attempts),
 ]
 
 

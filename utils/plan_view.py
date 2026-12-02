@@ -202,7 +202,7 @@ def build_planner(settings, worker_state, spools, spool_err):
             grams[key] = grams.get(key, 0.0) + (f.used_g or 0.0)
         items.append(Item(id=plate.id, label=plate_label(plate), duration_s=plate.print_seconds,
                           resources=res_keys, grams=grams, priority=store.effective_priority(plate.file),
-                          preview=plate.preview_image, meta={'plate': plate}))
+                          meta={'plate': plate}))
 
     init_keys, trays, ams_source = initial_ams(settings, worker_state, resources, spool_by_id)
 

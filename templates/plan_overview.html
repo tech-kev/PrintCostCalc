@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge with context %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, plate_img with context %}
 {% block title %}Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -162,8 +162,8 @@
                         {% endif %}
                         {% for plate in pf.plates %}
                         <div class="plan-plate d-flex gap-2 py-2">
-                            {% if plate.preview_image %}
-                            <img src="data:image/png;base64,{{ plate.preview_image }}" class="plan-thumb" alt="Plate {{ plate.plate_index }}" loading="lazy">
+                            {% if plate.has_preview %}
+                            {{ plate_img(plate) }}
                             {% else %}
                             <div class="plan-thumb d-flex align-items-center justify-content-center text-body-secondary"><i class="bi bi-box fs-3"></i></div>
                             {% endif %}

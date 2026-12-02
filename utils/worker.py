@@ -90,7 +90,7 @@ class BackgroundWorker:
     """Ein Thread, der die Sperre anfordert und – falls er sie hält – arbeitet."""
 
     def __init__(self, app, process_name='app', lock_retry=None, sync_interval=None,
-                 first_sync_delay=None, poll=None):
+                 first_sync_delay=None, poll=None, start_delay=0.0):
         from utils.locks import FileLock
         self.app = app
         self.process_name = process_name
@@ -99,6 +99,7 @@ class BackgroundWorker:
         self.sync_interval = sync_interval if sync_interval is not None else _env_float('PCC_SYNC_INTERVAL', SYNC_INTERVAL_SECONDS)
         self.first_sync_delay = first_sync_delay if first_sync_delay is not None else _env_float('PCC_FIRST_SYNC_DELAY', FIRST_SYNC_DELAY_SECONDS)
         self.poll = poll if poll is not None else POLL_SECONDS
+        self.start_delay = start_delay
         self._stop = threading.Event()
         self._thread = None
         self.mqtt = None
@@ -119,6 +120,8 @@ class BackgroundWorker:
 
     def run(self):
         logged_wait = False
+        if self.start_delay and self._stop.wait(self.start_delay):
+            return
         while not self._stop.is_set():
             if self.lock.acquire(blocking=False):
                 try:
@@ -232,7 +235,14 @@ def start_worker_thread(app, process_name='app'):
     with _started_lock:
         if _started is not None:
             return _started
-        _started = BackgroundWorker(app, process_name=process_name)
+        # Unter systemd (Installer) gibt es zusätzlich printsync.service. Der Web-Prozess lässt
+        # diesem dann den Vortritt, damit Probleme im Worker (z. B. beim Einlesen großer Dateien)
+        # nicht die Weboberfläche treffen. Fällt printsync aus, übernimmt der Web-Prozess.
+        delay = 0.0
+        if process_name == 'web':
+            default = 20.0 if os.environ.get('INVOCATION_ID') else 0.0
+            delay = _env_float('PCC_WEB_WORKER_DELAY', default)
+        _started = BackgroundWorker(app, process_name=process_name, start_delay=delay)
         _started.start()
         return _started
 

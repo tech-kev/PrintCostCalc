@@ -123,6 +123,24 @@ def planner():
                            to_local=lambda dt: view.to_local(dt, s))
 
 
+@bp.route('/plan/vorschau/<int:plate_id>.png')
+@login_required
+def preview(plate_id):
+    """Vorschaubild einer Plate (statt Base64 in jeder Seite; vom Browser gecacht)."""
+    import base64
+    from io import BytesIO
+    from flask import send_file
+    plate = db.session.get(PlanPlate, plate_id) or abort(404)
+    if not plate.preview_image:
+        abort(404)
+    try:
+        data = base64.b64decode(plate.preview_image)
+    except ValueError:
+        abort(404)
+    # Die URL enthält den Einlese-Zeitpunkt (?v=…), daher darf lange gecacht werden
+    return send_file(BytesIO(data), mimetype='image/png', max_age=30 * 86400)
+
+
 # ── Projekte ─────────────────────────────────────────────────────────────
 
 def _json():
@@ -217,6 +235,7 @@ def file_reparse(fid):
     from utils.worker import request_sync
     f = db.session.get(PlanFile, fid) or abort(404)
     f.needs_reparse = True
+    f.parse_attempts = 0
     db.session.commit()
     request_sync()
     return jsonify({'status': 'ok', 'message': 'Neu einlesen angefordert – läuft beim nächsten Sync (wenige Sekunden).'})
@@ -226,7 +245,7 @@ def file_reparse(fid):
 @login_required
 def reparse_all():
     from utils.worker import request_sync
-    n = PlanFile.query.update({PlanFile.needs_reparse: True})
+    n = PlanFile.query.update({PlanFile.needs_reparse: True, PlanFile.parse_attempts: 0})
     db.session.commit()
     request_sync()
     return jsonify({'status': 'ok', 'count': n})

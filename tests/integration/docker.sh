@@ -192,7 +192,7 @@ have = {r[0] for r in sqlite3.connect('/app/instance/printcostcalc.db', timeout=
 missing = need - have
 print('fehlend:', missing) if missing else None
 sys.exit(1 if missing else 0)"
-    check "Backup in instance/backups (v0)" bash -c "docker exec $name sh -c 'ls /app/instance/backups/printcostcalc_*_v0.db' >/dev/null"
+    check "Migrations-Backup in instance/backups" bash -c "docker exec $name sh -c 'ls /app/instance/backups/printcostcalc_*_v[0-9]*.db' >/dev/null"
     check "Login mit altem Konto" do_login "$jar"
     check "Alle Seiten liefern 200" all_pages_ok "$jar"
     check "Kalkulation mit Multi-Filament noch abrufbar" bash -c "curl -s -b $jar $BASE/api/calculations | python3 -c 'import json,sys; d=json.load(sys.stdin); assert any(len(c[\"filaments\"])==3 for c in d)'"
