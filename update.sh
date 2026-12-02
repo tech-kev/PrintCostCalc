@@ -85,7 +85,7 @@ if [[ -f "$DB_FILE" ]]; then
     # sqlite3-Backup-API: konsistente Kopie auch bei laufendem Dienst
     "$PY" - "$DB_FILE" "$BACKUP_FILE" <<'PYEOF'
 import sqlite3, sys
-src = sqlite3.connect(sys.argv[1])
+src = sqlite3.connect(sys.argv[1], timeout=60)
 dst = sqlite3.connect(sys.argv[2])
 with dst:
     src.backup(dst)

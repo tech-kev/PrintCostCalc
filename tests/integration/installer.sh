@@ -162,7 +162,7 @@ create_test_data() {
         -d vat_percent=19 --data-urlencode "filaments_json=${fil}")" == 302 ]] || return 1
     cxi runuser -u printcostcalc -- /opt/printcostcalc/venv/bin/python - <<'PY'
 import sqlite3
-c = sqlite3.connect('/opt/printcostcalc/instance/printcostcalc.db')
+c = sqlite3.connect('/opt/printcostcalc/instance/printcostcalc.db', timeout=60)
 c.execute("INSERT INTO printer_file (filename, first_seen_at, processed, file_size, printing_time_hours, printing_time_minutes, filament_weight_grams, filament_type, preview_images) VALUES ('/11+1_fuchs.gcode.3mf', '2026-01-01 10:00:00', 0, 123456, 5, 12, 110.0, 'PLA', '[]')")
 c.commit()
 PY
@@ -171,7 +171,7 @@ PY
 dump_db() {
     cxi runuser -u printcostcalc -- /opt/printcostcalc/venv/bin/python - <<'PY'
 import json, sqlite3
-c = sqlite3.connect('/opt/printcostcalc/instance/printcostcalc.db')
+c = sqlite3.connect('/opt/printcostcalc/instance/printcostcalc.db', timeout=60)
 out = {}
 for t in ['user', 'settings', 'printer_profile', 'calculation', 'printer_file']:
     cols = [r[1] for r in c.execute(f'PRAGMA table_info("{t}")')]
@@ -199,7 +199,7 @@ PY
 schema_latest() {
     local latest cur
     latest="$(venv_py -c "'from utils.migrations import latest_version; print(latest_version())'" 2>/dev/null | tail -1)"
-    cur="$(cxi runuser -u printcostcalc -- /opt/printcostcalc/venv/bin/python -c "import sqlite3; print(sqlite3.connect('/opt/printcostcalc/instance/printcostcalc.db').execute('select max(version) from schema_version').fetchone()[0])")"
+    cur="$(cxi runuser -u printcostcalc -- /opt/printcostcalc/venv/bin/python -c "import sqlite3; print(sqlite3.connect('/opt/printcostcalc/instance/printcostcalc.db', timeout=60).execute('select max(version) from schema_version').fetchone()[0])")"
     [[ -n "$latest" && "$cur" == "$latest" ]] || { echo "     schema_version=$cur erwartet=$latest"; return 1; }
 }
 

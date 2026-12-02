@@ -91,7 +91,7 @@ theme_toggle_present() {   # Darkmode-Umschalter + Theme-Skript im <head>
 dump_db() {   # dump_db <container> → JSON der Alt-Tabellen auf stdout
     docker exec -i "$1" python - <<'PY'
 import json, sqlite3
-c = sqlite3.connect('/app/instance/printcostcalc.db')
+c = sqlite3.connect('/app/instance/printcostcalc.db', timeout=60)
 out = {}
 for t in ['user', 'settings', 'printer_profile', 'calculation', 'printer_file']:
     cols = [r[1] for r in c.execute(f'PRAGMA table_info("{t}")')]
@@ -124,7 +124,7 @@ create_test_data() {   # create_test_data <container> <jar>
         -d filament_type=PLA -d spool_price=20 -d spool_weight=1000 -d markup_percent=20 -d vat_percent=19)" == "302" ]] || return 1
     docker exec -i "$1" python - <<'PY'
 import sqlite3
-c = sqlite3.connect('/app/instance/printcostcalc.db')
+c = sqlite3.connect('/app/instance/printcostcalc.db', timeout=60)
 c.execute("INSERT INTO printer_file (filename, first_seen_at, processed, file_size, printing_time_hours, printing_time_minutes, filament_weight_grams, filament_type, preview_images) VALUES ('/11+1+49_fuchs.gcode.3mf', '2026-01-01 10:00:00', 0, 123456, 5, 12, 120.0, 'PLA', '[]')")
 c.execute("INSERT INTO printer_file (filename, first_seen_at, processed, file_size, printing_time_hours, printing_time_minutes, filament_weight_grams, filament_type, preview_images) VALUES ('/benchy.gcode.3mf', '2026-01-02 10:00:00', 1, 2345, 1, 5, 14.0, 'PLA', '[]')")
 c.commit()
@@ -183,12 +183,12 @@ sys.exit(0 if ok else 1)
 PY
     local latest
     latest="$(docker exec "$name" python -c 'from utils.migrations import latest_version; print(latest_version())')"
-    check "schema_version = ${latest}" bash -c "[[ \"\$(docker exec $name python -c \"import sqlite3; print(sqlite3.connect('/app/instance/printcostcalc.db').execute('select max(version) from schema_version').fetchone()[0])\")\" == '$latest' ]]"
+    check "schema_version = ${latest}" bash -c "[[ \"\$(docker exec $name python -c \"import sqlite3; print(sqlite3.connect('/app/instance/printcostcalc.db', timeout=60).execute('select max(version) from schema_version').fetchone()[0])\")\" == '$latest' ]]"
     check "Neue Tabellen vorhanden" docker exec "$name" python -c "
 import sqlite3, sys
 from models import db
 need = set(db.metadata.tables)
-have = {r[0] for r in sqlite3.connect('/app/instance/printcostcalc.db').execute(\"select name from sqlite_master where type='table'\")}
+have = {r[0] for r in sqlite3.connect('/app/instance/printcostcalc.db', timeout=60).execute(\"select name from sqlite_master where type='table'\")}
 missing = need - have
 print('fehlend:', missing) if missing else None
 sys.exit(1 if missing else 0)"

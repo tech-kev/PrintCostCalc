@@ -170,9 +170,10 @@ def backup_sqlite(db_path, backup_dir, label, keep=BACKUP_KEEP):
     while os.path.exists(target):
         target = os.path.join(backup_dir, f'printcostcalc_{ts}_{label}_{n}.db')
         n += 1
-    src = sqlite3.connect(db_path)
+    # großzügiger Timeout: ein anderer Prozess (Web/PrintSync) kann gerade schreiben
+    src = sqlite3.connect(db_path, timeout=60)
     try:
-        dst = sqlite3.connect(target)
+        dst = sqlite3.connect(target, timeout=60)
         try:
             src.backup(dst)
         finally:
