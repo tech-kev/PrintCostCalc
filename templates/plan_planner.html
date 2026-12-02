@@ -183,7 +183,8 @@
 <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-2">
     <h4 class="mb-0">Ablauf</h4>
     <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + Abwesenheiten nutzen' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
-        {% if d.absences %}· Abwesend: {% for a in d.absences %}{{ a.name }} {{ a.start.strftime('%H:%M') }}–{{ a.end.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}
+        {% if d.absences %}· Abwesend: {% for a in d.absences %}{{ a.name }} {{ a.start.strftime('%H:%M') }}–{{ a.end.strftime('%H:%M') }}{% if a.pause_until and a.pause_until > d.now %}
+            <span class="text-warning-emphasis" title="vorübergehend deaktiviert"><i class="bi bi-pause-fill"></i>pausiert {% if a.pause_from and a.pause_from > d.now %}ab {{ a.pause_from.strftime('%d.%m. %H:%M') }} {% endif %}bis {{ a.pause_until.strftime('%d.%m. %H:%M') }}</span>{% endif %}{{ ', ' if not loop.last }}{% endfor %}{% endif %}
         · Start {{ d.now.strftime('%d.%m. %H:%M') }} · <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>
         · <a href="{{ url_for('plan.todo') }}"><i class="bi bi-phone"></i> Handy-Ansicht</a></div>
 </div>

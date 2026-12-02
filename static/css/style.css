@@ -434,6 +434,17 @@ div:not(.section-disabled) {
     background: repeating-linear-gradient(45deg, var(--bs-secondary-color) 0 2px, var(--bs-secondary-bg) 2px 6px);
     opacity: 0.8;
 }
+.plan-week-seg.paused {
+    opacity: 0.25;
+}
+.absence-paused {
+    border-style: dashed !important;
+}
+.absence-paused [name=abs_name],
+.absence-paused [name=abs_start],
+.absence-paused [name=abs_end] {
+    opacity: 0.6;
+}
 .plan-week-scale span {
     position: absolute;
     transform: translateX(-50%);

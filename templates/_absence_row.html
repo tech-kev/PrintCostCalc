@@ -1,5 +1,7 @@
-{# Eine Zeile im Wochenplan der Abwesenheiten. Erwartet: a = {name, days, start, end} #}
-<div class="absence-row border rounded p-2 d-flex flex-column gap-2">
+{# Eine Zeile im Wochenplan der Abwesenheiten. Erwartet: a = {name, days, start, end, pause_from?, pause_until?}, plan_now #}
+{% set paused = a.pause_until and a.pause_until > (plan_now or '') %}
+{% set paused_now = paused and (a.pause_from or '') <= (plan_now or '') %}
+<div class="absence-row border rounded p-2 d-flex flex-column gap-2{{ ' absence-paused' if paused_now }}">
     <div class="d-flex flex-wrap align-items-center gap-2">
         <input type="text" class="form-control form-control-sm flex-grow-1" name="abs_name" value="{{ a.name }}" placeholder="Name (z. B. Nacht)" style="max-width: 180px" maxlength="40">
         <div class="btn-group btn-group-sm" role="group" aria-label="Wochentage">
@@ -9,13 +11,29 @@
         </div>
         <input type="hidden" name="abs_days" value="{{ (a.days or [])|join(',') }}">
         <input type="hidden" name="abs_nochange" value="{{ '1' if a.no_change_before else '0' }}">
+        {% if paused %}
+        <span class="badge text-bg-warning" data-pause-badge><i class="bi bi-pause-fill"></i>
+            {% if paused_now %}pausiert bis {{ a.pause_until[8:10] }}.{{ a.pause_until[5:7] }}. {{ a.pause_until[11:16] }}
+            {% else %}Pause ab {{ a.pause_from[8:10] }}.{{ a.pause_from[5:7] }}. {{ a.pause_from[11:16] }}{% endif %}</span>
+        {% endif %}
     </div>
     <div class="d-flex flex-wrap align-items-center gap-2">
         <label class="small text-body-secondary mb-0">ab (spätester Start)</label>
         <input type="time" class="form-control form-control-sm" name="abs_start" value="{{ a.start }}" style="width: 110px" required>
         <label class="small text-body-secondary mb-0">bis (wieder da)</label>
         <input type="time" class="form-control form-control-sm" name="abs_end" value="{{ a.end }}" style="width: 110px" required>
-        <button type="button" class="btn btn-sm btn-outline-danger ms-auto" data-absence-remove title="Entfernen"><i class="bi bi-trash"></i></button>
+        <button type="button" class="btn btn-sm btn-outline-secondary ms-auto{{ ' d-none' if paused }}" data-pause-open
+                title="Vorübergehend deaktivieren (z. B. Urlaub, früher zu Hause)"><i class="bi bi-pause"></i> Pausieren</button>
+        <button type="button" class="btn btn-sm btn-outline-danger{{ ' ms-auto' if paused }}" data-absence-remove title="Entfernen"><i class="bi bi-trash"></i></button>
+    </div>
+    <div class="d-flex flex-wrap align-items-center gap-2{{ '' if paused else ' d-none' }}" data-pause-fields>
+        <label class="small text-body-secondary mb-0"><i class="bi bi-pause"></i> deaktiviert von</label>
+        <input type="datetime-local" class="form-control form-control-sm" name="abs_pause_from" value="{{ a.pause_from or '' }}" style="width: 190px">
+        <label class="small text-body-secondary mb-0">bis</label>
+        <input type="datetime-local" class="form-control form-control-sm" name="abs_pause_until" value="{{ a.pause_until or '' }}" style="width: 190px">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-pause-clear title="Pause aufheben"><i class="bi bi-play"></i> Aufheben</button>
+        <span class="small text-body-secondary w-100">In diesem Zeitraum gilt die Abwesenheit nicht – angeschnittene Termine werden gekürzt
+            (z. B. Arbeit bis 16:00, Pause ab 12:00 → du bist ab 12:00 da). Danach gilt sie automatisch wieder.</span>
     </div>
     <div class="form-check small mb-0">
         <input class="form-check-input" type="checkbox" data-abs-nochange {{ 'checked' if a.no_change_before }}>

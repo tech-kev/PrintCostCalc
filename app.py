@@ -473,9 +473,9 @@ def settings_page():
         return redirect(url_for('settings_page'))
     from utils.worker import get_state, worker_alive
     ws = get_state()
-    from utils.plan_view import to_local
+    from utils.plan_view import local_now, to_local
     return render_template('settings.html', settings=s, ws=ws, worker_alive=worker_alive(ws),
-                           to_local=lambda d: to_local(d, s))
+                           to_local=lambda d: to_local(d, s), plan_now=local_now(s).strftime('%Y-%m-%dT%H:%M'))
 
 
 PLAN_SETTING_KEYS = ['printer_serial', 'mqtt_enabled', 'plan_color_sure', 'plan_color_unsure', 'plan_mode',
@@ -501,16 +501,26 @@ def _save_plan_settings(s, form):
     s.plan_mode = 'nacht' if form.get('plan_mode') == 'nacht' else 'wechsel'
     s.plan_change_minutes = max(0.0, _float(form.get('plan_change_minutes'), 5))
     s.plan_change_value_minutes = max(1.0, _float(form.get('plan_change_value_minutes'), 60))
+    from utils.plan_view import local_now, parse_local_dt
+    now = local_now(s)
     absences = []
     nochange = form.getlist('abs_nochange')
+    pause_from, pause_until = form.getlist('abs_pause_from'), form.getlist('abs_pause_until')
     for i, (name, days, start, end) in enumerate(zip(form.getlist('abs_name'), form.getlist('abs_days'),
                                                      form.getlist('abs_start'), form.getlist('abs_end'))):
         start, end = _hhmm(start, None), _hhmm(end, None)
         day_list = sorted({int(d) for d in (days or '').split(',') if d.strip().isdigit() and 0 <= int(d) < 7})
         if start and end and start != end and day_list:
-            absences.append({'name': (name or '').strip()[:40] or 'Abwesend', 'days': day_list,
-                             'start': start, 'end': end,
-                             'no_change_before': i < len(nochange) and nochange[i] == '1'})
+            absence = {'name': (name or '').strip()[:40] or 'Abwesend', 'days': day_list,
+                       'start': start, 'end': end,
+                       'no_change_before': i < len(nochange) and nochange[i] == '1'}
+            # Vorübergehend deaktiviert: ohne "von" ab sofort; abgelaufene Pausen fallen weg
+            pf = parse_local_dt(pause_from[i] if i < len(pause_from) else None)
+            pu = parse_local_dt(pause_until[i] if i < len(pause_until) else None)
+            if pu and pu > now and (pf is None or pf < pu):
+                absence['pause_from'] = (pf or now).strftime('%Y-%m-%dT%H:%M')
+                absence['pause_until'] = pu.strftime('%Y-%m-%dT%H:%M')
+            absences.append(absence)
     s.plan_absences = absences
     tz = (form.get('plan_timezone') or 'Europe/Berlin').strip()
     try:
