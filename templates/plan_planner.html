@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, plate_img, project_badge, pin_controls, plate_edit_button with context %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button with context %}
 {% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -248,6 +248,7 @@
                         {{ st.start|wtag }}
                         – {{ st.end|wtag }}
                     </div>
+                    {% if st.filaments %}<div class="plan-needs mt-1" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in st.filaments %}{{ need_chip(f, res) }}{% endfor %}</div>{% endif %}
                     <div class="small mt-1 {{ 'fw-semibold' if has_action }}"><i class="bi bi-arrow-left-right"></i> {{ st.action_text }}</div>
                     {% if st.item.meta.plate.note %}<div class="small mt-1"><i class="bi bi-chat-left-text"></i> {{ st.item.meta.plate.note }}</div>{% endif %}
                     {% if st.reasons %}<ul class="plan-reasons mt-1">{% for reason in st.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
