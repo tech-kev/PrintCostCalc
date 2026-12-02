@@ -6,7 +6,7 @@
 #   Szenarien: new | upgrade-old | upgrade-new | all
 #
 # Voraussetzungen: docker mit --privileged (systemd als PID 1), git, python3 auf dem Host.
-# Getestet wird der COMMITTETE Stand (HEAD) des aktuellen Branches.
+# Getestet wird der COMMITTETE Stand (HEAD) des aktuellen Branches – oder PCC_TEST_REF=<commit>.
 #
 # Als "origin" dient ein lokales Bare-Repo im Container (/srv/origin.git). Damit auch der
 # alte Installer (v1.0.1, GitHub-URL fest eingebaut) daraus klont, leitet eine systemweite
@@ -29,7 +29,7 @@ PREFIX="pcc-inst-$$"
 WORK="$(mktemp -d)"
 FAILS=0
 RESULTS=()
-FEATURE_SHA="$(git -C "$ROOT" rev-parse HEAD)"
+FEATURE_SHA="$(git -C "$ROOT" rev-parse "${PCC_TEST_REF:-HEAD}^{commit}")"
 MAIN_SHA="$(git -C "$ROOT" rev-parse origin/main)"
 V101_SHA="$(git -C "$ROOT" rev-parse 'v1.0.1^{commit}')"
 EXTRA_PAGES=""
@@ -48,7 +48,7 @@ pass()  { echo -e "  \033[0;32m✔\033[0m $*"; }
 failm() { echo -e "  \033[0;31m✖\033[0m $*"; FAILS=$((FAILS + 1)); }
 check() { local msg="$1"; shift; if "$@"; then pass "$msg"; else failm "$msg"; fi; }
 
-if ! git -C "$ROOT" diff --quiet HEAD -- . ':!tests/integration'; then
+if [[ -z "${PCC_TEST_REF:-}" ]] && ! git -C "$ROOT" diff --quiet HEAD -- . ':!tests/integration'; then
     echo "Hinweis: Es gibt nicht committete Änderungen – getestet wird HEAD (${FEATURE_SHA:0:8})."
 fi
 

@@ -202,12 +202,24 @@ class BackgroundWorker:
             update_state(self.app, last_sync_at=utcnow(), last_sync_result=f'Fehler: {e}'[:500])
             record_error(self.app, f'FTP-Sync: {e}')
 
-    # ── Erweiterungspunkte (MQTT) ───────────────────────────────────────
+    # ── Druckerüberwachung (MQTT) ───────────────────────────────────────
     def _tick_services(self):
-        pass
+        try:
+            if self.mqtt is None:
+                from utils.bambu_mqtt import MqttService
+                self.mqtt = MqttService(self.app)
+            self.mqtt.tick()
+        except Exception as e:
+            logger.exception("Druckerüberwachung: %s", e)
+            record_error(self.app, f'Druckerüberwachung: {e}')
 
     def _shutdown_services(self):
-        pass
+        if self.mqtt is not None:
+            try:
+                self.mqtt.stop()
+            except Exception:
+                pass
+            self.mqtt = None
 
 
 _started = None

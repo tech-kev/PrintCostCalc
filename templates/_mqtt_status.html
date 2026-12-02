@@ -1,0 +1,25 @@
+{# MQTT-Status der Druckerüberwachung. Erwartet: settings, ws #}
+{% set st = ws.mqtt_status if ws else 'aus' %}
+{% set colors = {'verbunden': 'success', 'verbinde': 'info', 'abgelehnt': 'danger', 'getrennt': 'warning', 'fehler': 'danger', 'aus': 'secondary', 'nicht konfiguriert': 'secondary'} %}
+<div class="alert alert-{{ colors.get(st, 'secondary') }} py-2 small mb-2" data-mqtt-status="{{ st }}">
+    <i class="bi bi-broadcast"></i> <strong>Drucker (MQTT):</strong>
+    {% if not settings.mqtt_enabled %}
+        Überwachung ist ausgeschaltet.
+    {% elif st == 'verbunden' %}
+        verbunden{% if ws.mqtt_connected_since %} seit {{ to_local(ws.mqtt_connected_since).strftime('%d.%m. %H:%M') if to_local is defined else ws.mqtt_connected_since.strftime('%d.%m. %H:%M') + ' UTC' }}{% endif %}{% if ws.mqtt_last_message_at %}, letzte Nachricht {{ to_local(ws.mqtt_last_message_at).strftime('%H:%M:%S') if to_local is defined else ws.mqtt_last_message_at.strftime('%H:%M:%S') + ' UTC' }}{% endif %}.
+    {% elif st == 'abgelehnt' %}
+        Verbindung abgelehnt{% if ws.mqtt_error %}: {{ ws.mqtt_error }}{% endif %}.
+        Zugriffscode/Seriennummer prüfen – oder das Verbindungslimit des Druckers ist erreicht
+        (andere Programme wie Bambu Studio, Handy-App oder Home Assistant schließen).
+    {% elif st in ('getrennt', 'fehler') %}
+        {{ 'Getrennt' if st == 'getrennt' else 'Fehler' }}{% if ws.mqtt_error %}: {{ ws.mqtt_error }}{% endif %}.
+        {% if ws.mqtt_next_retry_at %}Nächster Versuch {{ to_local(ws.mqtt_next_retry_at).strftime('%H:%M:%S') if to_local is defined else ws.mqtt_next_retry_at.strftime('%H:%M:%S') + ' UTC' }}.{% endif %}
+        Hinweis: Der Drucker erlaubt nur wenige gleichzeitige lokale Verbindungen.
+    {% elif st == 'verbinde' %}
+        Verbindung wird aufgebaut …
+    {% elif st == 'nicht konfiguriert' %}
+        {{ ws.mqtt_error or 'IP-Adresse, Zugriffscode oder Seriennummer fehlen.' }}
+    {% else %}
+        {{ st }}
+    {% endif %}
+</div>

@@ -6,6 +6,7 @@
 #   tests/integration/docker.sh upgrade    # nur Upgrades
 #
 # Voraussetzungen: docker, git, curl, python3 auf dem Host.
+# Standard: Branch-Image aus dem Arbeitsverzeichnis. PCC_TEST_REF=<commit> baut stattdessen diesen Commit.
 # Neu:     Image vom Arbeitsstand bauen, leeres Volume, Setup, Login, alle Seiten 200, Darkmode-Umschalter.
 # Upgrade: Image aus Tag v1.0.1 und aus origin/main (git worktree) mit Volume starten, Testdaten anlegen,
 #          dann dasselbe Volume mit dem Branch-Image starten → Daten unverändert, neue Tabellen,
@@ -69,8 +70,6 @@ do_login() {
 PAGES=(/calculation/new /calculations /printers /printers/new /printer-files /settings /import
        /change-password /admin/users /export)
 NEW_PAGES=()
-if [[ -f "$ROOT/templates/plan_overview.html" ]]; then NEW_PAGES+=(/plan "/plan?filter=alle"); fi
-if [[ -f "$ROOT/templates/plan_planner.html" ]]; then NEW_PAGES+=(/plan/planner); fi
 
 all_pages_ok() {   # all_pages_ok <jar>
     local ok=0
@@ -213,8 +212,15 @@ sys.exit(1 if missing else 0)"
     docker rm -f "$name" >/dev/null
 }
 
-log "Baue Branch-Image"
-build_image "$BRANCH_IMG" "$ROOT"
+SRC="$ROOT"
+if [[ -n "${PCC_TEST_REF:-}" ]]; then
+    SRC="$WORK/wt-branch"
+    git -C "$ROOT" worktree add --detach "$SRC" "$PCC_TEST_REF" >/dev/null 2>&1
+fi
+log "Baue Branch-Image (${PCC_TEST_REF:-Arbeitsverzeichnis})"
+build_image "$BRANCH_IMG" "$SRC"
+if [[ -f "$SRC/templates/plan_overview.html" ]]; then NEW_PAGES+=(/plan "/plan?filter=alle"); fi
+if [[ -f "$SRC/templates/plan_planner.html" ]]; then NEW_PAGES+=(/plan/planner); fi
 export -f worker_holders
 
 case "$MODE" in

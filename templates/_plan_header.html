@@ -12,6 +12,20 @@
 {% if spool_err %}
 <div class="alert alert-warning py-2 small"><i class="bi bi-cloud-slash"></i> {{ spool_err }}</div>
 {% endif %}
+{% if settings.mqtt_enabled %}
+{% set job = (ws.printer_state or {}).get('job') or {} %}
+{% if ws.mqtt_status != 'verbunden' %}
+{% include '_mqtt_status.html' %}
+{% elif job.gcode_state in ('RUNNING', 'PAUSE', 'PREPARE') %}
+<div class="alert alert-primary py-2 small d-flex flex-wrap gap-2 align-items-center">
+    <i class="bi bi-printer"></i> <strong>{{ 'Pausiert' if job.gcode_state == 'PAUSE' else 'Druckt' }}:</strong>
+    {{ job.subtask_name or 'unbekannt' }}{% if job.plate_index %} (Plate {{ job.plate_index }}){% endif %}
+    {% if job.mc_percent is not none %}· {{ job.mc_percent }} %{% endif %}
+    {% if job.mc_remaining_time %}· noch {{ (job.mc_remaining_time * 60)|dauer }}{% endif %}
+    {% if not job.plan_plate_id %}<span class="badge text-bg-warning">keiner Datei im Planer zugeordnet</span>{% endif %}
+</div>
+{% endif %}
+{% endif %}
 {% set unmatched = events|selectattr('kind', 'equalto', 'unmatched')|list %}
 {% if unmatched %}
 <div class="alert alert-warning py-2 small">
