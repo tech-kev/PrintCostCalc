@@ -30,6 +30,11 @@ login_manager.login_message = 'Bitte melde dich an.'
 login_manager.login_message_category = 'warning'
 
 
+import plan_routes  # noqa: E402
+
+plan_routes.register(app)
+
+
 @login_manager.user_loader
 def load_user(user_id):
     return db.session.get(User, int(user_id))
@@ -450,11 +455,51 @@ def settings_page():
         s.ftp_host = request.form.get('ftp_host', '').strip()
         s.ftp_access_code = request.form.get('ftp_access_code', '').strip()
         s.ftp_sync_enabled = request.form.get('ftp_sync_enabled') == 'on'
+        if request.form.get('plan_section') == '1':
+            _save_plan_settings(s, request.form)
         db.session.commit()
         app.logger.info("Settings saved by user '%s'", current_user.username)
         flash('Einstellungen gespeichert.', 'success')
         return redirect(url_for('settings_page'))
-    return render_template('settings.html', settings=s)
+    from utils.worker import get_state, worker_alive
+    ws = get_state()
+    from utils.plan_view import to_local
+    return render_template('settings.html', settings=s, ws=ws, worker_alive=worker_alive(ws),
+                           to_local=lambda d: to_local(d, s))
+
+
+PLAN_SETTING_KEYS = ['printer_serial', 'mqtt_enabled', 'plan_color_sure', 'plan_color_unsure', 'plan_mode',
+                     'plan_night_start', 'plan_night_end', 'plan_night_min_hours', 'plan_change_minutes',
+                     'plan_timezone', 'plan_ams_source']
+
+
+def _hhmm(value, default):
+    import re as _re
+    value = (value or '').strip()
+    m = _re.fullmatch(r'(\d{1,2}):(\d{2})', value)
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return default
+    return f'{int(m.group(1)):02d}:{m.group(2)}'
+
+
+def _save_plan_settings(s, form):
+    s.printer_serial = (form.get('printer_serial') or '').strip().upper()[:64]
+    s.mqtt_enabled = form.get('mqtt_enabled') == 'on'
+    sure = max(0.0, _float(form.get('plan_color_sure'), 10))
+    unsure = max(sure, _float(form.get('plan_color_unsure'), 25))
+    s.plan_color_sure, s.plan_color_unsure = sure, unsure
+    s.plan_mode = 'nacht' if form.get('plan_mode') == 'nacht' else 'wechsel'
+    s.plan_night_start = _hhmm(form.get('plan_night_start'), '22:00')
+    s.plan_night_end = _hhmm(form.get('plan_night_end'), '07:00')
+    s.plan_night_min_hours = max(0.0, _float(form.get('plan_night_min_hours'), 6))
+    s.plan_change_minutes = max(0.0, _float(form.get('plan_change_minutes'), 5))
+    tz = (form.get('plan_timezone') or 'Europe/Berlin').strip()
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(tz)
+    except Exception:
+        tz = 'Europe/Berlin'
+    s.plan_timezone = tz
 
 
 # ── Admin ────────────────────────────────────────────────────────────────
@@ -518,6 +563,7 @@ def export_data():
             'ftp_host': s.ftp_host,
             'ftp_access_code': s.ftp_access_code,
             'ftp_sync_enabled': s.ftp_sync_enabled,
+            **{k: getattr(s, k) for k in PLAN_SETTING_KEYS},
         },
         'printer_profiles': [{
             'name': p.name,
@@ -568,7 +614,7 @@ def import_data():
             sd = data['settings']
             for key in ['spoolman_url', 'default_markup', 'default_vat', 'currency',
                         'default_prep_cost_per_hour', 'default_postprocessing_cost_per_hour',
-                        'ftp_host', 'ftp_access_code', 'ftp_sync_enabled']:
+                        'ftp_host', 'ftp_access_code', 'ftp_sync_enabled'] + PLAN_SETTING_KEYS:
                 if key in sd:
                     setattr(s, key, sd[key])
             db.session.commit()

@@ -29,6 +29,18 @@ class Settings(db.Model):
     ftp_host = db.Column(db.String(256), default='')
     ftp_access_code = db.Column(db.String(256), default='')
     ftp_sync_enabled = db.Column(db.Boolean, default=False)
+    # Druckplanung
+    printer_serial = db.Column(db.String(64), default='')
+    mqtt_enabled = db.Column(db.Boolean, default=False)
+    plan_color_sure = db.Column(db.Float, default=10.0)      # ΔE2000 bis hier: sichere Zuordnung
+    plan_color_unsure = db.Column(db.Float, default=25.0)    # ΔE2000 bis hier: unsichere Zuordnung
+    plan_mode = db.Column(db.String(20), default='wechsel')  # 'wechsel' | 'nacht'
+    plan_night_start = db.Column(db.String(5), default='22:00')
+    plan_night_end = db.Column(db.String(5), default='07:00')
+    plan_night_min_hours = db.Column(db.Float, default=6.0)
+    plan_change_minutes = db.Column(db.Float, default=5.0)
+    plan_timezone = db.Column(db.String(64), default='Europe/Berlin')
+    plan_ams_source = db.Column(db.String(10), default='auto')   # 'auto' (MQTT, sonst manuell) | 'manuell'
 
 
 class PrinterProfile(db.Model):
@@ -153,3 +165,129 @@ class WorkerState(db.Model):
     mqtt_next_retry_at = db.Column(db.DateTime, nullable=True)
     printer_state = db.Column(db.JSON, default=dict)
 
+
+# ── Druckplanung ────────────────────────────────────────────────────────
+# Eigenständiges Modul; mit der Kostenkalkulation inhaltlich nicht verknüpft.
+# Daten gelten global (nicht pro Benutzer).
+
+PLAN_PRIORITIES = ('normal', 'hoch', 'dringend')
+PLATE_STATUSES = ('offen', 'druckt', 'gedruckt', 'abgebrochen')
+MATCH_STATES = ('auto_sicher', 'auto_unsicher', 'vorschlag', 'manuell', 'keine')
+
+
+class PlanProject(db.Model):
+    """Ordner für Druckdateien. Status/Fortschritt werden berechnet."""
+    __tablename__ = 'plan_project'
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text, default='')
+    priority = db.Column(db.String(10), default='normal', nullable=False)
+    sort_order = db.Column(db.Integer, default=0, nullable=False)
+    archived = db.Column(db.Boolean, default=False, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    files = db.relationship('PlanFile', backref='project', lazy=True)
+
+
+class PlanFile(db.Model):
+    """Druckdatei im Planer, 1:1 zu PrinterFile."""
+    __tablename__ = 'plan_file'
+    id = db.Column(db.Integer, primary_key=True)
+    printer_file_id = db.Column(db.Integer, db.ForeignKey('printer_file.id'), unique=True, nullable=False)
+    project_id = db.Column(db.Integer, db.ForeignKey('plan_project.id'), nullable=True)
+    priority = db.Column(db.String(10), nullable=True)          # None = Projekt-Priorität
+    archived = db.Column(db.Boolean, default=False, nullable=False)
+    on_printer = db.Column(db.Boolean, default=True, nullable=False)
+    needs_reparse = db.Column(db.Boolean, default=False, nullable=False)
+    parse_error = db.Column(db.Text, default='')
+    sort_order = db.Column(db.Integer, default=0, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    parsed_at = db.Column(db.DateTime, nullable=True)
+
+    printer_file = db.relationship('PrinterFile', backref=db.backref('plan_file', uselist=False))
+    plates = db.relationship('PlanPlate', backref='file', lazy=True, cascade='all, delete-orphan',
+                             order_by='PlanPlate.plate_index')
+
+
+class PlanPlate(db.Model):
+    __tablename__ = 'plan_plate'
+    id = db.Column(db.Integer, primary_key=True)
+    file_id = db.Column(db.Integer, db.ForeignKey('plan_file.id'), nullable=False)
+    plate_index = db.Column(db.Integer, nullable=False)
+    print_seconds = db.Column(db.Integer, default=0, nullable=False)
+    weight_g = db.Column(db.Float, default=0, nullable=False)
+    preview_image = db.Column(db.Text, nullable=True)
+    status = db.Column(db.String(12), default='offen', nullable=False)
+    started_at = db.Column(db.DateTime, nullable=True)
+    printed_at = db.Column(db.DateTime, nullable=True)
+    status_changed_at = db.Column(db.DateTime, nullable=True)
+
+    filaments = db.relationship('PlanPlateFilament', backref='plate', lazy=True,
+                                cascade='all, delete-orphan', order_by='PlanPlateFilament.slicer_filament_id')
+    __table_args__ = (db.UniqueConstraint('file_id', 'plate_index', name='uq_plan_plate_file_index'),)
+
+
+class PlanPlateFilament(db.Model):
+    __tablename__ = 'plan_plate_filament'
+    id = db.Column(db.Integer, primary_key=True)
+    plate_id = db.Column(db.Integer, db.ForeignKey('plan_plate.id'), nullable=False)
+    slicer_filament_id = db.Column(db.Integer, default=1, nullable=False)
+    material = db.Column(db.String(50), default='')
+    color = db.Column(db.String(6), default='')          # RRGGBB
+    used_g = db.Column(db.Float, default=0)
+    used_m = db.Column(db.Float, default=0)
+    tray_info_idx = db.Column(db.String(32), default='')
+    # Zuordnung zur Spule
+    spool_location = db.Column(db.String(64), default='')
+    spoolman_spool_id = db.Column(db.Integer, nullable=True)
+    match_state = db.Column(db.String(16), default='keine', nullable=False)
+    match_delta_e = db.Column(db.Float, nullable=True)
+    suggestions = db.Column(db.JSON, default=list)        # [{spool_id, location, delta_e}]
+    snapshot_assign = db.Column(db.JSON, nullable=True)
+    snapshot_start = db.Column(db.JSON, nullable=True)
+
+
+class PlanQueue(db.Model):
+    """Gespeicherter Plan (aktuell genau einer, id=1)."""
+    __tablename__ = 'plan_queue'
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), default='Plan')
+    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    entries = db.relationship('PlanQueueEntry', backref='queue', lazy=True, cascade='all, delete-orphan',
+                              order_by='PlanQueueEntry.position')
+
+
+class PlanQueueEntry(db.Model):
+    __tablename__ = 'plan_queue_entry'
+    id = db.Column(db.Integer, primary_key=True)
+    queue_id = db.Column(db.Integer, db.ForeignKey('plan_queue.id'), nullable=False)
+    plate_id = db.Column(db.Integer, db.ForeignKey('plan_plate.id'), nullable=False)
+    position = db.Column(db.Integer, default=0, nullable=False)
+    added_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    plate = db.relationship('PlanPlate')
+    __table_args__ = (db.UniqueConstraint('queue_id', 'plate_id', name='uq_plan_queue_plate'),)
+
+
+class PlanAmsSlot(db.Model):
+    """Manuell gesetzter AMS-Inhalt (Slots 0–3), falls keine MQTT-Daten vorliegen."""
+    __tablename__ = 'plan_ams_slot'
+    id = db.Column(db.Integer, primary_key=True)
+    slot = db.Column(db.Integer, unique=True, nullable=False)
+    state = db.Column(db.String(10), default='leer', nullable=False)   # leer | belegt
+    material = db.Column(db.String(50), default='')
+    color = db.Column(db.String(6), default='')
+    spoolman_spool_id = db.Column(db.Integer, nullable=True)
+    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class PlanPrintEvent(db.Model):
+    """Protokoll der Druckerüberwachung (Start/Ende/Abbruch/nicht zuordenbar)."""
+    __tablename__ = 'plan_print_event'
+    id = db.Column(db.Integer, primary_key=True)
+    at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    kind = db.Column(db.String(16), nullable=False)    # start | finish | failed | unmatched
+    subtask_name = db.Column(db.String(500), default='')
+    gcode_file = db.Column(db.String(500), default='')
+    plate_id = db.Column(db.Integer, db.ForeignKey('plan_plate.id'), nullable=True)
+    message = db.Column(db.Text, default='')

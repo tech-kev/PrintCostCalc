@@ -228,6 +228,8 @@ def sync_printer_files(app):
         try:
             remote_files = list_printer_files(ftp)
             new_count = 0
+            reparsed = 0
+            plan_spools = _plan_spools(settings)
 
             for rf in remote_files:
                 existing = PrinterFile.query.filter_by(filename=rf['filename']).first()
@@ -256,13 +258,84 @@ def sync_printer_files(app):
                                     rf['filename'], pf.printing_time_hours,
                                     pf.printing_time_minutes, pf.filament_weight_grams,
                                     pf.filament_type)
+                        _plan_ingest(pf, parse_result, plan_spools)
                     except Exception as e:
                         logger.error("Failed to parse '%s': %s", rf['filename'], e)
+                        _plan_error(pf, e)
+
+            # Druckplanung: Dateien, die nicht mehr auf dem Drucker liegen, markieren
+            # (sie bleiben im Tool) und angeforderte Neu-Einlesungen erledigen.
+            try:
+                from utils.plan_store import mark_presence
+                mark_presence([rf['filename'] for rf in remote_files])
+                reparsed = _plan_reparse(ftp, {rf['filename'] for rf in remote_files}, plan_spools)
+            except Exception as e:
+                db.session.rollback()
+                logger.error("Druckplanung: Abgleich fehlgeschlagen: %s", e)
 
             ftp.quit()
         except Exception as e:
             logger.error("FTP sync error: %s", e)
             return {'status': 'error', 'message': str(e)}
 
-        logger.info("FTP sync completed: %d new files, %d total on printer", new_count, len(remote_files))
-        return {'status': 'ok', 'new_files': new_count, 'total_files': len(remote_files)}
+        logger.info("FTP sync completed: %d new files, %d re-parsed, %d total on printer",
+                    new_count, reparsed, len(remote_files))
+        return {'status': 'ok', 'new_files': new_count, 'total_files': len(remote_files),
+                'reparsed': reparsed}
+
+
+# ── Druckplanung ─────────────────────────────────────────────────────────
+
+def _plan_spools(settings):
+    """Spoolman-Spulen für die automatische Zuordnung (None, wenn nicht erreichbar)."""
+    if not settings.spoolman_url:
+        return None
+    from utils.spoolman import get_spools_cached
+    spools, err = get_spools_cached(settings.spoolman_url, max_age=0)
+    if err:
+        logger.warning("Druckplanung: %s – Zuordnung wird später nachgeholt", err)
+        return None
+    return spools
+
+
+def _plan_ingest(pf, parse_result, spools):
+    try:
+        from utils.plan_store import ingest_parse_result
+        ingest_parse_result(pf, parse_result, spools=spools)
+    except Exception as e:
+        db.session.rollback()
+        logger.error("Druckplanung: Übernahme von '%s' fehlgeschlagen: %s", pf.filename, e)
+
+
+def _plan_error(pf, error):
+    try:
+        from utils.plan_store import ensure_plan_file
+        plan_file = ensure_plan_file(pf)
+        plan_file.parse_error = str(error)[:1000]
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+def _plan_reparse(ftp, present, spools):
+    """Dateien mit needs_reparse erneut herunterladen und parsen (nur lesend)."""
+    from models import PlanFile
+    todo = (PlanFile.query.join(PrinterFile)
+            .filter(PlanFile.needs_reparse.is_(True)).all())
+    done = 0
+    for plan_file in todo:
+        pf = plan_file.printer_file
+        if pf.filename not in present:
+            continue
+        try:
+            logger.info("Druckplanung: lese '%s' neu ein", pf.filename)
+            result = download_and_parse(ftp, pf.filename)
+            from utils.plan_store import ingest_parse_result
+            ingest_parse_result(pf, result, spools=spools)
+            done += 1
+        except Exception as e:
+            db.session.rollback()
+            logger.error("Druckplanung: Neu einlesen von '%s' fehlgeschlagen: %s", pf.filename, e)
+            plan_file.parse_error = str(e)[:1000]
+            db.session.commit()
+    return done

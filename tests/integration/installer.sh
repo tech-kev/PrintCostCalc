@@ -64,9 +64,11 @@ done
 
 log "Bare-Repo vorbereiten"
 git clone -q --bare "$ROOT" "$WORK/origin.git"
-git -C "$WORK/origin.git" update-ref refs/heads/feature "$FEATURE_SHA"
+git -C "$WORK/origin.git" update-ref refs/heads/pcc-test-feature "$FEATURE_SHA"
 git -C "$WORK/origin.git" fetch -q "$ROOT" 'refs/tags/*:refs/tags/*'
 git -C "$WORK/origin.git" update-ref refs/heads/upstream-main "$MAIN_SHA"
+# Standard-Branch des "origin" ist main (wie auf GitHub) – nicht der lokal ausgecheckte Branch
+git -C "$WORK/origin.git" symbolic-ref HEAD refs/heads/main
 git -C "$ROOT" show v1.0.1:install.sh > "$WORK/install-v1.0.1.sh"
 git -C "$ROOT" show "${MAIN_SHA}:install.sh" > "$WORK/install-main.sh"
 git -C "$ROOT" show "${FEATURE_SHA}:install.sh" > "$WORK/install-new.sh"

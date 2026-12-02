@@ -69,7 +69,8 @@ do_login() {
 PAGES=(/calculation/new /calculations /printers /printers/new /printer-files /settings /import
        /change-password /admin/users /export)
 NEW_PAGES=()
-if [[ -f "$ROOT/templates/plan_overview.html" ]]; then NEW_PAGES+=(/plan /plan?filter=offen /plan/planner); fi
+if [[ -f "$ROOT/templates/plan_overview.html" ]]; then NEW_PAGES+=(/plan "/plan?filter=alle"); fi
+if [[ -f "$ROOT/templates/plan_planner.html" ]]; then NEW_PAGES+=(/plan/planner); fi
 
 all_pages_ok() {   # all_pages_ok <jar>
     local ok=0

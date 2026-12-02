@@ -68,6 +68,31 @@
                 </div>
             </div>
 
+            <!-- Druckplanung -->
+            <input type="hidden" name="plan_section" value="1">
+            <div class="card shadow-sm mb-4" id="druckplanung">
+                <div class="card-body">
+                    <h5 class="card-title mb-3"><i class="bi bi-kanban"></i> Druckplanung</h5>
+
+                    <h6 class="text-body-secondary small text-uppercase mb-2">Zuordnung Spule ↔ Filament</h6>
+                    <div class="row mb-3">
+                        <div class="col-md-6">
+                            <label for="plan_color_sure" class="form-label">Farbabstand „sicher“ bis (ΔE)</label>
+                            <input type="number" class="form-control" id="plan_color_sure" name="plan_color_sure"
+                                   step="0.5" min="0" value="{{ settings.plan_color_sure if settings.plan_color_sure is not none else 10 }}">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="plan_color_unsure" class="form-label">Farbabstand „unsicher“ bis (ΔE)</label>
+                            <input type="number" class="form-control" id="plan_color_unsure" name="plan_color_unsure"
+                                   step="0.5" min="0" value="{{ settings.plan_color_unsure if settings.plan_color_unsure is not none else 25 }}">
+                        </div>
+                        <div class="form-text">CIEDE2000: unter ~2 kaum sichtbar, 10 deutlich ähnlich, über 25 andere Farbe.
+                            Größere Abstände werden nur als Vorschlag angeboten.</div>
+                    </div>
+
+                </div>
+            </div>
+
             <!-- Defaults -->
             <div class="card shadow-sm mb-4">
                 <div class="card-body">
@@ -131,7 +156,7 @@
                     </a>
                 </div>
                 <div class="form-text mt-2">
-                    Kalkulationen, Druckerprofile und Einstellungen als JSON exportieren oder importieren.
+                    Kalkulationen, Druckerprofile und Einstellungen (inkl. Druckplanung) als JSON exportieren oder importieren.
                 </div>
             </div>
         </div>

@@ -87,9 +87,39 @@ def _m002_worker_state(conn):
     create_tables_if_missing(conn, WorkerState)
 
 
+def _m003_druckplanung(conn):
+    from models import (PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament, PlanPrintEvent,
+                        PlanProject, PlanQueue, PlanQueueEntry)
+    create_tables_if_missing(conn, PlanProject, PlanFile, PlanPlate, PlanPlateFilament,
+                             PlanQueue, PlanQueueEntry, PlanAmsSlot, PlanPrintEvent)
+    for column, ddl in [
+        ('printer_serial', "VARCHAR(64) DEFAULT ''"),
+        ('mqtt_enabled', 'BOOLEAN DEFAULT 0'),
+        ('plan_color_sure', 'FLOAT DEFAULT 10.0'),
+        ('plan_color_unsure', 'FLOAT DEFAULT 25.0'),
+        ('plan_mode', "VARCHAR(20) DEFAULT 'wechsel'"),
+        ('plan_night_start', "VARCHAR(5) DEFAULT '22:00'"),
+        ('plan_night_end', "VARCHAR(5) DEFAULT '07:00'"),
+        ('plan_night_min_hours', 'FLOAT DEFAULT 6.0'),
+        ('plan_change_minutes', 'FLOAT DEFAULT 5.0'),
+        ('plan_timezone', "VARCHAR(64) DEFAULT 'Europe/Berlin'"),
+        ('plan_ams_source', "VARCHAR(10) DEFAULT 'auto'"),
+    ]:
+        add_column_if_missing(conn, 'settings', column, ddl)
+    # Bestehende Drucker-Dateien in den Planer übernehmen. Plates/Filamente fehlen in alten
+    # Datensätzen – sie werden einmalig per FTP neu geladen und geparst (needs_reparse),
+    # sobald der Worker eine Verbindung zum Drucker hat (oder per Knopf "Neu einlesen").
+    conn.execute(text(
+        'INSERT INTO plan_file (printer_file_id, project_id, archived, on_printer, needs_reparse, '
+        'parse_error, sort_order, created_at) '
+        "SELECT pf.id, NULL, 0, 1, 1, '', 0, CURRENT_TIMESTAMP FROM printer_file pf "
+        'WHERE NOT EXISTS (SELECT 1 FROM plan_file x WHERE x.printer_file_id = pf.id)'))
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
+    (3, 'Druckplanung: Tabellen, Einstellungen, bestehende Dateien übernehmen', _m003_druckplanung),
 ]
 
 

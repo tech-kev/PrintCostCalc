@@ -88,6 +88,13 @@ def test_upgrade_keeps_data_and_creates_backup(tmp_path, fixture):
     assert 'worker_state' in tables and 'schema_version' in tables
     assert {'ftp_host', 'ftp_access_code', 'ftp_sync_enabled'} <= cols
     assert {'preview_images', 'filament_type', 'modified_at'} <= pf_cols
+    # Druckplanung: bestehende Drucker-Dateien wurden übernommen und zum Neu-Einlesen markiert
+    conn = sqlite3.connect(db_path)
+    n_pf = conn.execute('SELECT COUNT(*) FROM printer_file').fetchone()[0]
+    plan = conn.execute('SELECT printer_file_id, needs_reparse, project_id FROM plan_file').fetchall()
+    conn.close()
+    assert len(plan) == n_pf and all(r[1] == 1 and r[2] is None for r in plan)
+    assert {'plan_project', 'plan_plate', 'plan_plate_filament', 'plan_queue'} <= tables
 
     # Zweiter Start: keine Änderung, kein weiteres Backup
     snapshot = _dump(db_path, LEGACY_TABLES)

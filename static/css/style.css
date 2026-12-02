@@ -211,3 +211,146 @@ div:not(.section-disabled) {
     right: 0.75rem;
     z-index: 1030;
 }
+
+.navbar-nav .nav-link {
+    white-space: nowrap;
+}
+
+/* ── Druckplanung ─────────────────────────────────────────── */
+.plan-dot {
+    display: inline-block;
+    border-radius: 50%;
+    border: 1px solid var(--bs-border-color);
+    vertical-align: middle;
+    flex-shrink: 0;
+}
+.plan-dot-empty {
+    background: repeating-linear-gradient(45deg, transparent 0 3px, var(--bs-border-color) 3px 4px);
+}
+.plan-dot-unknown {
+    background: var(--bs-secondary-bg);
+    color: var(--bs-secondary-color);
+    font-size: 0.7rem;
+    line-height: 1.4;
+    text-align: center;
+    font-weight: 700;
+}
+.plan-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px;
+    border-width: 1px;
+    border-style: solid;
+    background: var(--bs-body-bg);
+    font-size: 0.8rem;
+}
+.plan-chip-warn {
+    border-width: 2px;
+}
+.plan-loc {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+.plan-thumb {
+    width: 72px;
+    height: 72px;
+    object-fit: contain;
+    border-radius: 6px;
+    background: var(--bs-tertiary-bg);
+    flex-shrink: 0;
+}
+.plan-thumb-sm {
+    width: 44px;
+    height: 44px;
+}
+.plan-plate + .plan-plate {
+    border-top: 1px solid var(--bs-border-color-translucent);
+}
+.plan-project.active {
+    background-color: rgba(var(--accent-rgb), 0.12);
+    border-left: 3px solid var(--accent);
+    color: var(--bs-body-color);
+}
+.plan-project .progress {
+    height: 6px;
+}
+.plan-drop-hover {
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
+    background-color: rgba(var(--accent-rgb), 0.08) !important;
+}
+.plan-card[draggable="true"] {
+    cursor: grab;
+}
+.plan-card.dragging, .plan-row.dragging {
+    opacity: 0.5;
+}
+.plan-ams {
+    display: inline-flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.plan-ams-slot {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 28px;
+}
+.plan-ams-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--bs-secondary-color);
+}
+.plan-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--bs-border-color-translucent);
+}
+.plan-row:last-child {
+    border-bottom: 0;
+}
+.plan-list {
+    min-height: 120px;
+    max-height: 70vh;
+    overflow-y: auto;
+}
+.plan-step {
+    border-left: 4px solid var(--bs-border-color);
+}
+.plan-step.has-action {
+    border-left-color: var(--accent);
+}
+.plan-step.has-warning {
+    border-left-color: var(--bs-warning);
+}
+.plan-reasons {
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+    margin: 0;
+    padding-left: 1.1rem;
+}
+.plan-spool-option {
+    cursor: pointer;
+}
+.plan-spool-option.active {
+    background-color: rgba(var(--accent-rgb), 0.15);
+}
+@media (max-width: 767.98px) {
+    .plan-tab-pane:not(.show-mobile) {
+        display: none;
+    }
+}
+.nav-pills .nav-link {
+    color: var(--bs-body-color);
+}
+.nav-pills .nav-link.active {
+    background-color: var(--accent);
+    color: #fff;
+}
+.min-w-0 {
+    min-width: 0;
+}
