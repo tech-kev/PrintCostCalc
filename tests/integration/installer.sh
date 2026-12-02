@@ -32,9 +32,13 @@ RESULTS=()
 FEATURE_SHA="$(git -C "$ROOT" rev-parse "${PCC_TEST_REF:-HEAD}^{commit}")"
 MAIN_SHA="$(git -C "$ROOT" rev-parse origin/main)"
 V101_SHA="$(git -C "$ROOT" rev-parse 'v1.0.1^{commit}')"
+# Neue Seiten nur prüfen, wenn der getestete Stand sie schon enthält
 EXTRA_PAGES=""
 if git -C "$ROOT" cat-file -e "${FEATURE_SHA}:templates/plan_overview.html" 2>/dev/null; then
-    EXTRA_PAGES="/plan /plan/planner"
+    EXTRA_PAGES="/plan"
+fi
+if git -C "$ROOT" cat-file -e "${FEATURE_SHA}:templates/plan_planner.html" 2>/dev/null; then
+    EXTRA_PAGES="$EXTRA_PAGES /plan/planner"
 fi
 
 cleanup() {
