@@ -202,9 +202,12 @@ sys.exit(1 if missing else 0)"
     check "Keine Tracebacks im Log" bash -c "! docker logs $name 2>&1 | grep -E 'Traceback|CRITICAL'"
 
     # Zweiter Start: nichts ändert sich, kein weiteres Backup
-    docker restart "$name" >/dev/null
-    sleep 3
-    for _ in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$(docker port "$name" 5002/tcp | head -1 | sed 's/.*://')/login" && break; sleep 1; done
+    docker restart -t 60 "$name" >/dev/null
+    for _ in $(seq 1 300); do
+        port="$(docker port "$name" 5002/tcp 2>/dev/null | head -1 | sed 's/.*://')"
+        [[ -n "$port" ]] && curl -s -m 10 -o /dev/null "http://127.0.0.1:${port}/login" && break
+        sleep 1
+    done
     check "Zweiter Start: genau ein Backup" bash -c "[[ \$(docker exec $name sh -c 'ls /app/instance/backups/*.db | wc -l') == 1 ]]"
 
     local res=$([[ $FAILS == "$before_fails" ]] && echo OK || echo FEHLER)
