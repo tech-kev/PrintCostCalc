@@ -53,6 +53,27 @@
     </div>
 </div>
 
+<!-- Nicht zuordenbaren Druck einer Plate zuordnen -->
+<div class="modal fade" id="eventAssignModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title text-break" id="eventAssignTitle">Druck zuordnen</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+                <div class="small text-body-secondary mb-2">Der Drucker meldet den Auftrag unter einem anderen Namen als die Datei
+                    (meist den Projektnamen aus der 3MF). Nach der Zuordnung wird der Status nachgeholt und der Name gemerkt –
+                    künftige Drucke dieser Datei werden automatisch erkannt.</div>
+                <input type="search" class="form-control form-control-sm mb-2" id="eventAssignFilter" placeholder="Suchen …">
+                <div class="list-group" id="eventAssignList">
+                    <div class="text-center py-4"><div class="spinner-border text-secondary"></div></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- Plate-Details: Anzahl, gedruckt, Ausschuss, Kommentar -->
 <div class="modal fade" id="plateModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog">

@@ -205,6 +205,13 @@ def _m008_projekt_kalkulation(conn):
     add_column_if_missing(conn, 'calculation', 'plan_project_id', 'INTEGER')
 
 
+def _m009_druckernamen(conn):
+    add_column_if_missing(conn, 'plan_file', 'name_aliases', "JSON DEFAULT '{}'")
+    # Projekt-/Objektnamen aus den 3MF nachladen: Dateien auf dem Drucker einmal neu einlesen
+    # (Status, Anzahl und Spulen-Zuordnungen bleiben dabei erhalten)
+    conn.execute(text('UPDATE plan_file SET needs_reparse = :t, parse_attempts = 0 WHERE on_printer = :t'), {'t': True})
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -214,6 +221,7 @@ MIGRATIONS = [
     (6, 'Druckplanung: Anzahl/Ausschuss/Kommentar, Zweitspule, Wechselspulen, Plan pro Exemplar', _m006_mengen_zweitspule),
     (7, 'Druckplanung: Zweitspule zentral als Nachfüllspule je Spule', _m007_zweitspule_zentral),
     (8, 'Kalkulation aus Druckplanungs-Projekt', _m008_projekt_kalkulation),
+    (9, 'Druckplanung: weitere Namen je Datei für die Druckerzuordnung', _m009_druckernamen),
 ]
 
 

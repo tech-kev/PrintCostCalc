@@ -365,6 +365,70 @@ def events_dismiss():
     return jsonify({'status': 'ok', 'count': n})
 
 
+def _event_job_total(ev):
+    """Gesamtdauer des Drucks, falls das Ereignis zum gerade laufenden Druck gehört."""
+    from utils.bambu_mqtt import job_total_seconds
+    from utils.worker import get_state
+    job = ((get_state().printer_state or {}).get('job')) or {}
+    if (job.get('subtask_name') or '') != (ev.subtask_name or ''):
+        return None
+    return job_total_seconds(job)
+
+
+@bp.route('/api/plan/events/<int:eid>/candidates')
+@login_required
+def event_candidates(eid):
+    """Plates für die manuelle Zuordnung eines nicht zuordenbaren Drucks (passende Dauer zuerst)."""
+    from models import PlanQueueEntry
+    from utils.planner import fmt_duration
+    ev = db.session.get(PlanPrintEvent, eid) or abort(404)
+    total = _event_job_total(ev)
+    positions = {}
+    for e in PlanQueueEntry.query.order_by(PlanQueueEntry.position).all():
+        positions.setdefault(e.plate_id, e.position)
+    plates = {p.id: p for p in view.available_plates()}
+    for p in PlanPlate.query.filter_by(status='druckt').all():
+        plates[p.id] = p
+    out = []
+    for p in plates.values():
+        close = bool(total and abs((p.print_seconds or 0) - total) <= max(180, total * 0.03))
+        out.append({'id': p.id, 'label': view.plate_label(p), 'duration': fmt_duration(p.print_seconds),
+                    'printing': p.status == 'druckt', 'close': close, 'in_plan': p.id in positions,
+                    'project': p.file.project.name if p.file.project else '',
+                    'preview': f'/plan/vorschau/{p.id}.png' if p.preview_image else None,
+                    '_sort': (not close, p.status != 'druckt', p.id not in positions, positions.get(p.id, 0),
+                              view.plate_label(p).casefold())})
+    out.sort(key=lambda x: x.pop('_sort'))
+    return jsonify({'event': {'id': ev.id, 'name': ev.subtask_name or ev.gcode_file}, 'plates': out})
+
+
+@bp.route('/api/plan/events/<int:eid>/assign', methods=['POST'])
+@login_required
+def event_assign(eid):
+    """Nicht zuordenbaren Druck einer Plate zuordnen: Status nachholen und Namen für die Zukunft merken.
+
+    Gilt für alle offenen Hinweise mit demselben Auftragsnamen (z. B. Start und Ende)."""
+    ev = db.session.get(PlanPrintEvent, eid) or abort(404)
+    plate = db.session.get(PlanPlate, int(_json().get('plate_id') or 0)) or abort(404)
+    store.learn_alias(plate.file, ev.subtask_name)
+    same = (PlanPrintEvent.query.filter(PlanPrintEvent.kind == 'unmatched', PlanPrintEvent.dismissed.is_(False),
+                                        PlanPrintEvent.subtask_name == (ev.subtask_name or ''))
+            .order_by(PlanPrintEvent.id).all())
+    status = {'start': 'druckt', 'finish': 'gedruckt', 'failed': 'abgebrochen'}
+    for e in same or [ev]:
+        kind = (e.message or '').split(':', 1)[0]
+        if kind in status and not (kind == 'start' and plate.status == 'druckt'):
+            store.set_plate_status(plate, status[kind], e.at)
+            db.session.add(PlanPrintEvent(kind=kind, at=e.at, subtask_name=e.subtask_name, gcode_file=e.gcode_file,
+                                          plate_id=plate.id,
+                                          message=f'Plate {plate.plate_index} von {plate.file.printer_file.filename}'
+                                                  ' (von Hand zugeordnet)'))
+        e.dismissed = True
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok', 'plate_status': plate.status})
+
+
 @bp.route('/api/plan/replacement', methods=['POST'])
 @login_required
 def replacement_set():

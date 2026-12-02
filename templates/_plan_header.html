@@ -34,6 +34,8 @@
     <span><i class="bi bi-question-diamond"></i> Nicht zuordenbare Drucke (keiner Datei im Planer zugeordnet):</span>
     {% for e in unmatched[:3] %}
     <span class="badge text-bg-light border d-inline-flex align-items-center gap-1 fw-normal">„{{ e.subtask_name or e.gcode_file }}“ {{ to_local(e.at).strftime('%d.%m. %H:%M') if e.at }}
+        <button type="button" class="btn btn-sm btn-primary py-0 px-1" style="font-size: .7rem" data-action="event-assign" data-id="{{ e.id }}"
+                title="Datei im Planer zuordnen – der Name wird für künftige Drucke gemerkt"><i class="bi bi-link-45deg"></i> Zuordnen</button>
         <button type="button" class="btn-close btn-close-sm" style="font-size: .55rem" data-action="event-dismiss" data-id="{{ e.id }}" title="Hinweis ausblenden" aria-label="Hinweis ausblenden"></button></span>
     {% endfor %}
     <button type="button" class="btn btn-sm btn-outline-secondary py-0 ms-auto" data-action="event-dismiss" data-id=""><i class="bi bi-check2-all"></i> Alle als erledigt markieren</button>

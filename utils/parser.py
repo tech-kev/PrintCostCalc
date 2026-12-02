@@ -40,6 +40,7 @@ def _parse_3mf(data):
         'preview_images': [],
         'filament_type': None,
         'plates': [],
+        'names': [],
     }
     try:
         zf = zipfile.ZipFile(BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
@@ -58,6 +59,11 @@ def _parse_3mf(data):
             result['plates'] = extract_plates(zf)
         except Exception as e:
             logger.warning("Plate-Auswertung fehlgeschlagen: %s", e)
+
+    try:
+        result['names'] = extract_names(zf)
+    except Exception as e:
+        logger.debug("Projektnamen nicht lesbar: %s", e)
 
     # Find thumbnails only for sliced plates
     try:
@@ -113,6 +119,36 @@ def _parse_3mf(data):
                  result['filament_weight_grams'], result['filament_type'],
                  len(result['preview_images']))
     return result
+
+
+MODEL_HEAD_BYTES = 256 * 1024
+_MODEL_EXT_RE = re.compile(r'\.(stl|obj|step|stp|3mf|amf)$', re.IGNORECASE)
+
+
+def extract_names(zf):
+    """Interne Namen der 3MF, unter denen der Drucker einen Druck melden kann (subtask_name):
+    Projekttitel (3D/3dmodel.model, Metadatum "Title"), Plate-Namen und Objektnamen
+    (Metadata/model_settings.config). Der Dateiname auf dem Drucker kann davon abweichen."""
+    import html
+    names = []
+    found = set(zf.namelist())
+    if '3D/3dmodel.model' in found:
+        head = _read_head(zf, '3D/3dmodel.model', MODEL_HEAD_BYTES)
+        names += re.findall(r'<metadata\s+name="Title"\s*>([^<]*)</metadata>', head)
+    if 'Metadata/model_settings.config' in found and \
+            zf.getinfo('Metadata/model_settings.config').file_size <= MAX_CONFIG_BYTES:
+        content = zf.read('Metadata/model_settings.config').decode('utf-8', errors='replace')
+        names += re.findall(r'<metadata\s+key="plater_name"\s+value="([^"]*)"', content)
+        for obj in re.findall(r'<object\s+id="[^"]*"\s*>(.*?)</object>', content, re.DOTALL):
+            m = re.search(r'<metadata\s+key="name"\s+value="([^"]*)"', obj)
+            if m:
+                names.append(m.group(1))
+    out = []
+    for n in names:
+        n = _MODEL_EXT_RE.sub('', html.unescape(n).strip()).strip()
+        if n and n not in out:
+            out.append(n[:200])
+    return out[:20]
 
 
 def _attr_float(el, name):

@@ -137,32 +137,53 @@ def normalize_name(name):
     return n.casefold()
 
 
-def match_subtask(subtask_name, gcode_file, candidates):
+def match_subtask(subtask_name, gcode_file, candidates, remaining_s=None, durations=None):
     """Laufenden Druck einer Planer-Datei zuordnen.
 
-    candidates: [(plan_file_id, dateiname, [plate_indices], aktiv: bool)]
+    candidates: [(plan_file_id, dateiname, [plate_indices], aktiv: bool[, [weitere namen]])]
+      Weitere Namen: Projekttitel/Plate-/Objektnamen aus der 3MF und gelernte Auftragsnamen –
+      der Drucker meldet als subtask_name oft den Projektnamen, nicht den Dateinamen.
+    remaining_s/durations: Notlösung ohne passenden Namen – Druckdauer der Plates im Plan
+      [(plan_file_id, plate_index, sekunden)]; eindeutig passende Datei wird genommen.
     Rückgabe: (plan_file_id | None, plate_index | None, grund)
     """
     key = normalize_name(subtask_name)
-    if not key:
-        return None, None, 'kein Auftragsname (subtask_name) gemeldet'
-    hits = [c for c in candidates if normalize_name(c[1]) == key]
-    if not hits:
-        return None, None, f'keine Datei passt zu „{subtask_name}“'
-    hits.sort(key=lambda c: (not c[3], -c[0]))
-    fid, _, plates, _ = hits[0]
+    gkey = '' if _PLATE_RE.search(gcode_file or '') else normalize_name(gcode_file)
+    hits = []
+    if key or gkey:
+        hits = [c for c in candidates if normalize_name(c[1]) in (key, gkey) and normalize_name(c[1])]
+        if not hits:
+            hits = [c for c in candidates
+                    if any(normalize_name(n) in (key, gkey) for n in (c[4] if len(c) > 4 else ()) if normalize_name(n))]
     plate = plate_from_gcode_file(gcode_file)
     if plate is None:
         m = _SUFFIX_PLATE_RE.search(re.sub(r'\.(gcode\.3mf|3mf|gcode)$', '', (subtask_name or '').strip(),
                                            flags=re.IGNORECASE))
         plate = int(m.group(1)) if m else None
+    by_time = ''
+    if not hits and remaining_s and durations:
+        tol = max(180, remaining_s * 0.03)
+        close = [(fid, idx) for fid, idx, secs in durations
+                 if abs((secs or 0) - remaining_s) <= tol and (plate is None or idx == plate)]
+        fids = {fid for fid, _ in close}
+        if len(fids) == 1:
+            hits = [c for c in candidates if c[0] in fids]
+            if plate is None and len({idx for _, idx in close}) == 1:
+                plate = close[0][1]
+            by_time = 'über die Druckdauer zugeordnet'
+    if not hits:
+        if not key:
+            return None, None, 'kein Auftragsname (subtask_name) gemeldet'
+        return None, None, f'keine Datei passt zu „{subtask_name}“'
+    hits.sort(key=lambda c: (not c[3], -c[0]))
+    fid, plates = hits[0][0], hits[0][2]
     if plate is None and len(plates) == 1:
         plate = plates[0]
     if plate is None:
         return fid, None, 'Plate unbekannt (gcode_file ohne Metadata/plate_N.gcode)'
     if plate not in plates:
         return fid, None, f'Plate {plate} ist in der Datei nicht geslicet'
-    return fid, plate, ''
+    return fid, plate, by_time
 
 
 def transition(prev, job):
@@ -212,9 +233,42 @@ def _candidates():
     from models import PlanFile
     out = []
     for pf in PlanFile.query.all():
+        aliases = pf.name_aliases or {}
         out.append((pf.id, pf.printer_file.filename, [p.plate_index for p in pf.plates],
-                    pf.on_printer and not pf.archived))
+                    pf.on_printer and not pf.archived, (aliases.get('learned') or []) + (aliases.get('file') or [])))
     return out
+
+
+def _planned_durations():
+    """Druckdauer der Plates, die im Plan stehen: [(plan_file_id, plate_index, sekunden)]."""
+    from models import PlanPlate, PlanQueueEntry
+    plates = (PlanPlate.query.join(PlanQueueEntry, PlanQueueEntry.plate_id == PlanPlate.id)
+              .filter(PlanPlate.status != 'gedruckt').distinct().all())
+    return [(p.file_id, p.plate_index, p.print_seconds) for p in plates]
+
+
+def job_total_seconds(job):
+    """Gesamtdauer des laufenden Drucks aus Restzeit und Fortschritt (für die Zuordnung über die Dauer)."""
+    try:
+        remaining = int(job.get('mc_remaining_time') or 0) * 60
+        percent = int(job.get('mc_percent') or 0)
+    except (TypeError, ValueError):
+        return None
+    if remaining <= 0 or percent >= 95:
+        return None
+    return remaining / (1 - percent / 100)
+
+
+def match_job(job, with_duration=True):
+    """(plate | None, grund) für einen gemeldeten Druck."""
+    from models import PlanPlate
+    total = job_total_seconds(job) if with_duration else None
+    fid, plate_index, reason = match_subtask(job.get('subtask_name'), job.get('gcode_file'), _candidates(),
+                                             remaining_s=total, durations=_planned_durations() if total else None)
+    plate = None
+    if fid is not None and plate_index is not None:
+        plate = PlanPlate.query.filter_by(file_id=fid, plate_index=plate_index).first()
+    return plate, reason
 
 
 def apply_event(event, job, spools=None):
@@ -223,10 +277,15 @@ def apply_event(event, job, spools=None):
     from utils import plan_store as store
     from utils.spoolman import get_spools_cached, spool_snapshot
 
-    fid, plate_index, reason = match_subtask(job.get('subtask_name'), job.get('gcode_file'), _candidates())
-    plate = None
-    if fid is not None and plate_index is not None:
-        plate = PlanPlate.query.filter_by(file_id=fid, plate_index=plate_index).first()
+    plate, reason = match_job(job, with_duration=(event == 'start'))
+    if plate is None and event in ('finish', 'failed'):
+        # Ende ohne passenden Namen: es kann nur die Plate sein, die gerade als "druckt" gilt
+        printing = PlanPlate.query.filter_by(status='druckt').all()
+        if len(printing) == 1:
+            plate, reason = printing[0], 'einzige laufende Plate'
+    if plate is not None and reason and job.get('subtask_name'):
+        # Über Dauer/Status gefunden → Namen merken, damit das Druckende sicher zugeordnet wird
+        store.learn_alias(plate.file, job.get('subtask_name'))
     if plate is None:
         msg = reason or 'Plate nicht gefunden'
         logger.warning("Druck nicht zuordenbar (%s): subtask_name=%r gcode_file=%r – %s",
@@ -255,7 +314,8 @@ def apply_event(event, job, spools=None):
         store.set_plate_status(plate, 'abgebrochen', now)
     db.session.add(PlanPrintEvent(kind=event, subtask_name=job.get('subtask_name') or '',
                                   gcode_file=job.get('gcode_file') or '', plate_id=plate.id,
-                                  message=f'Plate {plate.plate_index} von {plate.file.printer_file.filename}'))
+                                  message=f'Plate {plate.plate_index} von {plate.file.printer_file.filename}'
+                                          + (f' ({reason})' if reason else '')))
     store.get_queue().updated_at = now
     db.session.commit()
     logger.info("Druckerüberwachung: %s → Plate %s (%s)", event, plate.id, plate.status)
@@ -442,6 +502,16 @@ class MqttService:
                 ams_stamp = json.dumps(ams, sort_keys=True) if ams is not None else None
                 now = time.monotonic()
                 if event or ams_stamp != self._ams_stamp or now - self._last_write >= self.write_interval:
+                    if (not event and job['gcode_state'] in ACTIVE_STATES and self.tracker
+                            and not self.tracker.get('plate_id')):
+                        # Nachträglich zugeordnet (z. B. von Hand im Planer) → laufende Plate übernehmen
+                        try:
+                            plate, _ = match_job(job, with_duration=False)
+                            if plate is not None and plate.status == 'druckt':
+                                self.tracker['plate_id'] = plate.id
+                        except Exception:
+                            db.session.rollback()
+                            logger.exception("Nachträgliche Zuordnung fehlgeschlagen")
                     st = get_state()
                     ps = dict(st.printer_state or {})
                     job_out = dict(job)

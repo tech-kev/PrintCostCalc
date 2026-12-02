@@ -214,7 +214,7 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Plate-Status manuell setzbar (offen / gedruckt / abgebrochen). „Neu einlesen“ lädt eine Datei erneut per FTP (nur lesend) und parst sie.
 - Pro Plate: **Anzahl** (z. B. 10× drucken), gedruckte Exemplare, **Ausschuss** (ein Exemplar ist kaputt/fehlgeschlagen → wird neu eingeplant) und ein **Kommentar**, der im Planer und auf dem Handy erscheint.
 - Sind alle offenen Exemplare eines Projekts eingeplant, zeigt die Projektliste den voraussichtlichen Fertigstellungszeitpunkt.
-- Nicht zuordenbare Drucke (z. B. Kalibrierungen) lassen sich als erledigt ausblenden; interne Kalibrierdrucke (`auto_cali…`) werden automatisch ignoriert.
+- Nicht zuordenbare Drucke lassen sich einer Plate **zuordnen** (Name wird gemerkt) oder als erledigt ausblenden; interne Kalibrierdrucke (`auto_cali…`) werden automatisch ignoriert.
 - Bestehende Drucker-Dateien aus älteren Versionen werden nach dem Update einmalig per FTP neu eingelesen, sobald der Drucker erreichbar ist.
 
 **Spulen-Zuordnung**
@@ -265,7 +265,17 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 1. In den Einstellungen unter **Druckplanung** die **Seriennummer** des Druckers eintragen (Drucker-Display → Einstellungen → Gerät, oder Bambu Studio). IP-Adresse und Zugriffscode kommen aus der FTP-Verbindung.
 2. **Druckerüberwachung aktiv** einschalten.
 
-PrintCostCalc verbindet sich per TLS (max. TLS 1.2) mit `<IP>:8883`, Benutzer `bblp`, abonniert `device/<Seriennummer>/report` und sendet nach dem Verbindungsaufbau **einmal** die Statusabfrage `pushall` – sonst nichts. Es werden keine Steuerbefehle gesendet. Erkannt werden Druckstart (Plate → „druckt“, Momentaufnahme der Spulen), Ende („gedruckt“) und Abbruch („abgebrochen“, bleibt planbar). Drucke, die keiner Datei zugeordnet werden können, werden angezeigt.
+PrintCostCalc verbindet sich per TLS (max. TLS 1.2) mit `<IP>:8883`, Benutzer `bblp`, abonniert `device/<Seriennummer>/report` und sendet nach dem Verbindungsaufbau **einmal** die Statusabfrage `pushall` – sonst nichts. Es werden keine Steuerbefehle gesendet. Erkannt werden Druckstart (Plate → „druckt“, Momentaufnahme der Spulen), Ende („gedruckt“) und Abbruch („abgebrochen“, bleibt planbar).
+
+**Zuordnung Druck → Datei:** Der Drucker meldet den Auftrag oft nicht unter dem Dateinamen, sondern unter dem Projektnamen aus der 3MF (z. B. „vase4“ statt „64_MW-RectangularPod…“). Zugeordnet wird deshalb in dieser Reihenfolge:
+1. Dateiname (gemeldeter Auftragsname oder `gcode_file`),
+2. Namen aus der 3MF (Projekttitel, Plate- und Objektnamen) und früher gelernte Namen,
+3. Notlösung: Druckdauer – passt genau eine Datei im Plan (±3 %, mind. 3 min), wird sie genommen,
+4. Druckende ohne passenden Namen: die einzige Plate, die gerade „druckt“.
+
+Passt nichts, erscheint der Druck unter „Nicht zuordenbare Drucke“ – mit **Zuordnen** wählst du die Plate (passende Dauer steht oben), der Status wird nachgeholt und der Name gemerkt, sodass künftige Drucke dieser Datei automatisch erkannt werden. Namen aus der 3MF werden beim Einlesen gelesen; vorhandene Dateien werden nach dem Update einmalig neu eingelesen.
+
+<img src="screenshots/druckplanung-druck-zuordnen.png" width="300" alt="Druckplanung – nicht zuordenbaren Druck zuordnen">
 
 > **Verbindungslimit:** Bambu-Drucker erlauben nur wenige gleichzeitige lokale MQTT-Verbindungen (Bambu Studio, Handy-App, Home Assistant …). Wird die Verbindung abgelehnt oder getrennt, versucht PrintCostCalc es mit wachsendem Abstand (5 s bis 5 min) erneut; der Status steht in den Einstellungen und in der Druckplanung.
 >

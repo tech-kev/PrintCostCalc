@@ -30,6 +30,50 @@
 
     function reload() { location.reload(); }
 
+    // ── Nicht zuordenbaren Druck einer Plate zuordnen ──
+    function openEventAssign(id) {
+        var el = document.getElementById('eventAssignModal');
+        if (!el) return;
+        var list = document.getElementById('eventAssignList');
+        var filter = document.getElementById('eventAssignFilter');
+        list.innerHTML = '<div class="text-center py-4"><div class="spinner-border text-secondary"></div></div>';
+        filter.value = '';
+        bootstrap.Modal.getOrCreateInstance(el).show();
+        api('/api/plan/events/' + id + '/candidates').then(function (data) {
+            document.getElementById('eventAssignTitle').textContent = '„' + data.event.name + '“ zuordnen';
+            if (!data.plates.length) {
+                list.innerHTML = '<div class="text-body-secondary small">Keine offenen Plates.</div>';
+                return;
+            }
+            list.innerHTML = data.plates.map(function (p) {
+                var badges = (p.close ? ' <span class="badge text-bg-success">Dauer passt</span>' : '') +
+                    (p.printing ? ' <span class="badge text-bg-primary">druckt</span>' : '') +
+                    (p.in_plan ? '' : ' <span class="badge text-bg-secondary">nicht im Plan</span>');
+                return '<button type="button" class="list-group-item list-group-item-action d-flex align-items-center gap-2" data-plate="' + p.id +
+                    '" data-search="' + esc((p.label + ' ' + p.project).toLowerCase()) + '">' +
+                    (p.preview ? '<img src="' + esc(p.preview) + '" alt="" width="36" height="36" class="rounded flex-shrink-0" loading="lazy">' :
+                        '<span class="flex-shrink-0" style="width:36px"></span>') +
+                    '<span class="flex-grow-1 text-break"><span class="d-block">' + esc(p.label) + badges + '</span>' +
+                    '<span class="small text-body-secondary">' + esc(p.duration) + (p.project ? ' · ' + esc(p.project) : '') + '</span></span></button>';
+            }).join('');
+        }).catch(function (err) { list.innerHTML = ''; fail(err); });
+        list.onclick = function (e) {
+            var b = e.target.closest('[data-plate]');
+            if (!b) return;
+            list.querySelectorAll('[data-plate]').forEach(function (x) { x.disabled = true; });
+            api('/api/plan/events/' + id + '/assign', 'POST', { plate_id: parseInt(b.dataset.plate, 10) }).then(reload).catch(function (err) {
+                list.querySelectorAll('[data-plate]').forEach(function (x) { x.disabled = false; });
+                fail(err);
+            });
+        };
+        filter.oninput = function () {
+            var q = filter.value.trim().toLowerCase();
+            list.querySelectorAll('[data-plate]').forEach(function (x) {
+                x.classList.toggle('d-none', !!q && x.dataset.search.indexOf(q) < 0);
+            });
+        };
+    }
+
     function fail(err) { message('Fehler: ' + (err.message || err), 'danger'); }
 
     function dot(colors, size) {
@@ -113,6 +157,9 @@
                 break;
             case 'queue':
                 queueAction(d.queueAction, el);
+                break;
+            case 'event-assign':
+                openEventAssign(d.id);
                 break;
             case 'event-dismiss':
                 api('/api/plan/events/dismiss', 'POST', d.id ? { id: parseInt(d.id, 10) } : {}).then(reload).catch(fail);

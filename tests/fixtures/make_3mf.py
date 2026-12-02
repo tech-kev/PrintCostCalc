@@ -48,8 +48,9 @@ def slice_info(plates):
     return '\n'.join(out)
 
 
-def make_3mf(plates, png_for=None, extra_pngs=()):
-    """ZIP-Bytes einer .gcode.3mf. png_for: {plate_index: (r,g,b)} (Standard: alle Plates)."""
+def make_3mf(plates, png_for=None, extra_pngs=(), extra=None):
+    """ZIP-Bytes einer .gcode.3mf. png_for: {plate_index: (r,g,b)} (Standard: alle Plates).
+    extra: weitere Dateien {pfad: inhalt}."""
     buf = BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         zf.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types/>')
@@ -65,6 +66,8 @@ def make_3mf(plates, png_for=None, extra_pngs=()):
                 zf.writestr(f'Metadata/plate_{idx}.gcode', f'; plate {idx}\n')
         for name in extra_pngs:
             zf.writestr(name, png((1, 2, 3)))
+        for name, content in (extra or {}).items():
+            zf.writestr(name, content)
     return buf.getvalue()
 
 

@@ -218,6 +218,8 @@ class PlanFile(db.Model):
     sort_order = db.Column(db.Integer, default=0, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     parsed_at = db.Column(db.DateTime, nullable=True)
+    # Weitere Namen, unter denen der Drucker diese Datei meldet: {'file': [aus der 3MF], 'learned': [zugeordnet]}
+    name_aliases = db.Column(db.JSON, default=dict)
 
     printer_file = db.relationship('PrinterFile', backref=db.backref('plan_file', uselist=False))
     plates = db.relationship('PlanPlate', backref='file', lazy=True, cascade='all, delete-orphan',
