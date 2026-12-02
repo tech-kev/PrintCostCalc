@@ -706,6 +706,16 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
     replaced = {w['replacement']: w['resource'] for w in warnings if w.get('replacement')}
     steps = _describe(problem, plannable, order, sim, res_info, config, retire, replaced, joined)
 
+    # Benötigte Spulen je Schritt (in AMS-Reihenfolge) mit Gramm
+    for pos, st in enumerate(steps):
+        used = {}
+        for r, g in pos_grams[pos].items():
+            k = substitutions.get((pos, r), r)
+            used[k] = used.get(k, 0.0) + g
+        slot_of = {k: i for i, k in enumerate(st['ams_after']) if k is not None}
+        st['filaments'] = [{'resource': k, 'grams': round(used.get(k, 0.0), 1), 'slot': slot_of.get(k)}
+                           for k in sorted(st['need'], key=lambda k: (slot_of.get(k, SLOTS), str(k)))]
+
     # Gramm pro Spule gegen den Rest
     grams = {}
     for pos in range(len(order)):
@@ -772,17 +782,19 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
     joined = joined or {}
     steps = []
     raw = sim['steps']
-    # Befüllung: Erst-Einlagen in anfangs leere Slots auf Schritt 1 vorziehen
+    # Befüllung: Erst-Einlagen in anfangs leere Slots auf Schritt 1 vorziehen – auch Nachfüllspulen,
+    # die dazukommen (die alte bleibt drin); nur ein Austausch einer leeren Spule bleibt an seiner Stelle
     initially_empty = {s for s in range(SLOTS) if problem.initial[s] is None}
     first_fill = {}
     for st in raw:
         for a in st['actions']:
+            swap_in = a['type'] == 'in' and a['res'] in replaced and a['res'] not in joined
             if (a['type'] == 'in' and a['slot'] in initially_empty and a['slot'] not in first_fill
-                    and a['res'] not in replaced):
+                    and not swap_in):
                 first_fill[a['slot']] = (st['pos'], a)
             elif a['type'] == 'out':
                 initially_empty.discard(a['slot'])
-            if a['type'] == 'in' and a['res'] in replaced:
+            if swap_in:
                 initially_empty.discard(a['slot'])
     prefetch = []
     for slot, (pos, a) in sorted(first_fill.items()):

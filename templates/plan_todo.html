@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, plate_img, project_badge, plate_edit_button with context %}
+{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button with context %}
 {% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% macro res_line(key, res) -%}
@@ -114,6 +114,7 @@
                 {{ plate_img(p, 'plan-thumb') }}
             </div>
 
+            {% if st.filaments %}<div class="plan-needs mt-2" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in st.filaments %}{{ need_chip(f, res) }}{% endfor %}</div>{% endif %}
             {% if p.note %}<div class="alert alert-secondary py-1 px-2 small mt-2 mb-0"><i class="bi bi-chat-left-text"></i> {{ p.note }}</div>{% endif %}
             {% if st.actions %}
             <div class="mt-3">

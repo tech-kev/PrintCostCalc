@@ -464,7 +464,8 @@ def resource_info(key, spool_by_id):
             label = f'Ort {loc} ({title})' if loc else f'{title} (ohne Ort)'
             if gone:
                 label += ' – archiviert'
-            return {'label': label, 'name': short_name, 'short': loc or f'#{sid}', 'color': col, 'colors': colors,
+            return {'label': label, 'name': short_name, 'title': title, 'short': loc or f'#{sid}',
+                    'color': col, 'colors': colors,
                     'material': sp.get('material') or '', 'location': loc, 'spool_id': sid,
                     'remaining': sp.get('remaining_weight'), 'assigned': True, 'spool': sp,
                     'archived': gone, 'refill': sp.get('refill')}
@@ -474,7 +475,8 @@ def resource_info(key, spool_by_id):
     _, mat, col = key.split(':', 2)
     col = '' if col == '------' else col
     cname = color_name(col) if col else 'unbekannte Farbe'
-    return {'label': f'≈ {cname} {mat} (nicht zugeordnet)', 'name': f'≈ {cname}', 'short': '?', 'color': col,
+    return {'label': f'≈ {cname} {mat} (nicht zugeordnet)', 'name': f'≈ {cname}', 'title': f'≈ {cname} {mat}',
+            'short': '?', 'color': col,
             'colors': [col] if col else [], 'material': mat, 'location': '', 'spool_id': None,
             'remaining': None, 'assigned': False}
 

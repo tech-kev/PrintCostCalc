@@ -255,12 +255,36 @@ def test_spool_runs_out_refill_spool_joins_and_old_one_is_used_up():
     assert w['joined'] and w['text'].startswith('Ort 2 (Gelb) reicht in Schritt 3 nur noch für ca. 5 g → '
                                                  'Ort 27 (Gelb) kommt als Nachfüllspule dazu ins AMS')
     assert calls == [('Gelb', 15)]
-    s3, s4 = r['steps'][2], r['steps'][3]
-    assert ins_of(s3) == ['Gelb27'] and {'Gelb', 'Gelb27'} <= set(s3['ams_after'])
-    assert any('als Nachfüllspule zu' in x for x in s3['reasons'])
+    s1, s3, s4 = r['steps'][0], r['steps'][2], r['steps'][3]
+    # Slot ist bis dahin frei → die Nachfüllspule kommt schon bei der Befüllung in Schritt 1 rein
+    assert ins_of(s1) == ['Gelb', 'Gelb27'] and not ins_of(s3)
+    assert {'Gelb', 'Gelb27'} <= set(s3['ams_after'])
+    assert any('als Nachfüllspule zu' in x for x in s1['reasons'])
+    assert any('wird hier aufgebraucht' in x for x in s3['reasons'])
     assert 'Gelb' not in s4['need'] and 'Gelb27' in s4['need']
+    assert [(f['resource'], f['grams']) for f in s3['filaments']] == [('Gelb', 5), ('Gelb27', 5)]
+    assert [(f['resource'], f['grams']) for f in s4['filaments']] == [('Gelb27', 10)]
     grams = {g['resource']: g['needed'] for g in r['totals']['grams']}
     assert grams == {'Gelb': 25, 'Gelb27': 15}
+
+
+def test_refill_spool_waits_when_its_slot_is_used_before():
+    """Alle 4 Slots sind bis vor Schritt 3 belegt → die Nachfüllspule kommt erst dort rein."""
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=15)
+    items = [it('A', 'Gelb', 'Rot', 'Grün', 'Blau', grams=10), it('B', 'Gelb', grams=10)]
+    r = plan(items, res, [None] * 4, Config(now=NOW), base_order=['A', 'B'],
+             replacement_for=lambda k, n: ('Gelb27', {'label': 'Ort 27 (Gelb)', 'remaining': 1000}))
+    assert r['warnings'][0]['joined']
+    assert 'Gelb27' not in ins_of(r['steps'][0]) and 'Gelb27' in ins_of(r['steps'][1])
+
+
+def test_steps_list_needed_filaments_with_grams():
+    r = run([it('A', 'Rot', 'Gelb', grams=12), it('B', 'Gelb', grams=3)])
+    a, b = r['steps']
+    assert {f['resource']: f['grams'] for f in a['filaments']} == {'Rot': 12, 'Gelb': 12}
+    assert [f['slot'] for f in a['filaments']] == sorted(f['slot'] for f in a['filaments'])
+    assert [(f['resource'], f['grams']) for f in b['filaments']] == [('Gelb', 3)]
 
 
 def test_spool_almost_empty_is_swapped_not_joined():
