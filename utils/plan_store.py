@@ -175,7 +175,6 @@ def auto_match_file(plan_file, spools=None, force=False):
 def assign_spool(filament, spool):
     """Manuelle Zuordnung (oder Bestätigung eines Vorschlags)."""
     if spool is None:
-        filament.backup_spool_id = None
         filament.spoolman_spool_id = None
         filament.spool_location = ''
         filament.match_state = 'keine'
@@ -188,16 +187,6 @@ def assign_spool(filament, spool):
     filament.match_state = 'manuell'
     filament.match_delta_e = round(color_cost(filament.color, spool), 1)
     filament.snapshot_assign = spool_snapshot(spool)
-    if filament.backup_spool_id == spool['id']:
-        filament.backup_spool_id = None
-
-
-def set_backup_spool(filament, spool_id):
-    """Zweitspule (Auto-Nachfüllen im AMS) setzen oder mit None entfernen."""
-    if spool_id and filament.spoolman_spool_id and int(spool_id) != filament.spoolman_spool_id:
-        filament.backup_spool_id = int(spool_id)
-    else:
-        filament.backup_spool_id = None
 
 
 def replacement_overrides():
@@ -452,16 +441,9 @@ def filament_resource_key(f):
     return f'mat:{(f.material or "?").upper()}:{norm_hex(f.color) or "------"}'
 
 
-def filament_backup_key(f):
-    """Zweitspule als Ressource – nur zusammen mit einer zugeordneten Hauptspule."""
-    if f.backup_spool_id and filament_resource_key(f).startswith('spool:'):
-        return f'spool:{f.backup_spool_id}'
-    return None
-
-
 def spool_title(sp):
-    """Anzeigename einer Spule aus Spoolman, z. B. 'Matte Latte Brown PLA'."""
-    name = (sp.get('filament_name') or sp.get('name') or f"Spule #{sp.get('id')}").strip()
+    """Anzeigename einer Spule aus Spoolman mit Hersteller, z. B. 'Bambu Lab Matte Latte Brown PLA'."""
+    name = (sp.get('name') or sp.get('filament_name') or f"Spule #{sp.get('id')}").strip()
     mat = (sp.get('material') or '').strip()
     if mat and mat.upper() not in name.upper():
         name = f'{name} {mat}'
@@ -477,7 +459,7 @@ def resource_info(key, spool_by_id):
             col = colors[0] if colors else norm_hex(sp.get('color_hex'))
             loc = str(sp.get('location') or '')
             title = spool_title(sp)
-            short_name = (sp.get('filament_name') or sp.get('name') or f'Spule #{sid}').strip()
+            short_name = (sp.get('name') or sp.get('filament_name') or f'Spule #{sid}').strip()
             gone = bool(sp.get('archived'))
             label = f'Ort {loc} ({title})' if loc else f'{title} (ohne Ort)'
             if gone:
@@ -519,17 +501,9 @@ def refresh_stale_assignments(spools):
     if not spools:
         return 0
     by_id = {sp['id']: sp for sp in spools}
-    cleared = 0
-    for f in (PlanPlateFilament.query.filter(PlanPlateFilament.backup_spool_id.isnot(None)).all()):
-        sp = by_id.get(f.backup_spool_id)
-        if sp is None or sp.get('archived'):
-            f.backup_spool_id = None
-            cleared += 1
     stale = stale_filaments(by_id)
     if not stale:
-        if cleared:
-            db.session.commit()
-        return cleared
+        return 0
     s = settings()
     by_plate = {}
     for f in stale:
@@ -565,23 +539,14 @@ def refresh_stale_assignments(spools):
 def forecast_by_spool(plates, spool_by_id, spools, unsure):
     """Prognose pro Spule: Gramm aller gegebenen (offenen) Plates × offene Exemplare gegen remaining_weight.
 
-    Mit Zweitspule geht, was die Hauptspule nicht mehr hat, auf die Zweitspule."""
+    Reicht eine Spule nicht, wird die Nachfüllspule genannt (zentral festgelegt oder automatisch)."""
     need = {}
-    backups = {}
     for plate in plates:
         n = open_copies(plate)
         for f in plate.filaments:
             key = filament_resource_key(f)
             if key.startswith('spool:'):
                 need[key] = need.get(key, 0.0) + (f.used_g or 0.0) * n
-                bkey = filament_backup_key(f)
-                if bkey:
-                    backups.setdefault(key, bkey)
-    for key, bkey in backups.items():
-        rem = resource_info(key, spool_by_id).get('remaining')
-        if rem is not None and need.get(key, 0) > rem:
-            need[bkey] = need.get(bkey, 0.0) + need[key] - rem
-            need[key] = rem
     overrides = replacement_overrides()
     rows = []
     for key, g in need.items():

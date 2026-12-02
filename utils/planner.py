@@ -46,6 +46,9 @@ TIME_TIEBREAK_PER_S = 1e-7
 # Zusatzkosten je Einlage – weich, damit der Planer notfalls trotzdem wechselt
 NOCHANGE_PENALTY = 1.5
 NOCHANGE_LOOKBACK = timedelta(hours=2)
+# Reicht eine Spule mitten in einem Druck nicht mehr, kommt die Nachfüllspule dazu ins AMS
+# (Auto-Nachfüllen) – so wird die alte aufgebraucht. Darunter lohnt das nicht: gleich tauschen.
+MIN_LEFTOVER_G = 2.0
 # Bewertungsbudget der lokalen Suche: ~EVAL_WORK / Anzahl Plates Simulationen.
 # Fest statt zeitbasiert, damit das Ergebnis auf jedem Rechner gleich ist.
 EVAL_WORK = 320000
@@ -62,7 +65,6 @@ class Item:
     preview: str = None
     meta: dict = field(default_factory=dict)
     pin: int = None                      # feste Position (0-basiert) oder None
-    backups: dict = field(default_factory=dict)   # {hauptspule: zweitspule} – beide gleichzeitig im AMS
 
 
 @dataclass
@@ -199,17 +201,20 @@ class Problem:
     def cost(self, free_order):
         return self.simulate(self.expand(free_order))
 
-    def simulate(self, order, substitutions=None, record=False, retire=()):
+    def simulate(self, order, substitutions=None, record=False, retire=(), additions=None):
         """Kosten einer Reihenfolge (KTNS). Mit record=True zusätzlich die Schrittdetails.
 
         substitutions: {(position, alte_ressource): neue_ressource} für Ersatzspulen.
+        additions:     {position: {ressource}} zusätzlich im AMS (Nachfüllspule).
         """
         self.evals += 1
         all_needs = self.needs
-        if substitutions:
+        if substitutions or additions:
             needs = []
             for pos, idx in enumerate(order):
-                needs.append(tuple(sorted({substitutions.get((pos, r), r) for r in all_needs[idx]})))
+                need = {(substitutions or {}).get((pos, r), r) for r in all_needs[idx]}
+                need |= (additions or {}).get(pos, set())
+                needs.append(tuple(sorted(need)))
         else:
             needs = [all_needs[idx] for idx in order]
 
@@ -639,27 +644,15 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         base += [i for i in range(len(plannable)) if i not in base]
     order, _ = optimize(problem, base)
 
-    # Gramm je Schritt; mit Zweitspule geht, was die Hauptspule nicht mehr hat, auf die Zweitspule
+    # Spulen, die laut Prognose nicht reichen → Nachfüllspule einplanen. Im Druck, in dem die Spule
+    # leer wird, liegen beide im AMS (Auto-Nachfüllen, die alte wird aufgebraucht), danach nur die neue.
     pos_grams = [dict(plannable[idx].grams) for idx in order]
-    used = {}
-    for pos, idx in enumerate(order):
-        for prim, back in (plannable[idx].backups or {}).items():
-            rem = (resources.get(prim) or {}).get('remaining')
-            g = pos_grams[pos].get(prim, 0.0)
-            if rem is None or g <= 0:
-                continue
-            take = min(g, max(0.0, rem - used.get(prim, 0.0)))
-            pos_grams[pos][prim] = take
-            pos_grams[pos][back] = pos_grams[pos].get(back, 0.0) + g - take
-        for k, g in pos_grams[pos].items():
-            used[k] = used.get(k, 0.0) + g
-
-    # Spulen, die laut Prognose nicht reichen → Ersatzspule ab dem Schritt einplanen
     substitutions = {}
+    additions = {}           # Position → {zusätzliche Ressource}
+    joined = {}              # neue Ressource → (alte Ressource, Position)
     warnings = []
     retire = set()
     res_info = dict(resources)
-    used_total = {}
     for key, info in resources.items():
         rem = info.get('remaining')
         if rem is None:
@@ -670,44 +663,55 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
             if g <= 0:
                 continue
             if cum + g > rem + 1e-6:
+                left = max(0.0, rem - cum)
                 needed = sum(pos_grams[p2].get(key, 0.0) for p2 in range(pos, len(order)))
-                repl = replacement_for(key, needed) if replacement_for else None
+                repl = replacement_for(key, needed - left) if replacement_for else None
                 label = info.get('label', key)
-                if pos == 0:
-                    reach = 'reicht nicht für Schritt 1'
-                else:
-                    reach = f'reicht nur bis Schritt {pos}'
                 if repl:
                     new_key, new_info = repl
+                    new_label = new_info.get('label', new_key)
                     res_info[new_key] = new_info
                     retire.add(key)
-                    for p2 in range(pos, len(order)):
+                    slots_needed = set(plannable[idx].resources) | additions.get(pos, set()) | {new_key}
+                    join = left >= MIN_LEFTOVER_G and len(slots_needed) <= SLOTS
+                    if join:
+                        additions.setdefault(pos, set()).add(new_key)
+                        joined[new_key] = (key, pos)
+                        pos_grams[pos][key] = left
+                        pos_grams[pos][new_key] = pos_grams[pos].get(new_key, 0.0) + g - left
+                        text = (f'{label} reicht in Schritt {pos + 1} nur noch für ca. {left:.0f} g → '
+                                f'{new_label} kommt als Nachfüllspule dazu ins AMS (füllt automatisch nach), '
+                                f'danach nur noch {new_label}')
+                    else:
+                        reach = 'reicht nicht für Schritt 1' if pos == 0 else f'reicht nur bis Schritt {pos}'
+                        why = ('' if left < MIN_LEFTOVER_G
+                               else ' (kein Slot frei, um beide Spulen gleichzeitig einzulegen)')
+                        text = f'{label} {reach} → vor Schritt {pos + 1} {new_label} einlegen{why}'
+                    for p2 in range(pos + 1 if join else pos, len(order)):
                         if key in plannable[order[p2]].resources:
                             substitutions[(p2, key)] = new_key
                     warnings.append({'type': 'spule_reicht_nicht', 'resource': key, 'step': pos + 1,
-                                     'replacement': new_key,
-                                     'text': f'{label} {reach} → vor Schritt {pos + 1} '
-                                             f'{new_info.get("label", new_key)} einlegen'})
+                                     'replacement': new_key, 'joined': join, 'text': text})
                 else:
+                    reach = 'reicht nicht für Schritt 1' if pos == 0 else f'reicht nur bis Schritt {pos}'
                     warnings.append({'type': 'spule_reicht_nicht', 'resource': key, 'step': pos + 1,
-                                     'replacement': None,
-                                     'text': f'{label} {reach} (es fehlen ca. {needed - (rem - cum):.0f} g) '
-                                             f'– keine Ersatzspule gefunden'})
+                                     'replacement': None, 'joined': False,
+                                     'text': f'{label} {reach} (es fehlen ca. {needed - left:.0f} g) '
+                                             f'– keine Nachfüllspule gefunden'})
                 break
             cum += g
-        used_total[key] = cum
 
-    sim = problem.simulate(order, substitutions=substitutions or None, record=True, retire=retire)
+    sim = problem.simulate(order, substitutions=substitutions or None, record=True, retire=retire,
+                           additions=additions or None)
     replaced = {w['replacement']: w['resource'] for w in warnings if w.get('replacement')}
-    steps = _describe(problem, plannable, order, sim, res_info, config, retire, replaced)
+    steps = _describe(problem, plannable, order, sim, res_info, config, retire, replaced, joined)
 
     # Gramm pro Spule gegen den Rest
     grams = {}
-    for pos, idx in enumerate(order):
-        it = plannable[idx]
-        for r in it.resources:
+    for pos in range(len(order)):
+        for r, g in pos_grams[pos].items():
             key = substitutions.get((pos, r), r)
-            grams[key] = grams.get(key, 0.0) + pos_grams[pos].get(r, 0.0)
+            grams[key] = grams.get(key, 0.0) + g
     gram_rows = []
     for key, g in sorted(grams.items(), key=lambda kv: res_info.get(kv[0], {}).get('label', kv[0])):
         info = res_info.get(key, {})
@@ -763,8 +767,9 @@ def _res_name(res_info, key):
     return f'{name} (Ort {loc})' if loc else name
 
 
-def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=None):
+def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=None, joined=None):
     replaced = replaced or {}
+    joined = joined or {}
     steps = []
     raw = sim['steps']
     # Befüllung: Erst-Einlagen in anfangs leere Slots auf Schritt 1 vorziehen
@@ -817,7 +822,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
         for a in outs:
             name = _res_name(res_info, a['res'])
             if a['res'] in retire:
-                reasons.append(f'{name} raus, weil die Spule laut Prognose nicht mehr reicht')
+                reasons.append(f'{name} raus, weil laut Prognose leer bzw. nicht mehr ausreichend')
             elif isinstance(a['res'], str) and a['res'].startswith('unknown:'):
                 reasons.append(f'Slot {a["slot"] + 1} raus, weil die Belegung unbekannt ist und der Slot gebraucht wird')
             elif a.get('next_use') is None:
@@ -835,7 +840,12 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
                 zname = problem.zones_s[z][2] if z is not None else 'der Abwesenheit'
                 reasons.append(f'{_res_name(res_info, a["res"])} schon jetzt rein, damit vor {zname} '
                                f'(Schritt {a["moved_from"] + 1}) kein Wechsel nötig ist')
-            if a['res'] in replaced:
+            if a['res'] in joined:
+                old, jpos = joined[a['res']]
+                reasons.append(f'{_res_name(res_info, a["res"])} als Nachfüllspule zu {_res_name(res_info, old)} – '
+                               f'in Schritt {jpos + 1} wird {_res_name(res_info, old)} aufgebraucht, '
+                               f'der Drucker füllt automatisch nach')
+            elif a['res'] in replaced:
                 reasons.append(f'{_res_name(res_info, a["res"])} als Ersatz für '
                                f'{_res_name(res_info, replaced[a["res"]])}, die nicht mehr reicht')
         if pos == 0 and fill:
@@ -849,9 +859,10 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             elif shared:
                 names = ' + '.join(_res_short(res_info, r) for r in shared)
                 reasons.append(f'nach Schritt {pos}, weil {names} schon im AMS ist')
-        for prim, back in (it.backups or {}).items():
-            reasons.append(f'{_res_name(res_info, back)} als Zweitspule zu {_res_name(res_info, prim)} im AMS '
-                           f'(füllt automatisch nach, wenn die erste leer ist)')
+        for new, (old, jpos) in joined.items():
+            if jpos == pos and not any(a['type'] == 'in' and a['res'] == new for a in ins):
+                reasons.append(f'{_res_name(res_info, old)} wird hier aufgebraucht, {_res_name(res_info, new)} '
+                               f'liegt als Nachfüllspule mit im AMS')
         if it.pin is not None:
             reasons.append(f'fixiert an Position {pos + 1}')
         if it.priority == 'dringend':

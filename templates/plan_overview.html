@@ -80,7 +80,7 @@
                         <span class="text-nowrap">{{ '%.0f'|format(row.needed) }} / {{ '%.0f'|format(row.remaining) if row.remaining is not none else '?' }} g</span>
                     </div>
                     {% if row.ok == false %}
-                    <div class="small">{% if row.replacement %}Reicht nicht – Ersatz: Ort {{ row.replacement.location }} ({{ row.replacement.name }}, {{ '%.0f'|format(row.replacement.remaining_weight or 0) }} g){% else %}Reicht nicht – keine Ersatzspule mit genug Rest gefunden{% endif %}</div>
+                    <div class="small">{% if row.replacement %}Reicht nicht – Nachfüllspule{{ " (festgelegt)" if row.replacement_fixed }}: Ort {{ row.replacement.location }} ({{ row.replacement.name }}, {{ '%.0f'|format(row.replacement.remaining_weight or 0) }} g){% else %}Reicht nicht – keine Nachfüllspule mit genug Rest gefunden{% endif %}</div>
                     {% endif %}
                 </li>
                 {% endfor %}

@@ -183,6 +183,32 @@ def test_m006_copies_and_queue_without_unique(tmp_path):
     assert events == {'auto_cali_for_user_param.gcode': 1, 'fremd': 0}
 
 
+def test_m007_backup_spools_become_central_refills(tmp_path):
+    import json
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute('DELETE FROM schema_version WHERE version >= 7')
+    conn.execute("INSERT INTO settings (id, plan_replacements) VALUES (1, '{\"5\": 7}')")
+    conn.execute("INSERT INTO printer_file (id, filename) VALUES (1, '/a.gcode.3mf')")
+    conn.execute('INSERT INTO plan_file (id, printer_file_id, archived, on_printer, needs_reparse, sort_order) '
+                 'VALUES (1, 1, 0, 1, 0, 0)')
+    conn.execute("INSERT INTO plan_plate (id, file_id, plate_index, print_seconds, weight_g, status) "
+                 "VALUES (1, 1, 1, 60, 1, 'offen')")
+    conn.execute("INSERT INTO plan_plate_filament (plate_id, slicer_filament_id, match_state, spoolman_spool_id, "
+                 "backup_spool_id) VALUES (1, 1, 'manuell', 25, 29), (1, 2, 'manuell', 5, 8)")
+    conn.commit()
+    conn.close()
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    data = json.loads(conn.execute('SELECT plan_replacements FROM settings WHERE id = 1').fetchone()[0])
+    left = conn.execute('SELECT COUNT(*) FROM plan_plate_filament WHERE backup_spool_id IS NOT NULL').fetchone()[0]
+    conn.close()
+    assert data == {'5': 7, '25': 29} and left == 0, 'bestehende Festlegung bleibt'
+
+
 def test_backup_rotation_keeps_last_10(tmp_path):
     from utils.migrations import backup_sqlite
     db_path = str(tmp_path / 'x.db')

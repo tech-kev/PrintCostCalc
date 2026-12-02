@@ -251,7 +251,7 @@ def test_overview_shows_forecast_with_replacement(setup_db, client):
                                         'filaments': [fil(1, '#F4D03F', 90)]}])
     login(client)
     html = client.get('/plan?filter=alle').get_data(as_text=True)
-    assert 'Spulen-Prognose' in html and 'Ersatz: Ort 27' in html
+    assert 'Spulen-Prognose' in html and 'Nachfüllspule: Ort 27' in html
 
 
 def _with_spools(monkeypatch, spools):
@@ -334,7 +334,7 @@ def test_overview_names_spools_like_spoolman(setup_db, client):
     add_file('2_gelb.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 9, 'filaments': [fil(1, '#F4D03F', 9)]}])
     login(client)
     html = client.get('/plan').get_data(as_text=True)
-    assert 'Ort 2 (PLA Basic Gelb)' in html
+    assert 'Ort 2 (Bambu Lab PLA Basic Gelb)' in html
 
 
 def test_pending_reparse_only_counts_files_on_printer(setup_db, client):
@@ -386,8 +386,8 @@ def test_quantity_copies_scrap_and_note(setup_db, client):
     assert '2/2 · 1× Ausschuss' in html
 
 
-def test_backup_spool_and_replacement_override(setup_db, client):
-    from models import PlanPlateFilament, Settings, db
+def test_central_refill_spool(setup_db, client):
+    from models import Settings
     pf = add_file('2_gelb-viel.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 90,
                                             'filaments': [fil(1, '#F4D03F', 90)]}])
     f = pf.plates[0].filaments[0]
@@ -395,18 +395,19 @@ def test_backup_spool_and_replacement_override(setup_db, client):
     login(client)
     client.post('/api/plan/queue', json={'action': 'add_all'})
     html = client.get('/plan/planner').get_data(as_text=True)
-    assert 'reicht nicht für Schritt 1' in html and 'data-replacement-for="2"' in html
-    # Wechselspule festlegen: Ort 1 (Rot) passt farblich nicht → nur Kandidaten mit ähnlicher Farbe
+    assert 'reicht in Schritt 1 nur noch für ca. 40 g' in html and 'data-replacement-for="2"' in html
+    # Zentrale Nachfüllspule für Ort 2 festlegen (Spule 9 = Ort 27)
+    d = client.get(f'/api/plan/filaments/{f.id}').get_json()
+    assert d['refill_for']['spool_id'] == 2 and d['refill_for']['current'] is None
+    assert 9 in [c['id'] for c in d['refill_for']['candidates']]
+    assert 'Bambu Lab' in d['refill_for']['label']                 # Hersteller im Namen
     assert client.post('/api/plan/replacement', json={'spool_id': 2, 'replacement_id': 9}).status_code == 200
     assert Settings.query.first().plan_replacements == {'2': 9}
-    # Zweitspule: Ort 27 liegt zusammen mit Ort 2 im AMS → keine Warnung mehr
-    r = client.post(f'/api/plan/filaments/{f.id}/assign', json={'spool_id': 2, 'backup_spool_id': 9})
-    assert r.status_code == 200
-    f = db.session.get(PlanPlateFilament, f.id)
-    assert f.backup_spool_id == 9 and f.spoolman_spool_id == 2
+    assert client.get(f'/api/plan/filaments/{f.id}').get_json()['refill_for']['current'] == 9
+    # Ort 2 (40 g) wird im Druck aufgebraucht, Ort 27 liegt als Nachfüllspule mit im AMS
     html = client.get('/plan/planner').get_data(as_text=True)
-    assert 'reicht nicht' not in html and 'als Zweitspule' in html
-    assert client.get(f'/api/plan/filaments/{f.id}').get_json()['backup_spool_id'] == 9
+    assert 'reicht in Schritt 1 nur noch für ca. 40 g' in html and 'als Nachfüllspule zu' in html
+    assert '+27' in html                                           # Chip zeigt die Nachfüllspule
 
 
 def test_unmatched_events_can_be_dismissed(setup_db, client):

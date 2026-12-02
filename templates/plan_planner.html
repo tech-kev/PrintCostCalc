@@ -211,7 +211,7 @@
 <div class="alert alert-warning py-2 small d-flex flex-wrap align-items-center gap-2">
     <span><i class="bi bi-exclamation-triangle-fill"></i> {{ w.text }}</span>
     {% if w.spool_id and w.candidates %}
-    <span class="ms-auto d-flex align-items-center gap-1">Wechselspule:
+    <span class="ms-auto d-flex align-items-center gap-1 text-nowrap">Nachfüllspule:
         <select class="form-select form-select-sm w-auto" data-replacement-for="{{ w.spool_id }}">
             <option value="">automatisch</option>
             {% for c in w.candidates %}<option value="{{ c.id }}" {{ 'selected' if w.fixed and w.replacement == 'spool:' ~ c.id }}>{{ c.label }} · {{ '%.0f'|format(c.remaining or 0) }} g</option>{% endfor %}
