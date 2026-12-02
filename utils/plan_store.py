@@ -62,6 +62,7 @@ def ingest_parse_result(printer_file, parse_result, spools=None):
     bzw. Slicer-Filament-ID gleich bleiben.
     """
     pf = ensure_plan_file(printer_file)
+    pf.name_aliases = dict(pf.name_aliases or {}, file=list(parse_result.get('names') or []))
     plates_in = parse_result.get('plates') or []
     old = {p.plate_index: p for p in pf.plates}
     keep = set()
@@ -279,6 +280,17 @@ def _remove_one_entry(plate):
                .order_by(PlanQueueEntry.skipped, PlanQueueEntry.position).all())
     if entries:
         db.session.delete(entries[0])
+
+
+def learn_alias(plan_file, name):
+    """Vom Drucker gemeldeten Auftragsnamen dieser Datei zuordnen (für künftige Start-/Endmeldungen)."""
+    name = (name or '').strip()[:200]
+    if not name:
+        return
+    aliases = dict(plan_file.name_aliases or {})
+    learned = [n for n in aliases.get('learned') or [] if n != name]
+    aliases['learned'] = (learned + [name])[-10:]
+    plan_file.name_aliases = aliases
 
 
 def set_plate_status(plate, status, when=None, all_copies=False):

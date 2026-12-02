@@ -91,6 +91,43 @@ def test_match_subtask():
     assert plate_from_gcode_file('Metadata/plate_12.gcode') == 12
 
 
+def test_match_subtask_aliases_gcode_file_and_duration():
+    cands = [(1, '/64_MW-RectangularPod.gcode.3mf', [1], True, ['vase4', 'Plate 1']),
+             (2, '/68_Shoe_Rack.gcode.3mf', [1, 2], True, [])]
+    # Drucker meldet den Projektnamen aus der 3MF statt des Dateinamens
+    assert match_subtask('vase4', '/data/Metadata/plate_1.gcode', cands) == (1, 1, '')
+    # Dateiname nur im gcode_file
+    assert match_subtask('irgendwas', '/sdcard/68_Shoe_Rack.gcode.3mf', cands)[0] == 2
+    # Notlösung über die Dauer: eindeutige Datei im Plan
+    durations = [(1, 1, 35820), (2, 1, 17220), (2, 2, 17220)]
+    assert match_subtask('fremd', '/data/Metadata/plate_1.gcode', cands, remaining_s=35760, durations=durations) == \
+        (1, 1, 'über die Druckdauer zugeordnet')
+    assert match_subtask('fremd', '/data/Metadata/plate_2.gcode', cands, remaining_s=17200, durations=durations)[:2] == (2, 2)
+    # mehrdeutig (zwei Dateien gleich lang) → nicht zuordnen
+    fid, _, reason = match_subtask('fremd', '', cands, remaining_s=1000, durations=[(1, 1, 1000), (2, 1, 1010)])
+    assert fid is None and 'keine Datei' in reason
+    assert match_subtask('fremd', '', cands, remaining_s=5000, durations=durations)[0] is None
+
+
+def test_extract_names_from_3mf():
+    from tests.fixtures.make_3mf import single
+    import zipfile
+    from io import BytesIO
+    base = single()
+    buf = BytesIO()
+    with zipfile.ZipFile(BytesIO(base)) as src, zipfile.ZipFile(buf, 'w') as zf:
+        for item in src.infolist():
+            zf.writestr(item, src.read(item.filename))
+        zf.writestr('3D/3dmodel.model', '<?xml version="1.0"?><model><metadata name="Title">vase4</metadata>'
+                                        '<metadata name="Designer">x</metadata><resources/></model>')
+        zf.writestr('Metadata/model_settings.config',
+                    '<config><object id="2">\n<metadata key="name" value="vase4.stl"/>\n<metadata key="extruder" value="1"/>'
+                    '</object><plate><metadata key="plater_id" value="1"/><metadata key="plater_name" value="Pod &amp; Deckel"/>'
+                    '</plate></config>')
+    from utils.parser import _parse_3mf
+    assert _parse_3mf(buf.getvalue())['names'] == ['vase4', 'Pod & Deckel']
+
+
 def test_transitions():
     k = ['fuchs', '/data/Metadata/plate_1.gcode']
     job = lambda st, name='fuchs': {'gcode_state': st, 'subtask_name': name, 'gcode_file': k[1]}  # noqa: E731
@@ -204,3 +241,85 @@ def test_tracker_survives_restart(plan_db, flask_app):
     svc2.handle_report({'print': {'gcode_state': 'FINISH', 'subtask_name': '11+5+1_fuchs',
                                   'gcode_file': '/data/Metadata/plate_1.gcode'}})
     assert PlanPrintEvent.query.count() == n
+
+
+def _run(svc, **p):
+    svc.handle_report({'print': p})
+
+
+def test_alias_from_3mf_and_learning(plan_db, flask_app):
+    """Drucker meldet den Projektnamen; Zuordnung über Namen aus der 3MF, sonst über Dauer + Lernen."""
+    from models import PlanPlate, PlanPrintEvent, PrinterFile, db
+    from tests.fixtures.make_3mf import make_3mf
+    from utils.bambu_mqtt import MqttService
+    from utils.parser import _parse_3mf
+    from utils.plan_store import ingest_parse_result, queue_add
+    pod = PrinterFile(filename='/64_MW-RectangularPod.gcode.3mf', preview_images=[])
+    db.session.add(pod)
+    db.session.commit()
+    data = make_3mf([{'index': 1, 'prediction': 35820, 'weight': 90, 'filaments': [
+        {'id': 1, 'type': 'PLA', 'color': '#B0A080', 'used_g': 90, 'used_m': 30}]}],
+        extra={'3D/3dmodel.model': '<model><metadata name="Title">vase4</metadata></model>'})
+    pod_file = ingest_parse_result(pod, _parse_3mf(data))
+    db.session.commit()
+    svc = MqttService(flask_app)
+    _run(svc, gcode_state='RUNNING', subtask_name='vase4', gcode_file='/data/Metadata/plate_1.gcode',
+         mc_percent=0, mc_remaining_time=597)
+    plate = pod_file.plates[0]
+    db.session.refresh(plate)
+    assert plate.status == 'druckt'
+
+    # Ohne Namen in der 3MF: über die Dauer (Plate steht im Plan) – Name wird gelernt, Ende passt dann
+    svc2 = MqttService(flask_app)
+    fuchs1 = plan_db.plates[0]
+    queue_add([fuchs1.id])
+    plate.status = 'offen'
+    db.session.commit()
+    _run(svc2, gcode_state='RUNNING', subtask_name='Fuchs Projekt', gcode_file='/data/Metadata/plate_1.gcode',
+         mc_percent=0, mc_remaining_time=10)
+    db.session.refresh(fuchs1)
+    assert fuchs1.status == 'druckt'
+    assert 'Fuchs Projekt' in plan_db.name_aliases['learned']
+    _run(svc2, gcode_state='FINISH', mc_percent=100, mc_remaining_time=0)
+    db.session.refresh(fuchs1)
+    assert fuchs1.printed_count == 1
+    assert 'über die Druckdauer' in PlanPrintEvent.query.filter_by(kind='start').order_by(PlanPrintEvent.id.desc()).first().message
+
+
+def test_finish_falls_back_to_single_printing_plate(plan_db, flask_app):
+    from models import PlanPrintEvent, db
+    from utils.bambu_mqtt import apply_event
+    p = plan_db.plates[1]
+    p.status = 'druckt'
+    db.session.commit()
+    assert apply_event('finish', {'subtask_name': 'ganz anders', 'gcode_file': ''}) == p.id
+    db.session.refresh(p)
+    assert p.printed_count == 1 and 'ganz anders' in plan_db.name_aliases['learned']
+    assert not PlanPrintEvent.query.filter_by(kind='unmatched').count()
+
+
+def test_manual_assignment_learns_name(plan_db, flask_app, client):
+    from models import PlanPrintEvent, User, db
+    from utils.bambu_mqtt import MqttService
+    from werkzeug.security import generate_password_hash
+    if not User.query.filter_by(username='mqtt').first():
+        db.session.add(User(username='mqtt', password_hash=generate_password_hash('pw123456'), is_admin=True))
+        db.session.commit()
+    client.post('/login', data={'username': 'mqtt', 'password': 'pw123456'})
+    svc = MqttService(flask_app)
+    _run(svc, gcode_state='RUNNING', subtask_name='vase4', gcode_file='/data/Metadata/plate_2.gcode')
+    ev = PlanPrintEvent.query.filter_by(kind='unmatched').one()
+    cands = client.get(f'/api/plan/events/{ev.id}/candidates').get_json()
+    p2 = plan_db.plates[1]
+    assert p2.id in [c['id'] for c in cands['plates']]
+    r = client.post(f'/api/plan/events/{ev.id}/assign', json={'plate_id': p2.id})
+    assert r.get_json()['plate_status'] == 'druckt'
+    db.session.refresh(ev)
+    assert ev.dismissed and 'vase4' in plan_db.name_aliases['learned']
+    # Worker übernimmt die laufende Plate nachträglich, Ende wird über den gelernten Namen erkannt
+    svc.write_interval = 0
+    _run(svc, mc_percent=10)
+    assert svc.tracker['plate_id'] == p2.id
+    _run(svc, gcode_state='FINISH', mc_percent=100)
+    db.session.refresh(p2)
+    assert p2.printed_count == 1
