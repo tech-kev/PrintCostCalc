@@ -63,7 +63,10 @@ for d in "${DISTROS[@]}"; do
         ubuntu2404) base=ubuntu:24.04 ;;
         *) echo "Unbekannte Distribution $d"; exit 2 ;;
     esac
-    docker build -q --build-arg BASE="$base" -t "pcc-systemd:$d" "$ROOT/tests/integration/systemd" >/dev/null
+    # Vorhandenes Image wiederverwenden (PCC_REBUILD_IMAGES=1 erzwingt den Neubau)
+    if [[ -n "${PCC_REBUILD_IMAGES:-}" ]] || ! docker image inspect "pcc-systemd:$d" >/dev/null 2>&1; then
+        docker build -q --build-arg BASE="$base" -t "pcc-systemd:$d" "$ROOT/tests/integration/systemd" >/dev/null
+    fi
 done
 
 log "Bare-Repo vorbereiten"
