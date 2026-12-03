@@ -678,3 +678,18 @@ def test_unmatched_running_print_offers_assign_on_phone(setup_db, client):
     st.printer_state = {}
     PlanPrintEvent.query.delete()
     db.session.commit()
+
+
+def test_unsure_filter_only_counts_open_plates(setup_db):
+    """Unsicher zugeordnet zählt nur bei Plates, die noch gedruckt werden."""
+    from utils.plan_store import set_plate_status
+    from utils.plan_view import overview
+    pf = add_file('unsicher.gcode.3mf', [{'index': 1, 'prediction': 1, 'weight': 1, 'filaments': [fil(1, '#123456')]},
+                                         {'index': 2, 'prediction': 1, 'weight': 1, 'filaments': [fil(1, '#123456')]}])
+    for p in pf.plates:
+        for f in p.filaments:
+            f.match_state = 'auto_unsicher'
+    set_plate_status(pf.plates[0], 'gedruckt')
+    assert [f.id for f in overview('alle', 'unsicher')['files']] == [pf.id]      # Plate 2 noch offen
+    set_plate_status(pf.plates[1], 'gedruckt')
+    assert overview('alle', 'unsicher')['files'] == []
