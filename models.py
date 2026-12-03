@@ -186,7 +186,7 @@ class WorkerState(db.Model):
 # Eigenständiges Modul; einzige Verbindung zur Kostenkalkulation: Calculation.plan_project_id.
 # Daten gelten global (nicht pro Benutzer).
 
-PLAN_PRIORITIES = ('normal', 'hoch', 'dringend')
+PLAN_PRIORITIES = ('niedrigst', 'niedrig', 'normal', 'hoch', 'dringend')
 PLATE_STATUSES = ('offen', 'druckt', 'gedruckt', 'abgebrochen')
 MATCH_STATES = ('auto_sicher', 'auto_unsicher', 'vorschlag', 'manuell', 'keine')
 

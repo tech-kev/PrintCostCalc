@@ -29,7 +29,8 @@ STATUS_LABELS = {
     'gedruckt': ('Gedruckt', 'success'),
     'abgebrochen': ('Abgebrochen', 'danger'),
 }
-PRIORITY_LABELS = {'normal': ('Normal', 'secondary'), 'hoch': ('Hoch', 'warning'), 'dringend': ('Dringend', 'danger')}
+PRIORITY_LABELS = {'niedrigst': ('Am niedrigsten', 'secondary'), 'niedrig': ('Niedrig', 'secondary'),
+                   'normal': ('Normal', 'secondary'), 'hoch': ('Hoch', 'warning'), 'dringend': ('Dringend', 'danger')}
 PROJECT_STATUS = {'offen': 'secondary', 'in Arbeit': 'primary', 'fertig': 'success'}
 
 

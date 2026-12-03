@@ -30,6 +30,7 @@ Kosten
       Leerlauf wert – lange Drucke wandern dadurch von selbst in Nacht und Arbeitszeit.
       Modus "wechsel": nur als Gleichstandsregel.
   * Priorität "dringend" steht hart vorne, "hoch" bekommt eine starke Positionsstrafe.
+    "niedrig" bekommt eine Strafe, je weiter vorne es steht; "niedrigst" steht hart am Ende.
     Prioritäten übersteuern den Modus.
   * Fixierte Plates (Item.pin) stehen fest an ihrer Position; optimiert wird nur der Rest.
 """
@@ -41,6 +42,7 @@ from datetime import datetime, time, timedelta
 
 SLOTS = 4
 HIGH_POSITION_WEIGHT = 2.0
+LOW_POSITION_WEIGHT = 1.0
 URGENT_VIOLATION = 1e6
 # Modus "wechsel": Gesamtdauer nur als Gleichstandsregel (100 h ≈ 0,04 Einlagen)
 TIME_TIEBREAK_PER_S = 1e-7
@@ -191,6 +193,8 @@ class Problem:
         self.prio = [it.priority for it in items]
         self.urgent = [p == 'dringend' for p in self.prio]
         self.high = [p == 'hoch' for p in self.prio]
+        self.low = [p == 'niedrig' for p in self.prio]
+        self.lowest = [p == 'niedrigst' for p in self.prio]
         self.durations = [max(0, int(it.duration_s or 0)) for it in items]
         self.evals = 0
         self.now = config.now or datetime.now()
@@ -266,7 +270,9 @@ class Problem:
         ins_det = [] if zones else None     # [(slot, alt, neu)] je Schritt
         cost = 0.0
         seen_normal = False
-        urgent, high = self.urgent, self.high
+        urgent, high, low, lowest = self.urgent, self.high, self.low, self.lowest
+        seen_lowest = False
+        last = len(order) - 1
         inf = float('inf')
         if zones:
             # Zeitachse ohne Vorziehen mitführen (wie in _avoid_zone_changes), um Wechsel in einer
@@ -285,6 +291,13 @@ class Problem:
                 seen_normal = True
             if high[idx]:
                 cost += HIGH_POSITION_WEIGHT * pos
+            elif low[idx]:
+                cost += LOW_POSITION_WEIGHT * (last - pos)
+            # "niedrigst" hart am Ende: nichts anderes danach
+            if lowest[idx]:
+                seen_lowest = True
+            elif seen_lowest:
+                cost += URGENT_VIOLATION
             actions = [] if record else None
             n_in = 0
             prev_need = needs[pos - 1] if pos else ()
@@ -516,14 +529,15 @@ def _greedy(problem, first=None):
             tick += 1
     while remaining:
         urgent_left = [i for i in remaining if problem.urgent[i]]
-        pool = urgent_left or remaining
+        not_lowest = [i for i in remaining if not problem.lowest[i]]
+        pool = urgent_left or not_lowest or remaining
         best = None
         for i in pool:
             need = problem.needs[i]
             missing = sum(1 for r in need if r not in loaded)
             overlap = len(need) - missing
             # Plates, deren Spulen auch andere offene Plates brauchen, eher früh
-            key = (missing, -overlap, 0 if problem.high[i] else 1, i)
+            key = (missing, -overlap, 0 if problem.high[i] else (2 if problem.low[i] else 1), i)
             if best is None or key < best[0]:
                 best = (key, i)
         i = best[1]
@@ -973,6 +987,10 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             reasons.append('nach vorne wegen Priorität dringend')
         elif it.priority == 'hoch':
             reasons.append('nach vorne wegen Priorität hoch')
+        elif it.priority == 'niedrig':
+            reasons.append('eher nach hinten wegen Priorität niedrig')
+        elif it.priority == 'niedrigst':
+            reasons.append('ganz nach hinten wegen Priorität am niedrigsten')
         warns = []
         ti = tinfo[pos]
         if ti['through']:
