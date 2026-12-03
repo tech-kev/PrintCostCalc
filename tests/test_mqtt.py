@@ -340,3 +340,29 @@ def test_manual_assignment_learns_name(plan_db, flask_app, client):
     _run(svc, gcode_state='FINISH', mc_percent=100)
     db.session.refresh(p2)
     assert p2.printed_count == 1
+
+
+def test_running_unmatched_print_is_adopted_once_it_matches(plan_db, flask_app):
+    """Druck läuft schon, war beim Start nicht zuordenbar (oder vor einem Neustart) → sobald er passt,
+    wird er nachträglich als Start übernommen und der Hinweis ausgeblendet."""
+    from models import PlanPrintEvent, db
+    from utils.bambu_mqtt import MqttService
+    from utils.plan_store import learn_alias
+    svc = MqttService(flask_app)
+    svc.write_interval = 0
+    job = {'print': {'gcode_state': 'RUNNING', 'subtask_name': 'Projektname aus 3MF',
+                     'gcode_file': '/data/Metadata/plate_2.gcode', 'mc_percent': 20, 'mc_remaining_time': 8}}
+    svc.handle_report(job)
+    p2 = plan_db.plates[1]
+    db.session.refresh(p2)
+    assert p2.status == 'offen' and PlanPrintEvent.query.filter_by(kind='unmatched', dismissed=False).count() == 1
+    learn_alias(plan_db, 'Projektname aus 3MF')       # z. B. nach dem Update passt der Name jetzt
+    db.session.commit()
+    svc.handle_report({'print': {'mc_percent': 21}})
+    db.session.refresh(p2)
+    assert p2.status == 'druckt' and svc.tracker['plate_id'] == p2.id
+    assert PlanPrintEvent.query.filter_by(kind='unmatched', dismissed=False).count() == 0
+    from models import WorkerState
+    db.session.get(WorkerState, 1).printer_state = {}
+    p2.status = 'offen'
+    db.session.commit()
