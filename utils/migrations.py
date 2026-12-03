@@ -216,6 +216,10 @@ def _m010_einmalige_abwesenheiten(conn):
     add_column_if_missing(conn, 'settings', 'plan_absences_once', "JSON DEFAULT '[]'")
 
 
+def _m011_abhaken_gespeichert(conn):
+    add_column_if_missing(conn, 'plan_queue', 'checks', "JSON DEFAULT '{}'")
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -227,6 +231,7 @@ MIGRATIONS = [
     (8, 'Kalkulation aus Druckplanungs-Projekt', _m008_projekt_kalkulation),
     (9, 'Druckplanung: weitere Namen je Datei für die Druckerzuordnung', _m009_druckernamen),
     (10, 'Druckplanung: einmalige Abwesenheiten', _m010_einmalige_abwesenheiten),
+    (11, 'Druckplanung: abgehakte Spulen/Wechsel browserübergreifend', _m011_abhaken_gespeichert),
 ]
 
 

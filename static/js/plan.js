@@ -722,10 +722,32 @@
         });
     }
 
+    // Handy-Ansicht: Haken werden auf dem Server gespeichert (für alle Browser gleich)
+    function saveCheck(kind, keys, checked, box) {
+        return api('/api/plan/checks', 'POST', { kind: kind, keys: keys, checked: checked }).catch(function (err) {
+            if (box) box.checked = !checked;
+            fail(err);
+        });
+    }
+    // Einmalig: früher nur im Browser gespeicherte Haken übernehmen
+    function adoptLocal(selector, attr, prefix, kind) {
+        var keys = [];
+        document.querySelectorAll(selector).forEach(function (c) {
+            var lk = prefix + c.dataset[attr];
+            try {
+                if (localStorage.getItem(lk) === '1') {
+                    if (!c.checked) { c.checked = true; keys.push(c.dataset[attr]); }
+                    localStorage.removeItem(lk);
+                }
+            } catch (err) {}
+        });
+        if (keys.length) saveCheck(kind, keys, true);
+    }
+    adoptLocal('[data-spool-check]', 'spoolCheck', 'pcc-spool-ready-', 'spool');
+    adoptLocal('[data-todo-check]', 'todoCheck', 'pcc-todo-', 'todo');
+
     // Handy-Ansicht: vorbereitete Spulen abhaken (neue erscheinen unabgehakt)
     document.querySelectorAll('[data-spool-check]').forEach(function (c) {
-        var key = 'pcc-spool-ready-' + c.dataset.spoolCheck;
-        try { c.checked = localStorage.getItem(key) === '1'; } catch (err) {}
         function mark() {
             var li = c.closest('[data-spool-row]');
             if (li) li.classList.toggle('plan-spool-new', !c.checked);
@@ -734,18 +756,16 @@
             if (badge) { badge.textContent = open ? open + ' offen' : 'alle vorbereitet'; badge.className = 'badge ' + (open ? 'text-bg-warning' : 'text-bg-success'); }
         }
         c.addEventListener('change', function () {
-            try { if (c.checked) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (err) {}
+            saveCheck('spool', [c.dataset.spoolCheck], c.checked, c).then(mark);
             mark();
         });
         mark();
     });
 
-    // Handy-Ansicht: abgehakte AMS-Wechsel im Browser merken
+    // Handy-Ansicht: abgehakte AMS-Wechsel
     document.querySelectorAll('[data-todo-check]').forEach(function (c) {
-        var key = 'pcc-todo-' + c.dataset.todoCheck;
-        try { c.checked = localStorage.getItem(key) === '1'; } catch (err) {}
         c.addEventListener('change', function () {
-            try { if (c.checked) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (err) {}
+            saveCheck('todo', [c.dataset.todoCheck], c.checked, c);
         });
     });
 

@@ -358,6 +358,42 @@ def get_queue():
     return q
 
 
+CHECK_KINDS = ('spool', 'todo')
+
+
+def get_checks():
+    """Abgehakte Punkte der Handy-Ansicht (für alle Browser gleich): {'spool': set, 'todo': set}."""
+    data = get_queue().checks or {}
+    return {k: set(data.get(k) or []) for k in CHECK_KINDS}
+
+
+def set_checks(kind, keys, checked):
+    """Schlüssel abhaken bzw. Haken entfernen. Ändert nicht updated_at (kein Neuladen anderer Geräte)."""
+    if kind not in CHECK_KINDS:
+        return False
+    q = get_queue()
+    data = {k: list(v) for k, v in (q.checks or {}).items() if k in CHECK_KINDS}
+    cur = set(data.get(kind) or [])
+    keys = {str(k)[:200] for k in keys or []}
+    cur = cur | keys if checked else cur - keys
+    data[kind] = sorted(cur)
+    q.checks = data
+    db.session.commit()
+    return True
+
+
+def prune_todo_checks(plate_ids):
+    """Haken von AMS-Wechseln für Plates entfernen, die nicht mehr im Plan stehen."""
+    q = get_queue()
+    data = dict(q.checks or {})
+    todo = data.get('todo') or []
+    keep = [k for k in todo if k.split('-', 1)[0] in {str(p) for p in plate_ids}]
+    if len(keep) != len(todo):
+        data['todo'] = keep
+        q.checks = data
+        db.session.commit()
+
+
 def queue_add(plate_ids):
     """Alle noch nicht eingeplanten Exemplare der Plates in den Plan."""
     q = get_queue()

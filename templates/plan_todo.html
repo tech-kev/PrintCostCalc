@@ -76,7 +76,7 @@
             {% set info = res.get(g.resource, {}) %}
             <li class="list-group-item" data-spool-row>
                 <label class="d-flex align-items-center gap-2 mb-0">
-                    <input type="checkbox" class="form-check-input mt-0" data-spool-check="{{ g.resource }}">
+                    <input type="checkbox" class="form-check-input mt-0" data-spool-check="{{ g.resource }}" {{ 'checked' if g.resource in checks.spool }}>
                     <span class="min-w-0 flex-grow-1">{{ res_line(g.resource, res) }}
                         {% if info.verpackt %}
                         <span class="badge text-bg-warning"><i class="bi bi-box-seam"></i> verpackt</span>
@@ -89,7 +89,7 @@
             </li>
             {% endfor %}
         </ul>
-        <div class="card-body py-2 small text-body-secondary">Abhaken, was schon bereitliegt – neu dazugekommene Spulen erscheinen wieder offen (gespeichert in diesem Browser).</div>
+        <div class="card-body py-2 small text-body-secondary">Abhaken, was schon bereitliegt – neu dazugekommene Spulen erscheinen wieder offen (gilt für alle Geräte).</div>
     </details>
     {% endif %}
 
@@ -134,7 +134,7 @@
                     {% for key in st.external_in %}
                     <li class="list-group-item">
                         <label class="d-flex align-items-center gap-2 mb-0">
-                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-ext-{{ key }}">
+                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-ext-{{ key }}" {{ 'checked' if (p.id ~ '-ext-' ~ key) in checks.todo }}>
                             <span class="badge text-bg-primary">Extern rein</span>
                             <span class="min-w-0">{{ res_line(key, res) }}</span>
                         </label>
@@ -143,7 +143,7 @@
                     {% for a in st.actions|sort(attribute='type', reverse=true) %}
                     <li class="list-group-item">
                         <label class="d-flex align-items-center gap-2 mb-0">
-                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-{{ a.type }}-{{ a.slot }}">
+                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-{{ a.type }}-{{ a.slot }}" {{ 'checked' if (p.id ~ '-' ~ a.type ~ '-' ~ a.slot) in checks.todo }}>
                             <span class="badge {{ 'text-bg-danger' if a.type == 'out' else 'text-bg-success' }}">Slot {{ a.slot + 1 }} {{ 'raus' if a.type == 'out' else 'rein' }}</span>
                             <span class="min-w-0">{{ res_line(a.res, res) }}</span>
                         </label>
