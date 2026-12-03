@@ -301,6 +301,8 @@ class PlanQueueEntry(db.Model):
     skipped = db.Column(db.Boolean, default=False, server_default='0', nullable=False)   # übersprungen/geparkt
     planned_start = db.Column(db.DateTime, nullable=True)    # lokale Zeit, letzte Planberechnung
     planned_end = db.Column(db.DateTime, nullable=True)
+    # Zuletzt berechneter Schritt (solange Schritt 1) – die Handy-Ansicht zeigt ihn weiter, während er druckt
+    snapshot = db.Column(db.JSON, nullable=True)
     added_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     plate = db.relationship('PlanPlate')
@@ -315,6 +317,9 @@ class PlanAmsSlot(db.Model):
     material = db.Column(db.String(50), default='')
     color = db.Column(db.String(6), default='')
     spoolman_spool_id = db.Column(db.Integer, nullable=True)
+    # Mit MQTT: von Hand zugeordnete Spule, gültig solange der Slot dasselbe meldet (Fingerabdruck)
+    mqtt_spool_id = db.Column(db.Integer, nullable=True)
+    mqtt_fp = db.Column(db.String(200), nullable=True)
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 

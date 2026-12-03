@@ -13,7 +13,7 @@ Ausgewertete Felder (alle unter "print"), Namen geprüft gegen pybambu models.py
 (PrintJob.print_update, AMSList.print_update, AMSTray.print_update) und OpenBambuAPI mqtt.md:
   gcode_state, subtask_name, gcode_file, mc_percent, mc_remaining_time, plate_idx,
   ams.ams[].id, ams.ams[].tray[].{id, tray_type, tray_color (RRGGBBAA), tray_info_idx,
-  tray_sub_brands, cols}, ams.tray_exist_bits.
+  tray_sub_brands, tray_uuid, cols}, ams.tray_exist_bits.
 P1/P2/A1-Drucker senden nur geänderte Werte → Berichte werden in einen Gesamtzustand
 gemergt (Listen mit "id" werden pro id zusammengeführt, wie in pybambu).
 """
@@ -125,6 +125,8 @@ def extract_ams(state, unit=0):
             'colors': [] if empty else cols,
             'tray_info_idx': '' if empty else idx,
             'name': '' if empty else (t.get('tray_sub_brands') or ''),
+            # RFID-Spulen (Bambu) haben eine eindeutige UUID, sonst nur Nullen
+            'uuid': '' if empty or not (t.get('tray_uuid') or '').strip('0') else t.get('tray_uuid'),
         })
     return out
 
@@ -522,6 +524,12 @@ class MqttService:
                         ps['ams_slots'] = ams
                         if ams_stamp != self._ams_stamp:
                             ps['ams_slots_stamp'] = utcnow().isoformat()
+                            try:
+                                # Slot geleert oder anderes Filament → Zuordnung zur Spule verwerfen
+                                from utils.plan_store import clear_stale_mqtt_assignments
+                                clear_stale_mqtt_assignments(ams, commit=False)
+                            except Exception:
+                                logger.exception("AMS-Zuordnungen konnten nicht geprüft werden")
                     ps['tracker'] = self.tracker
                     st.printer_state = ps
                     st.mqtt_last_message_at = utcnow()

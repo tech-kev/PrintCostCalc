@@ -136,28 +136,51 @@ def available_plates():
     return [p for p in plates if store.plate_is_open(p)]
 
 
-def _slot_from_tray(tray, candidates, used, unsure):
-    """MQTT/manueller Slot → benötigte Ressource über Material + Farbe, sonst 'unbekannt'."""
+def _guess_spool(tray, spools, taken, unsure):
+    """Spule zu einem MQTT-Slot raten – nur wenn genau eine aktive Spule zu Material + Farbe passt."""
     mat = material_key(tray.get('material'))
     col = norm_hex(tray.get('color'))
-    best = None
-    for key, info in candidates.items():
-        if key in used:
+    hits = []
+    for sp in spools or []:
+        if sp.get('archived') or sp.get('id') in taken or material_key(sp.get('material')) != mat:
             continue
-        if material_key(info.get('material')) != mat:
-            continue
-        cols = info.get('colors') or ([info['color']] if info.get('color') else [])
+        cols = sp.get('colors') or ([norm_hex(sp.get('color_hex'))] if sp.get('color_hex') else [])
         ds = [d for d in (delta_e(col, c) for c in cols) if d is not None]
-        if not ds:
+        if ds and min(ds) <= unsure:
+            hits.append(sp['id'])
+    return hits[0] if len(hits) == 1 else None
+
+
+def tray_candidates(tray, spools, unsure):
+    """Spulen für die Zuordnung eines Slots: passendes Material und ähnliche Farbe zuerst."""
+    mat = material_key(tray.get('material'))
+    col = norm_hex(tray.get('color'))
+    out = []
+    for sp in spools or []:
+        if sp.get('archived'):
             continue
-        d = min(ds)
-        if d <= unsure and (best is None or (d, key) < best[0]):
-            best = ((d, key), key)
-    return best[1] if best else None
+        cols = sp.get('colors') or ([norm_hex(sp.get('color_hex'))] if sp.get('color_hex') else [])
+        ds = [d for d in (delta_e(col, c) for c in cols) if d is not None]
+        d = min(ds) if ds else None
+        same = material_key(sp.get('material')) == mat
+        out.append({'id': sp['id'], 'location': str(sp.get('location') or ''), 'name': sp.get('name') or '',
+                    'material': sp.get('material') or '', 'color': cols[0] if cols else '',
+                    'match': same and d is not None and d <= unsure,
+                    '_key': (not same, d is None or d > unsure, _loc_key(sp.get('location')), d or 0)})
+    out.sort(key=lambda c: c.pop('_key'))
+    return out
+
+
+def _loc_key(location):
+    text = str(location or '').strip()
+    return (0, int(text), '') if text.isdigit() else (1, 0, text)
 
 
 def initial_ams(settings, worker_state, resources, spool_by_id):
-    """Startzustand der 4 Slots + Beschreibung für die Oberfläche."""
+    """Startzustand der 4 Slots + Beschreibung für die Oberfläche.
+
+    Mit MQTT meldet das AMS nur Material, Farbe und Filamentname. Die Spule dazu ordnet der Nutzer zu
+    (gilt, bis der Slot etwas anderes meldet); ohne Zuordnung wird nur geraten, wenn genau eine Spule passt."""
     unsure = settings.plan_color_unsure or 25.0
     ps = (worker_state.printer_state or {}) if worker_state else {}
     mqtt_slots = ps.get('ams_slots')
@@ -165,31 +188,39 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
     trays = []
     if settings.plan_ams_source != 'manuell' and mqtt_slots:
         source = 'mqtt'
-        trays = [{'slot': t.get('slot'), 'empty': t.get('empty'), 'material': t.get('material'),
-                  'color': t.get('color'), 'spool_id': None, 'tray_info_idx': t.get('tray_info_idx')}
-                 for t in mqtt_slots][:4]
+        stored = store.ams_manual_slots()
+        spools = list(spool_by_id.values())
+        trays = [dict(t, spool_id=None, assigned=False, guess=False) for t in mqtt_slots][:4]
+        taken = set()
+        for t in trays:
+            s = stored[t.get('slot', 0)] if 0 <= (t.get('slot') or 0) < 4 else None
+            if (not t.get('empty') and s is not None and s.mqtt_spool_id and s.mqtt_fp == store.tray_fingerprint(t)
+                    and s.mqtt_spool_id in spool_by_id):
+                t['spool_id'], t['assigned'] = s.mqtt_spool_id, True
+                taken.add(s.mqtt_spool_id)
+        for t in trays:
+            t['candidates'] = [] if t.get('empty') else tray_candidates(t, spools, unsure)
     else:
         for s in store.ams_manual_slots():
             trays.append({'slot': s.slot, 'empty': s.state != 'belegt', 'material': s.material,
-                          'color': s.color, 'spool_id': s.spoolman_spool_id})
+                          'color': s.color, 'spool_id': s.spoolman_spool_id, 'guess': False})
+        taken = {t['spool_id'] for t in trays if t.get('spool_id')}
+    for t in trays:
+        if not t.get('empty') and not t.get('spool_id') and t.get('material'):
+            sid = _guess_spool(t, list(spool_by_id.values()), taken, unsure)
+            if sid:
+                t['spool_id'], t['guess'] = sid, True
+                taken.add(sid)
     while len(trays) < 4:
         trays.append({'slot': len(trays), 'empty': True})
     keys = []
-    used = set()
     for i, t in enumerate(trays[:4]):
         if t.get('empty'):
             keys.append(None)
-            continue
-        if t.get('spool_id'):
+        elif t.get('spool_id'):
             key = f'spool:{t["spool_id"]}'
             if key not in resources:
                 resources[key] = store.resource_info(key, spool_by_id)
-            keys.append(key)
-            used.add(key)
-            continue
-        key = _slot_from_tray(t, resources, used, unsure)
-        if key:
-            used.add(key)
             keys.append(key)
         else:
             keys.append(f'unknown:{i}')
@@ -318,6 +349,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         change_s=int((settings.plan_change_minutes or 0) * 60),
         change_value_s=int((settings.plan_change_value_minutes if settings.plan_change_value_minutes is not None
                             else 60) * 60),
+        # Läuft ein Druck, ist er Schritt 1 – der Plan zählt ab 2
+        step_offset=1 if printing_plates or job.get('gcode_state') in ('RUNNING', 'PAUSE', 'PREPARE') else 0,
     )
     unsure = settings.plan_color_unsure or 25.0
     overrides = store.replacement_overrides()
@@ -359,6 +392,11 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         if result['order'] != [e.id for e in open_entries][:len(result['order'])]:
             store.queue_set_order(result['order'])
         by_entry = {e.id: e for e in open_entries}
+        if result['steps']:
+            first = by_entry.get(result['steps'][0]['id'])
+            snap = step_snapshot(result['steps'][0], result['resources'])
+            if first is not None and first.snapshot != snap:
+                first.snapshot = snap
         for st in result['steps']:
             e = by_entry.get(st['id'])
             if e is not None and (e.planned_start != st['start'] or e.planned_end != st['end']):
@@ -390,6 +428,11 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
                                         plate_label(p)))
         g['rest_s'] = sum(p.print_seconds * p.missing_copies for p in g['plates'])
 
+    printing_steps = []
+    for p in printing_plates:
+        e = next((x for x in entries if x.id in printing_entry_ids and x.plate_id == p.id), None)
+        printing_steps.append({'plate': p, 'entry': e, 'snap': (e.snapshot if e is not None else None) or None})
+
     plan_spool_ids = [r.get('spool_id') for r in result['resources'].values() if r.get('spool_id')]
     reels = reel_summary(spools, plan_spool_ids)
     from models import PlanPrintEvent
@@ -404,6 +447,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'open_entries': open_entries,
         'skipped': skipped,
         'printing': printing_plates,
+        'printing_steps': printing_steps,
         'recent': recent,
         'init_keys': init_keys,
         'trays': trays,
@@ -412,6 +456,29 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'config': cfg,
         'spool_err': spool_err,
         'fmt_duration': fmt_duration,
+    }
+
+
+SNAPSHOT_RES_KEYS = ('label', 'name', 'title', 'short', 'location', 'color', 'colors', 'material', 'assigned',
+                     'external')
+
+
+def step_snapshot(st, resources):
+    """Schritt 1 als JSON merken – die Handy-Ansicht zeigt ihn weiter, solange er druckt."""
+    keys = set(st['need']) | set(st.get('external') or []) | {k for k in st['ams_after'] if k}
+    keys |= {a['res'] for a in st['actions'] if a.get('res')}
+    return {
+        'label': st['label'],
+        'start': st['start'].isoformat(timespec='minutes'), 'end': st['end'].isoformat(timespec='minutes'),
+        'duration_s': st['duration_s'],
+        'actions': [{'type': a['type'], 'slot': a['slot'], 'res': a['res']} for a in st['actions']],
+        'external_in': list(st.get('external_in') or []),
+        'ams_after': list(st['ams_after']),
+        'filaments': [dict(f) for f in st.get('filaments') or []],
+        'warnings': list(st['warnings']),
+        'through': list(st['through']),
+        'res': {k: {x: (resources.get(k) or {}).get(x) for x in SNAPSHOT_RES_KEYS}
+                for k in keys if isinstance(k, str) and not k.startswith('unknown:')},
     }
 
 

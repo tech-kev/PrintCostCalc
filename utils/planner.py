@@ -78,6 +78,7 @@ class Config:
     absences: list = field(default_factory=list)
     change_s: int = 300
     change_value_s: int = 3600          # so viel Leerlauf ist ein Spulenwechsel wert
+    step_offset: int = 0                # angezeigte Schrittnummern verschieben (1 = laufender Druck ist Schritt 1)
     eval_budget: int = None             # None = EVAL_WORK / Anzahl Plates
 
 
@@ -727,6 +728,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
     warnings = []
     retire = set()
     res_info = dict(resources)
+    off = config.step_offset or 0
     for key, info in resources.items():
         rem = info.get('remaining')
         if rem is None:
@@ -753,22 +755,24 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
                         joined[new_key] = (key, pos)
                         pos_grams[pos][key] = left
                         pos_grams[pos][new_key] = pos_grams[pos].get(new_key, 0.0) + g - left
-                        text = (f'{label} reicht in Schritt {pos + 1} nur noch für ca. {left:.0f} g → '
+                        text = (f'{label} reicht in Schritt {pos + 1 + off} nur noch für ca. {left:.0f} g → '
                                 f'{new_label} kommt als Nachfüllspule dazu ins AMS (füllt automatisch nach), '
                                 f'danach nur noch {new_label}')
                     else:
-                        reach = 'reicht nicht für Schritt 1' if pos == 0 else f'reicht nur bis Schritt {pos}'
+                        reach = (f'reicht nicht für Schritt {1 + off}' if pos == 0
+                                 else f'reicht nur bis Schritt {pos + off}')
                         why = ('' if left < MIN_LEFTOVER_G
                                else ' (kein Slot frei, um beide Spulen gleichzeitig einzulegen)')
-                        text = f'{label} {reach} → vor Schritt {pos + 1} {new_label} einlegen{why}'
+                        text = f'{label} {reach} → vor Schritt {pos + 1 + off} {new_label} einlegen{why}'
                     for p2 in range(pos + 1 if join else pos, len(order)):
                         if key in plannable[order[p2]].resources:
                             substitutions[(p2, key)] = new_key
-                    warnings.append({'type': 'spule_reicht_nicht', 'resource': key, 'step': pos + 1,
+                    warnings.append({'type': 'spule_reicht_nicht', 'resource': key, 'step': pos + 1 + off,
                                      'replacement': new_key, 'joined': join, 'text': text})
                 else:
-                    reach = 'reicht nicht für Schritt 1' if pos == 0 else f'reicht nur bis Schritt {pos}'
-                    warnings.append({'type': 'spule_reicht_nicht', 'resource': key, 'step': pos + 1,
+                    reach = (f'reicht nicht für Schritt {1 + off}' if pos == 0
+                             else f'reicht nur bis Schritt {pos + off}')
+                    warnings.append({'type': 'spule_reicht_nicht', 'resource': key, 'step': pos + 1 + off,
                                      'replacement': None, 'joined': False,
                                      'text': f'{label} {reach} (es fehlen ca. {needed - left:.0f} g) '
                                              f'– keine Nachfüllspule gefunden'})
@@ -858,6 +862,7 @@ def _res_name(res_info, key):
 def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=None, joined=None):
     replaced = replaced or {}
     joined = joined or {}
+    off = config.step_offset or 0
     steps = []
     raw = sim['steps']
     # Befüllung: Erst-Einlagen in anfangs leere Slots auf Schritt 1 vorziehen – auch Nachfüllspulen,
@@ -924,7 +929,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             elif a.get('next_use') is None:
                 reasons.append(f'{name} raus, weil im Plan nicht mehr gebraucht')
             else:
-                reasons.append(f'{name} raus, weil erst wieder in Schritt {a["next_use"] + 1} gebraucht')
+                reasons.append(f'{name} raus, weil erst wieder in Schritt {a["next_use"] + 1 + off} gebraucht')
         for a in ins:
             if a.get('moved_from') is not None:
                 mk = a['moved_from']
@@ -935,11 +940,11 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
                         break
                 zname = problem.zones_s[z][2] if z is not None else 'der Abwesenheit'
                 reasons.append(f'{_res_name(res_info, a["res"])} schon jetzt rein, damit vor {zname} '
-                               f'(Schritt {a["moved_from"] + 1}) kein Wechsel nötig ist')
+                               f'(Schritt {a["moved_from"] + 1 + off}) kein Wechsel nötig ist')
             if a['res'] in joined:
                 old, jpos = joined[a['res']]
                 reasons.append(f'{_res_name(res_info, a["res"])} als Nachfüllspule zu {_res_name(res_info, old)} – '
-                               f'in Schritt {jpos + 1} wird {_res_name(res_info, old)} aufgebraucht, '
+                               f'in Schritt {jpos + 1 + off} wird {_res_name(res_info, old)} aufgebraucht, '
                                f'der Drucker füllt automatisch nach')
             elif a['res'] in replaced:
                 reasons.append(f'{_res_name(res_info, a["res"])} als Ersatz für '
@@ -951,10 +956,10 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             shared = [r for r in st['need'] if r in prev_need]
             if shared and not ins:
                 names = ' + '.join(_res_short(res_info, r) for r in shared)
-                reasons.append(f'direkt nach Schritt {pos}, weil beide {names} nutzen')
+                reasons.append(f'direkt nach Schritt {pos + off}, weil beide {names} nutzen')
             elif shared:
                 names = ' + '.join(_res_short(res_info, r) for r in shared)
-                reasons.append(f'nach Schritt {pos}, weil {names} schon im AMS ist')
+                reasons.append(f'nach Schritt {pos + off}, weil {names} schon im AMS ist')
         for new, (old, jpos) in joined.items():
             if jpos == pos and not any(a['type'] == 'in' and a['res'] == new for a in ins):
                 reasons.append(f'{_res_name(res_info, old)} wird hier aufgebraucht, {_res_name(res_info, new)} '
@@ -963,7 +968,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             reasons.append(f'{" + ".join(_res_name(res_info, r) for r in it.external)} läuft über die externe '
                            f'Spule (kein AMS-Slot)' + ('' if ext_in else ', liegt schon ein'))
         if it.pin is not None:
-            reasons.append(f'fixiert an Position {pos + 1}')
+            reasons.append(f'fixiert an Position {pos + 1 + off}')
         if it.priority == 'dringend':
             reasons.append('nach vorne wegen Priorität dringend')
         elif it.priority == 'hoch':
@@ -988,7 +993,8 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             idle = {'from': start - timedelta(seconds=change + ti['idle']),
                     'to': start - timedelta(seconds=change), 'name': ti['wait_name']}
         steps.append({
-            'n': pos + 1,
+            'n': pos + 1 + off,
+            'pos': pos,
             'item': it,
             'id': it.id,
             'label': it.label,

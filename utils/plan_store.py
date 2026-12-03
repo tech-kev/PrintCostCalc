@@ -619,6 +619,31 @@ def forecast_by_spool(plates, spool_by_id, spools, unsure):
     return rows
 
 
+def tray_fingerprint(tray):
+    """Was ein AMS-Slot per MQTT meldet – ändert sich das, gilt eine Zuordnung nicht mehr."""
+    if not tray or tray.get('empty'):
+        return ''
+    return '|'.join(str(tray.get(k) or '') for k in ('material', 'color', 'tray_info_idx', 'name', 'uuid'))[:200]
+
+
+def assign_mqtt_slot(slot, spool_id, tray):
+    """AMS-Slot (MQTT) einer Spule zuordnen (None = Zuordnung lösen)."""
+    s = ams_manual_slots()[slot]
+    fp = tray_fingerprint(tray)
+    s.mqtt_spool_id = int(spool_id) if spool_id and fp else None
+    s.mqtt_fp = fp if s.mqtt_spool_id else None
+    s.updated_at = utcnow()
+
+
+def clear_stale_mqtt_assignments(ams, commit=True):
+    for s in PlanAmsSlot.query.filter(PlanAmsSlot.mqtt_spool_id.isnot(None)).all():
+        tray = next((t for t in ams or [] if t.get('slot') == s.slot), None)
+        if tray is not None and tray_fingerprint(tray) != s.mqtt_fp:
+            s.mqtt_spool_id = s.mqtt_fp = None
+    if commit:
+        db.session.commit()
+
+
 def ams_manual_slots():
     slots = {s.slot: s for s in PlanAmsSlot.query.all()}
     out = []

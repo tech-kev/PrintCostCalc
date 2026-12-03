@@ -323,6 +323,19 @@
     align-items: center;
     min-width: 28px;
 }
+.plan-ams-assign {
+    border: 0;
+    background: none;
+    padding: 0;
+    cursor: pointer;
+}
+.plan-ams-assign.is-guess .plan-dot, .plan-ams-assign.is-unknown .plan-dot {
+    outline: 2px dashed var(--bs-warning);
+    outline-offset: 2px;
+}
+.plan-ams-assign.is-unknown .plan-ams-label, .plan-ams-assign.is-guess .plan-ams-label {
+    color: var(--bs-warning-text-emphasis);
+}
 .plan-ams-label {
     font-size: 0.7rem;
     font-weight: 700;

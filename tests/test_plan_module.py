@@ -531,3 +531,72 @@ def test_checks_are_stored_on_the_server(setup_db, client):
     assert key not in get_queue().checks['spool']
     PlanQueueEntry.query.delete()
     db.session.commit()
+
+
+def _tray(slot, material='', color='', name='', empty=False):
+    return {'slot': slot, 'empty': empty, 'material': material, 'color': color, 'colors': [],
+            'tray_info_idx': '' if empty else 'GFA00', 'name': name, 'uuid': ''}
+
+
+def _set_ams(trays):
+    from models import Settings, db
+    from utils.worker import get_state
+    st = get_state()
+    st.printer_state = {'ams_slots': trays}
+    Settings.query.first().plan_ams_source = 'auto'
+    db.session.commit()
+
+
+def test_mqtt_ams_slots_are_assigned_by_hand(setup_db, client):
+    """MQTT meldet nur Material + Farbe: zwei schwarze PLA-Spulen (Ort 5, 49) → nicht raten, sondern
+    zuordnen lassen; die Zuordnung gilt, bis der Slot etwas anderes meldet. Eindeutiges (Rot) wird vermutet."""
+    from models import PlanAmsSlot, db
+    from utils.plan_store import clear_stale_mqtt_assignments
+    login(client)
+    _set_ams([_tray(0, 'PLA', '1A1A1A', 'PLA Basic'), _tray(1, 'PLA', 'C12E1F', 'PLA Basic'),
+              _tray(2, empty=True), _tray(3, 'PLA', '1A1A1A', 'PLA Matte')])
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()
+    d = client.get('/plan/planner').get_data(as_text=True)
+    assert 'AMS meldet: PLA Basic · #1A1A1A → keiner Spule zugeordnet' in d
+    assert 'AMS meldet: PLA Basic · #C12E1F → Ort 1' in d and '(vermutet)' in d
+    assert '3 Slots Spule zuordnen' in d      # Vermutung zählt als offen (bestätigen)
+    assert client.post('/api/plan/ams/assign', json={'slots': [{'slot': 0, 'spool_id': 10},
+                                                               {'slot': 3, 'spool_id': 5}]}).status_code == 200
+    d = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'AMS meldet: PLA Basic · #1A1A1A → Ort 49' in d
+    assert 'AMS meldet: PLA Matte · #1A1A1A → Ort 5' in d
+    assert 'id="amsAssignModal"' in d
+    # Slot 1 wird geleert → Zuordnung weg; Slot 4 meldet weiter dasselbe → bleibt
+    trays = [_tray(0, empty=True), _tray(1, 'PLA', 'C12E1F', 'PLA Basic'), _tray(2, empty=True),
+             _tray(3, 'PLA', '1A1A1A', 'PLA Matte')]
+    clear_stale_mqtt_assignments(trays)
+    slots = {s.slot: s for s in PlanAmsSlot.query.all()}
+    assert slots[0].mqtt_spool_id is None and slots[3].mqtt_spool_id == 5
+
+
+def test_running_print_stays_step_one(setup_db, client):
+    """Handy-Ansicht: der laufende Druck bleibt Schritt 1 (mit dem gemerkten Schritt), der Plan zählt ab 2."""
+    from models import PlanQueueEntry, db
+    from utils.plan_store import queue_add
+    _set_ams([])
+    a = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    b = add_file('2_gelb.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#F4D03F', 9)]}])
+    login(client)
+    queue_add([a.plates[0].id, b.plates[0].id])
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    first = 'rot' if page.index('1_rot') < page.index('2_gelb') else 'gelb'
+    plate = (a if first == 'rot' else b).plates[0]
+    other = b if first == 'rot' else a
+    e = PlanQueueEntry.query.filter_by(plate_id=plate.id).first()
+    assert e.snapshot and e.snapshot['label'] and e.snapshot['filaments']
+    assert client.patch(f'/api/plan/plates/{plate.id}', json={'status': 'druckt'}).status_code == 200
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'Druckt gerade' in page and 'Fertig' in page
+    # Schritt 1 = laufender Druck (mit Filament aus dem Schritt), danach Schritt 2
+    assert page.index('<div class="plan-todo-n">1</div>') < page.index(e.snapshot['label']) \
+        < page.index('<div class="plan-todo-n">2</div>') < page.index('2_gelb' if first == 'rot' else '1_rot')
+    planner = client.get('/plan/planner').get_data(as_text=True)
+    assert 'data-position="1"' in planner      # Fixieren bezieht sich weiter auf die Planposition
+    PlanQueueEntry.query.delete()
+    db.session.commit()
