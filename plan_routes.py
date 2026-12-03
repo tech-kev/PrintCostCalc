@@ -51,6 +51,7 @@ def _spools():
 
 def _open_events():
     """Letzte Ereignisse für den Kopf; erledigte "nicht zuordenbar"-Hinweise ausgeblendet."""
+    store.resolve_unmatched_events()
     return (PlanPrintEvent.query.filter(PlanPrintEvent.dismissed.is_(False))
             .order_by(PlanPrintEvent.id.desc()).limit(5).all())
 

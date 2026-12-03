@@ -6,7 +6,7 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from models import (PLAN_PRIORITIES, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament,
+from models import (PLAN_PRIORITIES, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament, PlanPrintEvent,
                     PlanProject, PlanQueue, PlanQueueEntry, PrinterFile, Settings, db)
 from utils.colors import color_name, norm_hex
 from utils.plan_match import find_replacement, match_filaments, parse_locations
@@ -617,6 +617,24 @@ def forecast_by_spool(plates, spool_by_id, spools, unsure):
         rows.append(row)
     rows.sort(key=lambda r: (r['ok'] is not False, r['info']['label']))
     return rows
+
+
+def resolve_unmatched_events():
+    """Hinweise "nicht zuordenbar" erledigen, wenn derselbe Auftrag danach doch einer Plate zugeordnet
+    wurde (z. B. erste Meldung beim Start noch ohne Restzeit/Plate, Sekunden später passend)."""
+    open_ev = PlanPrintEvent.query.filter(PlanPrintEvent.kind == 'unmatched', PlanPrintEvent.dismissed.is_(False)).all()
+    changed = False
+    for ev in open_ev:
+        if not ev.subtask_name:
+            continue
+        later = (PlanPrintEvent.query.filter(PlanPrintEvent.kind.in_(('start', 'finish', 'failed')),
+                                             PlanPrintEvent.plate_id.isnot(None),
+                                             PlanPrintEvent.subtask_name == ev.subtask_name,
+                                             PlanPrintEvent.at >= ev.at).first())
+        if later is not None:
+            ev.dismissed = changed = True
+    if changed:
+        db.session.commit()
 
 
 def tray_fingerprint(tray):
