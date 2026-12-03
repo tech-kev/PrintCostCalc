@@ -163,8 +163,8 @@
                     <template id="absenceTemplate">{% with a = {'name': '', 'days': [0, 1, 2, 3, 4], 'start': '08:00', 'end': '16:00'} %}{% include '_absence_row.html' %}{% endwith %}</template>
                     <button type="button" class="btn btn-sm btn-outline-primary mb-3" id="absenceAdd"><i class="bi bi-plus-lg"></i> Abwesenheit hinzufügen</button>
                     <div class="mb-3">
-                        <div class="small text-body-secondary mb-1">Wochenübersicht (grau = abwesend)</div>
-                        <div id="absenceWeek" class="plan-week"></div>
+                        <div class="small text-body-secondary mb-1">Wochenübersicht</div>
+                        <div id="absenceWeek" class="aw"></div>
                     </div>
                     <label class="form-label mb-1">Einmalige Abwesenheiten</label>
                     <div class="form-text mt-0 mb-2">Zusätzlich zum Wochenplan, z. B. ein Nachmittag unterwegs. Abgelaufene verschwinden beim
@@ -265,12 +265,13 @@
     function mins(v) { var p = (v || '').split(':'); return p.length === 2 ? (+p[0]) * 60 + (+p[1]) : null; }
     function rows() {
         return Array.prototype.map.call(list.querySelectorAll('.absence-row'), function (r) {
+            var nc = r.querySelector('[data-abs-nochange]');
             return {
                 name: r.querySelector('[name=abs_name]').value || 'Abwesend',
                 days: Array.prototype.filter.call(r.querySelectorAll('[data-day]'), function (b) { return b.classList.contains('active'); })
                     .map(function (b) { return +b.dataset.day; }),
                 start: mins(r.querySelector('[name=abs_start]').value), end: mins(r.querySelector('[name=abs_end]').value),
-                paused: pausedNow(r)
+                paused: pausedNow(r), nochange: !!(nc && nc.checked)
             };
         });
     }
@@ -289,27 +290,81 @@
             .map(function (b) { return b.dataset.day; });
         r.querySelector('[name=abs_days]').value = days.join(',');
     }
+    // Wochenübersicht: Zeitachse über die ganze Woche (Minuten 0–10080), Abwesenheiten über Mitternacht
+    // laufen in den Folgetag; Überlappungen werden zu einem Block zusammengefasst.
+    var WEEK = 7 * 1440;
+    function hhmm(m) { return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2); }
+    function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+    function weekIntervals(a) {
+        var out = [];
+        a.days.forEach(function (d) {
+            var s = d * 1440 + a.start, e = d * 1440 + a.end + (a.end <= a.start ? 1440 : 0);
+            if (e > WEEK) { out.push([s, WEEK]); out.push([0, e - WEEK]); } else out.push([s, e]);
+        });
+        return out;
+    }
     function draw() {
-        var segs = [[], [], [], [], [], [], []];
+        var active = [], paused = [], starts = [];
         rows().forEach(function (a) {
             if (a.start === null || a.end === null || a.start === a.end) return;
-            a.days.forEach(function (d) {
-                var name = a.paused ? a.name + ' (pausiert)' : a.name;
-                if (a.end > a.start) segs[d].push([a.start, a.end, name, a.paused]);
-                else { segs[d].push([a.start, 1440, name, a.paused]); segs[(d + 1) % 7].push([0, a.end, name, a.paused]); }
+            weekIntervals(a).forEach(function (iv) {
+                (a.paused ? paused : active).push([iv[0], iv[1], a.name]);
             });
+            if (!a.paused && a.nochange) a.days.forEach(function (d) { starts.push(d * 1440 + a.start); });
         });
-        var html = '';
-        for (var d = 0; d < 7; d++) {
-            html += '<div class="plan-week-row"><span class="plan-week-day">' + DAYS[d] + '</span><div class="plan-week-bar">';
-            segs[d].forEach(function (s) {
-                html += '<span class="plan-week-seg' + (s[3] ? ' paused' : '') + '" style="left:' + (s[0] / 14.4) + '%;width:' + ((s[1] - s[0]) / 14.4) + '%" title="' +
-                    s[2].replace(/"/g, '') + '"></span>';
+        // Aktive zusammenfassen
+        active.sort(function (x, y) { return x[0] - y[0]; });
+        var blocks = [];
+        active.forEach(function (iv) {
+            var last = blocks[blocks.length - 1];
+            if (last && iv[0] <= last[1]) {
+                last[1] = Math.max(last[1], iv[1]);
+                if (last[2].indexOf(iv[2]) < 0) last[2].push(iv[2]);
+            } else blocks.push([iv[0], iv[1], [iv[2]]]);
+        });
+        // "Keine Spulenwechsel davor": bis zu 2 h vor Beginn, frühestens ab Ende der vorherigen Abwesenheit
+        var zones = [];
+        starts.forEach(function (st) {
+            if (blocks.some(function (b) { return b[0] < st && b[1] >= st; })) return;   // mitten in einer Abwesenheit
+            var zs = st - 120;
+            blocks.forEach(function (b) { if (b[1] <= st && b[1] > zs) zs = b[1]; });
+            if (zs < 0) { zones.push([WEEK + zs, WEEK]); zs = 0; }
+            if (zs < st) zones.push([zs, st]);
+        });
+        function clip(list, d) {
+            var lo = d * 1440, hi = lo + 1440, out = [];
+            list.forEach(function (iv) {
+                var a = Math.max(iv[0], lo), b = Math.min(iv[1], hi);
+                if (b > a) out.push([a - lo, b - lo, iv[2]]);
             });
-            html += '</div></div>';
+            return out;
         }
-        html += '<div class="plan-week-row"><span class="plan-week-day"></span><div class="plan-week-scale">' +
-            [0, 6, 12, 18, 24].map(function (h) { return '<span style="left:' + (h / 24 * 100) + '%">' + h + '</span>'; }).join('') + '</div></div>';
+        function pos(a, b) { return 'left:' + (a / 14.4) + '%;width:' + ((b - a) / 14.4) + '%'; }
+        var html = '<div class="aw-legend"><span><i class="aw-sw aw-sw-abs"></i>abwesend</span><span><i class="aw-sw aw-sw-free"></i>da</span>' +
+            '<span><i class="aw-sw aw-sw-paused"></i>pausiert</span><span><i class="aw-sw aw-sw-zone"></i>keine Spulenwechsel</span></div>';
+        html += '<div class="aw-row aw-scale-row"><span></span><div class="aw-scale">' +
+            [0, 3, 6, 9, 12, 15, 18, 21, 24].map(function (h) { return '<span style="left:' + (h / 24 * 100) + '%">' + h + '</span>'; }).join('') +
+            '</div></div>';
+        for (var d = 0; d < 7; d++) {
+            var bl = clip(blocks, d), free = [], t = 0;
+            bl.forEach(function (b) { if (b[0] > t) free.push([t, b[0]]); t = Math.max(t, b[1]); });
+            if (t < 1440) free.push([t, 1440]);
+            html += '<div class="aw-row"><span class="aw-day">' + DAYS[d] + '</span><div class="aw-track">';
+            clip(paused, d).forEach(function (p) {
+                html += '<span class="aw-paused" style="' + pos(p[0], p[1]) + '" title="' + esc(p[2] + ' (pausiert) · ' + hhmm(p[0]) + '–' + hhmm(p[1])) + '"></span>';
+            });
+            bl.forEach(function (b) {
+                var label = b[2].join(' + ');
+                html += '<span class="aw-abs" style="' + pos(b[0], b[1]) + '" title="' + esc(label + ' · ' + hhmm(b[0]) + '–' + hhmm(b[1])) + '">' +
+                    (b[1] - b[0] >= 150 ? '<span>' + esc(label) + '</span>' : '') + '</span>';
+            });
+            clip(zones, d).forEach(function (z) {
+                html += '<span class="aw-zone" style="' + pos(z[0], z[1]) + '" title="keine Spulenwechsel ' + hhmm(z[0]) + '–' + hhmm(z[1]) + '"></span>';
+            });
+            html += '</div><span class="aw-free">' + (free.length
+                ? 'da ' + free.map(function (f) { return hhmm(f[0]) + '–' + hhmm(f[1]); }).join(' · ')
+                : 'ganztägig abwesend') + '</span></div>';
+        }
         week.innerHTML = html;
     }
     list.addEventListener('click', function (e) {
@@ -351,6 +406,7 @@
     list.addEventListener('change', function (e) {
         if (e.target.matches('[data-abs-nochange]')) {
             e.target.closest('.absence-row').querySelector('[name=abs_nochange]').value = e.target.checked ? '1' : '0';
+            draw();
         }
     });
     document.getElementById('absenceAdd').addEventListener('click', function () {
