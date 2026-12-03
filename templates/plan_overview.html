@@ -189,12 +189,12 @@
                             <div class="plan-thumb d-flex align-items-center justify-content-center text-body-secondary"><i class="bi bi-box fs-3"></i></div>
                             {% endif %}
                             <div class="flex-grow-1 min-w-0">
-                                <div class="d-flex justify-content-between align-items-center gap-1">
+                                <div class="d-flex flex-wrap justify-content-between align-items-center gap-1">
                                     <span class="small fw-medium d-flex align-items-center gap-1">{% if pf.plates|length > 1 %}Plate {{ plate.plate_index }}{% endif %}
                                         {{ copies_badge(plate) }}
                                         {{ plate_edit_button(plate, name ~ (' – Plate ' ~ plate.plate_index if pf.plates|length > 1 else '')) }}</span>
-                                    <div class="dropdown">
-                                        <button class="btn btn-link p-0 text-decoration-none" data-bs-toggle="dropdown" title="Status ändern">{{ plate_status_badge(plate) }} <i class="bi bi-caret-down-fill small text-body-secondary"></i></button>
+                                    <div class="dropdown ms-auto">
+                                        <button class="btn btn-link p-0 text-decoration-none text-nowrap" data-bs-toggle="dropdown" title="Status ändern">{{ plate_status_badge(plate) }} <i class="bi bi-caret-down-fill small text-body-secondary"></i></button>
                                         <ul class="dropdown-menu dropdown-menu-end">
                                             {% for stv in ['offen', 'gedruckt', 'abgebrochen'] %}
                                             <li><button class="dropdown-item {{ 'active' if plate.status == stv }}" data-action="plate-status" data-plate-id="{{ plate.id }}" data-value="{{ stv }}">{{ STATUS_LABELS[stv][0] }}{{ ' (alle)' if stv == 'gedruckt' and (plate.quantity or 1) > 1 }}</button></li>
