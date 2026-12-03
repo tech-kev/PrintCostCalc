@@ -121,7 +121,7 @@
     {% endif %}
 
     {% for w in r.warnings %}<div class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill"></i> {{ w.text }}</div>{% endfor %}
-    {% if r.manual %}<div class="alert alert-secondary py-2 small"><i class="bi bi-box-arrow-up-right"></i> {{ r.manual|length }} Plate(s) mit externer Spule (TPU) warten auf Einplanung – im <a href="{{ url_for('plan.planner') }}">Planer</a> an einer Position fixieren: {{ r.manual|map(attribute='label')|join(', ') }}</div>{% endif %}
+    {% if r.manual %}<div class="alert alert-secondary py-2 small"><i class="bi bi-info-circle"></i> {{ r.manual|length }} Plate(s) mit externer Spule (TPU) warten auf Einplanung – im <a href="{{ url_for('plan.planner') }}">Planer</a> an einer Position fixieren: {{ r.manual|map(attribute='label')|join(', ') }}</div>{% endif %}
     {% for t, rl in d.reels.items() if rl.needed and not rl.ok %}
     <div class="alert alert-warning py-2 small"><i class="bi bi-recycle"></i> Zu wenig {{ rl.label }}-Leerspulen für die Refills im Plan ({{ rl.free|length }} frei, {{ rl.needed|length }} gebraucht).</div>
     {% endfor %}
@@ -144,7 +144,7 @@
                         <span class="badge text-bg-warning"><i class="bi bi-box-seam"></i> verpackt</span>
                         {% if info.refill %}<span class="badge text-bg-info"><i class="bi bi-recycle"></i> Refill – auf Leerspule packen</span>{% endif %}
                         {% endif %}
-                        {% if info.external %}<span class="badge bg-body-secondary text-body border"><i class="bi bi-box-arrow-up-right"></i> extern</span>{% endif %}
+                        {% if info.external %}<span class="badge bg-body-secondary text-body border" title="externe Spule, nicht im AMS">extern</span>{% endif %}
                         {% if not g.assigned %}<span class="badge text-bg-warning">nicht zugeordnet</span>{% endif %}</span>
                     <span class="text-nowrap small text-end {{ 'text-danger fw-semibold' if g.ok == false }}">{{ '%.0f'|format(g.needed) }} g nötig{% if g.remaining is not none %}<br><span class="{{ '' if g.ok == false else 'text-body-secondary' }}">{{ '%.0f'|format(g.remaining) }} g da</span>{% endif %}</span>
                 </label>
