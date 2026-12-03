@@ -376,7 +376,7 @@ def get_checks():
     return {k: set(data.get(k) or []) for k in CHECK_KINDS}
 
 
-def set_checks(kind, keys, checked):
+def set_checks(kind, keys, checked, commit=True):
     """Schlüssel abhaken bzw. Haken entfernen. Ändert nicht updated_at (kein Neuladen anderer Geräte)."""
     if kind not in CHECK_KINDS:
         return False
@@ -384,11 +384,21 @@ def set_checks(kind, keys, checked):
     data = {k: list(v) for k, v in (q.checks or {}).items() if k in CHECK_KINDS}
     cur = set(data.get(kind) or [])
     keys = {str(k)[:200] for k in keys or []}
-    cur = cur | keys if checked else cur - keys
-    data[kind] = sorted(cur)
-    q.checks = data
-    db.session.commit()
+    new = cur | keys if checked else cur - keys
+    if new != cur:
+        data[kind] = sorted(new)
+        q.checks = data
+    if commit:
+        db.session.commit()
     return True
+
+
+def spools_left_ams(spool_ids, commit=False):
+    """Spulen wurden aus dem AMS genommen → nicht mehr "vorbereitet" (Benötigte Spulen). Kommen sie später
+    wieder in den Plan, erscheinen sie offen, statt fälschlich als bereitliegend."""
+    ids = [i for i in spool_ids or [] if i]
+    if ids:
+        set_checks('spool', [f'spool:{i}' for i in ids], False, commit=commit)
 
 
 def prune_todo_checks(plate_ids):
@@ -666,6 +676,7 @@ def clear_stale_mqtt_assignments(ams, commit=True):
     for s in PlanAmsSlot.query.filter(PlanAmsSlot.mqtt_spool_id.isnot(None)).all():
         tray = next((t for t in ams or [] if t.get('slot') == s.slot), None)
         if tray is not None and tray_fingerprint(tray) != s.mqtt_fp:
+            spools_left_ams([s.mqtt_spool_id])
             s.mqtt_spool_id = s.mqtt_fp = None
     if commit:
         db.session.commit()

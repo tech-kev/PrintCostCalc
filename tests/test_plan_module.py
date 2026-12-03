@@ -569,11 +569,16 @@ def test_mqtt_ams_slots_are_assigned_by_hand(setup_db, client):
     assert 'AMS meldet: PLA Matte Schwarz → Ort 5' in d
     assert 'id="amsAssignModal"' in d
     # Slot 1 wird geleert → Zuordnung weg; Slot 4 meldet weiter dasselbe → bleibt
+    from utils.plan_store import get_checks, set_checks
+    set_checks('spool', ['spool:10', 'spool:5'], True)
     trays = [_tray(0, empty=True), _tray(1, 'PLA', 'C12E1F', 'PLA Basic'), _tray(2, empty=True),
              _tray(3, 'PLA', '1A1A1A', 'PLA Matte')]
     clear_stale_mqtt_assignments(trays)
     slots = {s.slot: s for s in PlanAmsSlot.query.all()}
     assert slots[0].mqtt_spool_id is None and slots[3].mqtt_spool_id == 5
+    # Ort 49 (Spule 10) kam raus → nicht mehr "vorbereitet"; Ort 5 steckt noch
+    assert get_checks()['spool'] == {'spool:5'}
+    set_checks('spool', ['spool:5'], False)
 
 
 def test_running_print_stays_step_one(setup_db, client):
@@ -748,4 +753,20 @@ def test_running_print_can_be_moved_to_another_plate(setup_db, client):
     st.printer_state = {}
     r.status = 'offen'
     PlanPrintEvent.query.delete()
+    db.session.commit()
+
+
+def test_spool_taken_out_of_manual_ams_is_no_longer_prepared(setup_db, client):
+    from models import Settings, db
+    from utils.plan_store import get_checks, set_checks
+    login(client)
+    Settings.query.first().plan_ams_source = 'manuell'
+    db.session.commit()
+    client.post('/api/plan/ams', json={'slots': [{'slot': 0, 'spool_id': 1}, {'slot': 1, 'spool_id': 2}]})
+    set_checks('spool', ['spool:1', 'spool:2', 'spool:9'], True)
+    # Slot 1: andere Spule rein, Slot 2 unverändert
+    client.post('/api/plan/ams', json={'slots': [{'slot': 0, 'spool_id': 3}, {'slot': 1, 'spool_id': 2}]})
+    assert get_checks()['spool'] == {'spool:2', 'spool:9'}
+    set_checks('spool', ['spool:2', 'spool:9'], False)
+    Settings.query.first().plan_ams_source = 'auto'
     db.session.commit()
