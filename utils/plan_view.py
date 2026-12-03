@@ -69,8 +69,9 @@ def file_matches_filter(pf, flt):
     if flt == 'gedruckt':
         return any(p.status == 'gedruckt' for p in pf.plates)
     if flt == 'unsicher':
+        # Nur was noch gedruckt wird – bei fertigen Plates ist die Zuordnung egal
         return any(f.match_state in ('auto_unsicher', 'vorschlag', 'keine')
-                   for p in pf.plates for f in p.filaments)
+                   for p in pf.plates if store.plate_is_open(p) or p.status == 'druckt' for f in p.filaments)
     if flt == 'fehlt':
         return not pf.on_printer
     return True
