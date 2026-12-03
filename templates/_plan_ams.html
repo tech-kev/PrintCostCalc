@@ -2,7 +2,7 @@
 {% from "_plan_macros.html" import color_dot, res_dot with context %}
 
 {% macro tray_text(t) -%}
-{{ t.name or 'ohne Namen' }}{% if t.material and t.material not in (t.name or '') %} · {{ t.material }}{% endif %}{% if t.color %} · #{{ t.color }}{% endif %}
+{{ t.label or t.name or 'ohne Namen' }}{% if t.material and t.material not in (t.label or t.name or '') %} · {{ t.material }}{% endif %}
 {%- endmacro %}
 
 {% macro tray_spool_text(t, res, key) -%}
