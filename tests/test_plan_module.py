@@ -435,6 +435,7 @@ def test_quantity_copies_scrap_and_note(setup_db, client):
     assert PlanQueueEntry.query.filter_by(plate_id=pid).count() == 2
     html = client.get('/plan/planner').get_data(as_text=True)
     assert '1_teil (2/3)' in html and '1_teil (3/3)' in html
+    assert 'Teilweise gedruckt' in client.get('/plan?filter=offen').get_data(as_text=True)
     # Ausschuss → wieder 3 offen, "Verfügbar" bietet das fehlende Exemplar an
     client.post(f'/api/plan/plates/{pid}/counts', json={'action': 'scrap'})
     p = db.session.get(PlanPlate, pid)

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, plate_img, plate_edit_button, copies_badge with context %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, plate_status_badge, prio_badge, plate_img, plate_edit_button, copies_badge with context %}
 {% block title %}Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -194,7 +194,7 @@
                                         {{ copies_badge(plate) }}
                                         {{ plate_edit_button(plate, name ~ (' – Plate ' ~ plate.plate_index if pf.plates|length > 1 else '')) }}</span>
                                     <div class="dropdown">
-                                        <button class="btn btn-link p-0 text-decoration-none" data-bs-toggle="dropdown" title="Status ändern">{{ status_badge(plate.status) }} <i class="bi bi-caret-down-fill small text-body-secondary"></i></button>
+                                        <button class="btn btn-link p-0 text-decoration-none" data-bs-toggle="dropdown" title="Status ändern">{{ plate_status_badge(plate) }} <i class="bi bi-caret-down-fill small text-body-secondary"></i></button>
                                         <ul class="dropdown-menu dropdown-menu-end">
                                             {% for stv in ['offen', 'gedruckt', 'abgebrochen'] %}
                                             <li><button class="dropdown-item {{ 'active' if plate.status == stv }}" data-action="plate-status" data-plate-id="{{ plate.id }}" data-value="{{ stv }}">{{ STATUS_LABELS[stv][0] }}{{ ' (alle)' if stv == 'gedruckt' and (plate.quantity or 1) > 1 }}</button></li>

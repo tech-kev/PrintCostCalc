@@ -99,6 +99,13 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
         data-plate='{{ {"id": plate.id, "label": label, "quantity": plate.quantity or 1, "printed": plate.printed_count or 0, "scrap": plate.scrap_count or 0, "note": plate.note or ""}|tojson|forceescape }}'><i class="bi bi-pencil-square"></i>{{ ' ' ~ text if text }}</button>
 {%- endmacro %}
 
+{# Status einer Plate; offen mit schon gedruckten Exemplaren → "Teilweise gedruckt" #}
+{% macro plate_status_badge(plate) -%}
+{%- if plate.status == 'offen' and (plate.printed_count or 0) > 0 and (plate.printed_count or 0) < (plate.quantity or 1) -%}
+<span class="badge text-bg-info" title="{{ plate.printed_count }} von {{ plate.quantity }} Exemplaren gedruckt">Teilweise gedruckt</span>
+{%- else -%}{{ status_badge(plate.status) }}{%- endif -%}
+{%- endmacro %}
+
 {% macro copies_badge(plate) -%}
 {%- if (plate.quantity or 1) > 1 or plate.scrap_count -%}
 <span class="badge bg-body-secondary text-body border" title="gedruckt / Anzahl{{ ' · Ausschuss' if plate.scrap_count }}">{{ plate.printed_count or 0 }}/{{ plate.quantity or 1 }}{% if plate.scrap_count %} · {{ plate.scrap_count }}× Ausschuss{% endif %}</span>
