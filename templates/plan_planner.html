@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button with context %}
 {% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal with context %}
+{% from "_absence_week.html" import absence_week %}
 {% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -203,14 +204,22 @@
 <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-2">
     <h4 class="mb-0">Ablauf</h4>
     <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + Abwesenheiten nutzen' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
-        {% if d.absences|rejectattr('once')|list %}· Abwesend: {% for a in d.absences if not a.once %}{{ a.name }} {{ a.start.strftime('%H:%M') }}–{{ a.end.strftime('%H:%M') }}{% if a.pause_until and a.pause_until > d.now %}
-            <span class="text-warning-emphasis" title="vorübergehend deaktiviert"><i class="bi bi-pause-fill"></i>pausiert {% if a.pause_from and a.pause_from > d.now %}ab {{ a.pause_from.strftime('%d.%m. %H:%M') }} {% endif %}bis {{ a.pause_until.strftime('%d.%m. %H:%M') }}</span>{% endif %}{{ ', ' if not loop.last }}{% endfor %}{% endif %}
-        {% set once = d.absences|selectattr('once')|selectattr('end', 'gt', d.now)|list %}
-        {% if once %}· Einmalig: {% for a in once %}{{ a.name }} {{ a.start|once_range(a.end) }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}
+        · Start {{ d.now.strftime('%d.%m. %H:%M') }}
         · <a href="#" data-action="once-absence" class="text-nowrap"><i class="bi bi-calendar-plus"></i> Abwesenheit eintragen</a>
-        · Start {{ d.now.strftime('%d.%m. %H:%M') }} · <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>
+        · <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>
         · <a href="{{ url_for('plan.todo') }}"><i class="bi bi-phone"></i> Handy-Ansicht</a></div>
 </div>
+{% if d.absences %}
+{% set n_paused = d.absences|rejectattr('once')|selectattr('pause_until')|selectattr('pause_until', 'gt', d.now)|list|length %}
+{% set n_once = d.absences|selectattr('once')|selectattr('end', 'gt', d.now)|list|length %}
+<details class="card shadow-sm mb-3 plan-week-details">
+    <summary class="card-body py-2 small"><i class="bi bi-calendar-week"></i> <strong>Abwesenheiten der nächsten 7 Tage</strong>
+        {% if n_paused %}<span class="badge text-bg-warning ms-1"><i class="bi bi-pause-fill"></i> {{ n_paused }} pausiert</span>{% endif %}
+        {% if n_once %}<span class="badge bg-body-secondary text-body border ms-1">{{ n_once }} einmalig</span>{% endif %}
+        <span class="text-body-secondary ms-1">· heute {{ ('da ' ~ d.week[0].free|join(' · ')) if d.week[0].free else 'ganztägig abwesend' }}</span></summary>
+    <div class="card-body pt-0">{{ absence_week(d.week) }}</div>
+</details>
+{% endif %}
 
 <div class="row g-3 mb-3">
     <div class="col-6 col-lg-3"><div class="card shadow-sm h-100"><div class="card-body py-2">

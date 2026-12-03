@@ -1,0 +1,21 @@
+{# Abwesenheiten der nächsten Tage (Planer, aufklappbar). Erwartet: week = plan_view.week_view(...) #}
+{% macro absence_week(week) -%}
+<div class="aw aw-dated">
+    <div class="aw-legend"><span><i class="aw-sw aw-sw-abs"></i>abwesend</span><span><i class="aw-sw aw-sw-free"></i>da</span>
+        <span><i class="aw-sw aw-sw-paused"></i>pausiert</span><span><i class="aw-sw aw-sw-zone"></i>keine Spulenwechsel</span>
+        <span><i class="aw-sw aw-sw-now"></i>jetzt</span></div>
+    <div class="aw-row aw-scale-row"><span></span><div class="aw-scale">{% for h in [0, 3, 6, 9, 12, 15, 18, 21, 24] %}<span style="left:{{ h / 24 * 100 }}%">{{ h }}</span>{% endfor %}</div></div>
+    {% for row in week %}
+    <div class="aw-row">
+        <span class="aw-day {{ 'text-body' if row.today }}">{{ 'Heute' if row.today else row.label }}</span>
+        <div class="aw-track">
+            {% for p in row.paused %}<span class="aw-paused" style="left:{{ p.left }}%;width:{{ p.width }}%" title="{{ p.text }}"></span>{% endfor %}
+            {% for b in row.blocks %}<span class="aw-abs" style="left:{{ b.left }}%;width:{{ b.width }}%" title="{{ b.text }}">{% if b.wide %}<span>{{ b.name }}</span>{% endif %}</span>{% endfor %}
+            {% for z in row.zones %}<span class="aw-zone" style="left:{{ z.left }}%;width:{{ z.width }}%" title="keine Spulenwechsel · {{ z.text.split(' · ')[-1] }}"></span>{% endfor %}
+            {% if row.now is not none %}<span class="aw-now" style="left:{{ row.now }}%" title="jetzt"></span>{% endif %}
+        </div>
+        <span class="aw-free">{{ ('da ' ~ row.free|join(' · ')) if row.free else 'ganztägig abwesend' }}</span>
+    </div>
+    {% endfor %}
+</div>
+{%- endmacro %}

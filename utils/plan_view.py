@@ -6,7 +6,7 @@ from models import PlanFile, PlanPlate, PlanProject, PrinterFile, db
 from utils import plan_store as store
 from utils.colors import color_name, delta_e, norm_hex
 from utils.plan_match import material_key
-from utils.planner import Config, Item, fmt_duration, parse_hhmm, plan
+from utils.planner import Config, Item, absence_intervals, fmt_duration, nochange_zones, parse_hhmm, plan
 from utils.spoolman import reel_summary
 
 try:
@@ -333,6 +333,64 @@ def clean_once_absences(entries, now):
     return sorted(out, key=lambda a: a['from'])
 
 
+def week_view(now, absences, days=7):
+    """Abwesenheiten der nächsten Tage für die aufklappbare Übersicht im Planer – so, wie der Planer rechnet
+    (Pausen, einmalige Abwesenheiten, "keine Spulenwechsel davor"). Je Tag Blöcke in Prozent des Tages."""
+    wd = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+    active = absence_intervals(now, absences, days + 1)
+    unpaused = absence_intervals(now, [dict(a, pause_from=None, pause_until=None) for a in absences or []], days + 1)
+    # Einzelne Abwesenheiten (für die Namen je Tagesabschnitt – zusammengefasste Blöcke tragen sonst alle Namen
+    # einer über Mitternacht laufenden Kette)
+    single = [(s, e, a.get('name') or 'Abwesend') for a in absences or [] for s, e, _ in absence_intervals(now, [a], days + 1)]
+    # "Keine Spulenwechsel" nur dort zeigen, wo man da ist
+    zones = []
+    for zs, ze, name in nochange_zones(now, absences, days + 1):
+        t = zs
+        for a, b, _ in active:
+            if b <= t or a >= ze:
+                continue
+            if a > t:
+                zones.append((t, a, name))
+            t = max(t, b)
+        if t < ze:
+            zones.append((t, ze, name))
+
+    def clip(ivs, lo, hi, named=False):
+        out = []
+        for a, b, name in ivs:
+            s, e = max(a, lo), min(b, hi)
+            if e > s:
+                if named:
+                    names = [n for x, y, n in sorted(single) if x < e and y > s]
+                    name = ' + '.join(dict.fromkeys(names)) or name
+                out.append({'left': (s - lo).total_seconds() / 864, 'width': (e - s).total_seconds() / 864,
+                            'name': name, 'text': f'{name} · {s.strftime("%H:%M")}–{"24:00" if e == hi else e.strftime("%H:%M")}',
+                            'wide': (e - s) >= timedelta(hours=2, minutes=30)})
+        return out
+
+    def hm(t, lo):
+        return '24:00' if t - lo >= timedelta(days=1) else t.strftime('%H:%M')
+
+    rows = []
+    start = datetime.combine(now.date(), datetime.min.time())
+    for d in range(days):
+        lo, hi = start + timedelta(days=d), start + timedelta(days=d + 1)
+        blocks = clip(active, lo, hi, named=True)
+        free, t = [], lo
+        for a, b, _ in active:
+            if b <= lo or a >= hi:
+                continue
+            if a > t:
+                free.append(f'{hm(t, lo)}–{hm(a, lo)}')
+            t = max(t, b)
+        if t < hi:
+            free.append(f'{hm(t, lo)}–24:00')
+        rows.append({'label': f'{wd[lo.weekday()]} {lo.strftime("%d.%m.")}', 'today': d == 0,
+                     'blocks': blocks, 'paused': clip(unpaused, lo, hi), 'zones': clip(zones, lo, hi), 'free': free,
+                     'now': (now - lo).total_seconds() / 864 if d == 0 else None})
+    return rows
+
+
 def parse_local_dt(value):
     """'2026-12-05T16:00' (datetime-local) → datetime, sonst None."""
     try:
@@ -515,6 +573,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'resources': result['resources'],
         'reels': reels,
         'absences': cfg.absences,
+        'week': week_view(local_now(settings), cfg.absences),
         'groups': group_list,
         'available_count': sum(p.missing_copies for p in avail),
         'open_entries': open_entries,
