@@ -480,7 +480,8 @@ def resource_info(key, spool_by_id):
                     'color': col, 'colors': colors,
                     'material': sp.get('material') or '', 'location': loc, 'spool_id': sid,
                     'remaining': sp.get('remaining_weight'), 'assigned': True, 'spool': sp,
-                    'archived': gone, 'refill': sp.get('refill')}
+                    'archived': gone, 'refill': sp.get('refill'),
+                    'verpackt': sp.get('verpackt')}
         return {'label': f'Spule #{sid} (nicht mehr in Spoolman)', 'name': f'Spule #{sid}', 'short': f'#{sid}',
                 'color': '', 'colors': [], 'material': '', 'location': '', 'spool_id': sid, 'remaining': None,
                 'assigned': True, 'archived': True}
