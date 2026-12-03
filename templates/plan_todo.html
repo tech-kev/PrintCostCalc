@@ -98,6 +98,10 @@
                     <div class="progress my-1" style="height: 8px"><div class="progress-bar bg-accent" style="width: {{ job.mc_percent }}%"></div></div>
                     <div class="small text-body-secondary">{{ job.mc_percent }} %{% if job.mc_remaining_time %} · noch {{ (job.mc_remaining_time * 60)|dauer }} · fertig ca. {{ d.now.strftime('%H:%M') }}{% endif %}</div>
                     {% endif %}
+                    {% set um = events|selectattr('kind', 'equalto', 'unmatched')|first %}
+                    {% if um %}
+                    <button type="button" class="btn btn-sm btn-primary mt-2" data-action="event-assign" data-id="{{ um.id }}"><i class="bi bi-link-45deg"></i> Plate zuordnen</button>
+                    {% endif %}
                 </div>
             </div>
         </div>

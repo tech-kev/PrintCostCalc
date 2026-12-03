@@ -109,6 +109,23 @@ def test_match_subtask_aliases_gcode_file_and_duration():
     assert match_subtask('fremd', '', cands, remaining_s=5000, durations=durations)[0] is None
 
 
+def test_match_subtask_same_project_name_in_several_files():
+    """Je Plate eine Datei, alle mit demselben Projektnamen: die Datei mit der gemeldeten Plate nehmen."""
+    name = 'Tennis Racket Wall Mount with TPU Pads (NO AMS)'
+    cands = [(5, '/25_tennisschlaegerhalter.gcode.3mf', [1], True, [name]),
+             (4, '/23_TPU_Tennisschlaeger.gcode.3mf', [2], True, [name])]
+    assert match_subtask(name, '/data/Metadata/plate_2.gcode', cands) == (4, 2, '')
+    assert match_subtask(name, '/data/Metadata/plate_1.gcode', cands) == (5, 1, '')
+    # Name nur bei der falschen Datei gelernt → über die Dauer der gemeldeten Plate
+    cands = [(5, '/25_tennisschlaegerhalter.gcode.3mf', [1], True, [name]),
+             (4, '/23_TPU_Tennisschlaeger.gcode.3mf', [2], True, [])]
+    durations = [(5, 1, 3660), (4, 2, 2880)]
+    assert match_subtask(name, '/data/Metadata/plate_2.gcode', cands, remaining_s=2900, durations=durations) == \
+        (4, 2, 'über die Druckdauer zugeordnet')
+    # ohne passende Dauer bleibt es bei der Meldung "nicht geslicet"
+    assert match_subtask(name, '/data/Metadata/plate_2.gcode', cands) == (5, None, 'Plate 2 ist in der Datei nicht geslicet')
+
+
 def test_extract_names_from_3mf():
     from tests.fixtures.make_3mf import single
     import zipfile
