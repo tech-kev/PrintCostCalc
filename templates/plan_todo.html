@@ -78,7 +78,8 @@
                     <div class="plan-ams">{% for key in snap.ams_after %}{{ res_dot(key, sres, 22) }}{% endfor %}</div>
                 </div>
                 {% endif %}
-                <div class="d-flex gap-2 ms-auto">
+                <div class="d-flex flex-wrap gap-2 ms-auto justify-content-end">
+                    {% if running %}<button class="btn btn-outline-secondary" data-action="job-reassign" title="Der Drucker druckt eine andere Plate – richtige auswählen"><i class="bi bi-arrow-left-right"></i> Andere Plate?</button>{% endif %}
                     <button class="btn btn-success" data-action="plate-count" data-plate-id="{{ p.id }}" data-value="printed"><i class="bi bi-check-lg"></i> Fertig</button>
                     <button class="btn btn-outline-danger" data-action="plate-status" data-plate-id="{{ p.id }}" data-value="abgebrochen"
                             data-confirm="Druck als abgebrochen markieren? Er zählt als Ausschuss und kommt wieder in den Plan."><i class="bi bi-x-lg"></i> Abgebrochen</button>

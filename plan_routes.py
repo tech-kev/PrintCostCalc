@@ -404,10 +404,14 @@ def _event_job_total(ev):
 @login_required
 def event_candidates(eid):
     """Plates für die manuelle Zuordnung eines nicht zuordenbaren Drucks (passende Dauer zuerst)."""
+    ev = db.session.get(PlanPrintEvent, eid) or abort(404)
+    return jsonify({'event': {'id': ev.id, 'name': ev.subtask_name or ev.gcode_file},
+                    'plates': _plate_candidates(_event_job_total(ev))})
+
+
+def _plate_candidates(total):
     from models import PlanQueueEntry
     from utils.planner import fmt_duration
-    ev = db.session.get(PlanPrintEvent, eid) or abort(404)
-    total = _event_job_total(ev)
     positions = {}
     for e in PlanQueueEntry.query.order_by(PlanQueueEntry.position).all():
         positions.setdefault(e.plate_id, e.position)
@@ -424,7 +428,41 @@ def event_candidates(eid):
                     '_sort': (not close, p.status != 'druckt', p.id not in positions, positions.get(p.id, 0),
                               view.plate_label(p).casefold())})
     out.sort(key=lambda x: x.pop('_sort'))
-    return jsonify({'event': {'id': ev.id, 'name': ev.subtask_name or ev.gcode_file}, 'plates': out})
+    return out
+
+
+@bp.route('/api/plan/job/candidates')
+@login_required
+def job_candidates():
+    """Plates für "Andere Plate?": der laufende Druck wurde falsch zugeordnet."""
+    from utils.bambu_mqtt import job_total_seconds
+    job = ((_worker_state().printer_state or {}).get('job')) or {}
+    return jsonify({'event': {'id': None, 'name': job.get('subtask_name') or job.get('gcode_file') or 'Laufender Druck'},
+                    'plates': [p for p in _plate_candidates(job_total_seconds(job)) if not p['printing']]})
+
+
+@bp.route('/api/plan/job/assign', methods=['POST'])
+@login_required
+def job_assign():
+    """Laufenden Druck einer anderen Plate zuordnen: falsch erkannte Plate zurücksetzen (wieder offen bzw.
+    gedruckt, Namen vergessen), richtige als "druckt" markieren und den Namen merken."""
+    new = db.session.get(PlanPlate, int(_json().get('plate_id') or 0)) or abort(404)
+    job = ((_worker_state().printer_state or {}).get('job')) or {}
+    name = job.get('subtask_name') or ''
+    started = None
+    for p in PlanPlate.query.filter(PlanPlate.status == 'druckt', PlanPlate.id != new.id).all():
+        started = started or p.started_at
+        p.status = 'gedruckt' if (p.printed_count or 0) >= (p.quantity or 1) else 'offen'
+        store.unlearn_alias(p.file, name)
+    if new.status != 'druckt':
+        store.set_plate_status(new, 'druckt', started or store.utcnow())
+    store.learn_alias(new.file, name)
+    db.session.add(PlanPrintEvent(kind='start', subtask_name=name, gcode_file=job.get('gcode_file') or '',
+                                  plate_id=new.id, message=f'Plate {new.plate_index} von {new.file.printer_file.filename}'
+                                                           ' (von Hand korrigiert)'))
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok'})
 
 
 @bp.route('/api/plan/events/<int:eid>/assign', methods=['POST'])

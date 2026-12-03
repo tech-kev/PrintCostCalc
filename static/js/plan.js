@@ -75,6 +75,10 @@
 
     // ── Nicht zuordenbaren Druck einer Plate zuordnen ──
     function openEventAssign(id) {
+        openAssign('/api/plan/events/' + id + '/candidates', '/api/plan/events/' + id + '/assign');
+    }
+
+    function openAssign(candidatesUrl, assignUrl) {
         var el = document.getElementById('eventAssignModal');
         if (!el) return;
         var list = document.getElementById('eventAssignList');
@@ -82,7 +86,7 @@
         list.innerHTML = '<div class="text-center py-4"><div class="spinner-border text-secondary"></div></div>';
         filter.value = '';
         bootstrap.Modal.getOrCreateInstance(el).show();
-        api('/api/plan/events/' + id + '/candidates').then(function (data) {
+        api(candidatesUrl).then(function (data) {
             document.getElementById('eventAssignTitle').textContent = '„' + data.event.name + '“ zuordnen';
             if (!data.plates.length) {
                 list.innerHTML = '<div class="text-body-secondary small">Keine offenen Plates.</div>';
@@ -104,7 +108,7 @@
             var b = e.target.closest('[data-plate]');
             if (!b) return;
             list.querySelectorAll('[data-plate]').forEach(function (x) { x.disabled = true; });
-            api('/api/plan/events/' + id + '/assign', 'POST', { plate_id: parseInt(b.dataset.plate, 10) }).then(reload).catch(function (err) {
+            api(assignUrl, 'POST', { plate_id: parseInt(b.dataset.plate, 10) }).then(reload).catch(function (err) {
                 list.querySelectorAll('[data-plate]').forEach(function (x) { x.disabled = false; });
                 fail(err);
             });
@@ -213,6 +217,9 @@
                 break;
             case 'event-assign':
                 openEventAssign(d.id);
+                break;
+            case 'job-reassign':
+                openAssign('/api/plan/job/candidates', '/api/plan/job/assign');
                 break;
             case 'event-dismiss':
                 api('/api/plan/events/dismiss', 'POST', d.id ? { id: parseInt(d.id, 10) } : {}).then(reload).catch(fail);

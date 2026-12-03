@@ -293,6 +293,15 @@ def learn_alias(plan_file, name):
     plan_file.name_aliases = aliases
 
 
+def unlearn_alias(plan_file, name):
+    """Gelernten Auftragsnamen wieder vergessen (falsch zugeordnet)."""
+    aliases = dict(plan_file.name_aliases or {})
+    learned = [n for n in aliases.get('learned') or [] if n != (name or '').strip()[:200]]
+    if learned != (aliases.get('learned') or []):
+        aliases['learned'] = learned
+        plan_file.name_aliases = aliases
+
+
 def set_plate_status(plate, status, when=None, all_copies=False):
     """Status setzen. 'gedruckt' zählt ein Exemplar (MQTT, Handy) – oder mit all_copies alle."""
     when = when or utcnow()

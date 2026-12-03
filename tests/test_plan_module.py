@@ -718,3 +718,34 @@ def test_active_once_absence_can_be_ended_from_phone(setup_db, client):
     assert 'Therme' not in page and 'Essen' in page and 'once-end' not in page
     s.plan_absences_once = []
     db.session.commit()
+
+
+def test_running_print_can_be_moved_to_another_plate(setup_db, client):
+    """"Andere Plate?": falsch erkannte Plate zurück (gedruckt bleibt gedruckt), richtige druckt, Name umgelernt."""
+    from models import PlanPlate, PlanPrintEvent, db
+    from utils.plan_store import learn_alias, set_plate_status
+    from utils.worker import get_state
+    wrong = add_file('58_wallmount.gcode.3mf', [{'index': 1, 'prediction': 23000, 'weight': 9, 'filaments': [fil(1, '#000000', 9)]}])
+    right = add_file('58+10+3_clock.gcode.3mf', [{'index': 1, 'prediction': 4200, 'weight': 9, 'filaments': [fil(1, '#000000', 9)]}])
+    login(client)
+    w, r = wrong.plates[0], right.plates[0]
+    set_plate_status(w, 'gedruckt')
+    set_plate_status(w, 'druckt')                 # falsch erkannt
+    learn_alias(wrong, 'Harry Potter Clock')
+    st = get_state()
+    st.printer_state = {'job': {'gcode_state': 'RUNNING', 'subtask_name': 'Harry Potter Clock', 'mc_percent': 5,
+                                'mc_remaining_time': 66, 'gcode_file': '/data/Metadata/plate_1.gcode'}}
+    db.session.commit()
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'data-action="job-reassign"' in page
+    cands = client.get('/api/plan/job/candidates').get_json()['plates']
+    assert cands[0]['id'] == r.id and cands[0]['close'] and w.id not in [c['id'] for c in cands]
+    assert client.post('/api/plan/job/assign', json={'plate_id': r.id}).status_code == 200
+    w, r = db.session.get(PlanPlate, w.id), db.session.get(PlanPlate, r.id)
+    assert w.status == 'gedruckt' and r.status == 'druckt'
+    assert 'Harry Potter Clock' not in (w.file.name_aliases or {}).get('learned', [])
+    assert 'Harry Potter Clock' in (r.file.name_aliases or {}).get('learned', [])
+    st.printer_state = {}
+    r.status = 'offen'
+    PlanPrintEvent.query.delete()
+    db.session.commit()
