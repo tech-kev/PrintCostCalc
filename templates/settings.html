@@ -233,6 +233,33 @@
             </button>
         </form>
 
+        {% if update %}
+        <!-- Update -->
+        <div class="card shadow-sm mt-4" id="updateCard">
+            <div class="card-body">
+                <h5 class="card-title mb-3"><i class="bi bi-cloud-arrow-down"></i> Update</h5>
+                <div class="small text-body-secondary mb-2">Installierte Version:
+                    <strong class="text-body" id="updateVersion">{{ update.version.rev ~ ' vom ' ~ update.version.date if update.version else 'unbekannt' }}</strong></div>
+                {% if update.available %}
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <button type="button" class="btn btn-outline-primary" id="updateStart"
+                            {{ 'disabled' if update.status.state in ('requested', 'running') }}><i class="bi bi-arrow-repeat"></i> Jetzt aktualisieren</button>
+                    <span class="small" id="updateState"></span>
+                </div>
+                <div class="form-text mt-2">Holt die neueste Version (wie <code>update.sh</code>): Datenbank sichern, Code laden,
+                    Abhängigkeiten, Dienste neu starten. Die Seite ist dabei kurz nicht erreichbar.</div>
+                <details class="mt-2" id="updateLogBox" {{ 'open' if update.status.state in ('requested', 'running', 'failed') }}>
+                    <summary class="small text-body-secondary">Protokoll des letzten Updates</summary>
+                    <pre class="small bg-body-tertiary border rounded p-2 mt-1 mb-0" style="max-height: 300px; overflow: auto" id="updateLog">{{ update.status.log or '–' }}</pre>
+                </details>
+                {% else %}
+                <div class="small">Der Update-Knopf ist auf diesem Server noch nicht eingerichtet. Einmalig auf dem Server
+                    <code>sudo bash update.sh</code> ausführen – danach geht es hier per Knopfdruck.</div>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+
         <!-- Import / Export -->
         <div class="card shadow-sm mt-4">
             <div class="card-body">
@@ -255,6 +282,63 @@
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/absence_week.js') }}"></script>
+{% if update and update.available %}
+<script>
+// ── Update aus der Weboberfläche ──
+(function () {
+    var btn = document.getElementById('updateStart');
+    if (!btn) return;
+    var stateEl = document.getElementById('updateState'), logEl = document.getElementById('updateLog');
+    var box = document.getElementById('updateLogBox'), verEl = document.getElementById('updateVersion');
+    var LABELS = {
+        requested: ['text-body-secondary', 'Update angefordert – startet gleich …'],
+        running: ['text-body-secondary', 'Update läuft – die Seite ist gleich kurz nicht erreichbar …'],
+        ok: ['text-success', 'Update abgeschlossen'],
+        failed: ['text-danger', 'Update fehlgeschlagen – siehe Protokoll']
+    };
+    var polling = false, sawRun = false;
+    function show(d) {
+        var l = LABELS[d.state];
+        stateEl.className = 'small ' + (l ? l[0] : '');
+        stateEl.innerHTML = l ? ((d.state === 'requested' || d.state === 'running') ? '<span class="spinner-border spinner-border-sm"></span> ' : '') + l[1] +
+            (d.at && (d.state === 'ok' || d.state === 'failed') ? ' (' + new Date(d.at).toLocaleString('de-DE') + ')' : '') : '';
+        if (d.log) { logEl.textContent = d.log; logEl.scrollTop = logEl.scrollHeight; }
+        if (d.version) verEl.textContent = d.version.rev + ' vom ' + d.version.date;
+        btn.disabled = d.state === 'requested' || d.state === 'running';
+    }
+    function poll() {
+        polling = true;
+        fetch('/api/update', { headers: { 'Accept': 'application/json' } }).then(function (r) {
+            if (!r.ok) throw new Error(r.status);
+            return r.json();
+        }).then(function (d) {
+            show(d);
+            if (d.state === 'requested' || d.state === 'running') { sawRun = true; setTimeout(poll, 2000); }
+            else { polling = false; if (sawRun && d.state === 'ok') setTimeout(function () { location.reload(); }, 1500); }
+        }).catch(function () {
+            // Dienst startet gerade neu
+            stateEl.className = 'small text-body-secondary';
+            stateEl.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Dienst startet neu …';
+            setTimeout(poll, 2000);
+        });
+    }
+    btn.addEventListener('click', function () {
+        if (!confirm('Jetzt auf die neueste Version aktualisieren? Die Seite ist dabei kurz nicht erreichbar.')) return;
+        btn.disabled = true;
+        box.open = true;
+        fetch('/api/update', { method: 'POST', headers: { 'Accept': 'application/json' } }).then(function (r) {
+            return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || r.status); return d; });
+        }).then(function (d) { sawRun = true; show(d); if (!polling) poll(); }).catch(function (err) {
+            btn.disabled = false;
+            stateEl.className = 'small text-danger';
+            stateEl.textContent = 'Fehler: ' + err.message;
+        });
+    });
+    show({{ update.status|tojson }});
+    if ({{ 'true' if update.status.state in ('requested', 'running') else 'false' }}) { sawRun = true; poll(); }
+})();
+</script>
+{% endif %}
 <script>
 // ── Abwesenheiten (Wochenplan) ──
 (function () {

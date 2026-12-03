@@ -474,8 +474,28 @@ def settings_page():
     from utils.worker import get_state, worker_alive
     ws = get_state()
     from utils.plan_view import local_now, to_local
-    return render_template('settings.html', settings=s, ws=ws, worker_alive=worker_alive(ws),
+    upd = None
+    if current_user.is_admin:
+        from utils import updater
+        upd = {'available': updater.available(), 'version': updater.version(app.root_path),
+               'status': updater.status(app.root_path)}
+    return render_template('settings.html', settings=s, ws=ws, worker_alive=worker_alive(ws), update=upd,
                            to_local=lambda d: to_local(d, s), plan_now=local_now(s).strftime('%Y-%m-%dT%H:%M'))
+
+
+@app.route('/api/update', methods=['GET', 'POST'])
+@admin_required
+def api_update():
+    """Update aus der Weboberfläche: GET = Stand + Log, POST = update.sh über systemd anstoßen."""
+    from utils import updater
+    if request.method == 'POST':
+        if not updater.available():
+            return jsonify({'error': 'Update-Knopf nicht eingerichtet – einmal "sudo bash update.sh" auf dem Server ausführen.'}), 400
+        if not updater.request(app.root_path):
+            return jsonify({'error': 'Es läuft bereits ein Update.'}), 409
+        app.logger.info("Update angestoßen von '%s'", current_user.username)
+    return jsonify({'available': updater.available(), 'version': updater.version(app.root_path),
+                    **updater.status(app.root_path)})
 
 
 PLAN_SETTING_KEYS = ['printer_serial', 'mqtt_enabled', 'plan_color_sure', 'plan_color_unsure', 'plan_mode',
