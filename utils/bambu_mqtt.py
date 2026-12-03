@@ -286,20 +286,30 @@ def adopt_running_job(job):
     Gibt die plate_id zurück oder None."""
     from models import PlanPlate, PlanPrintEvent, db
     from utils import plan_store as store
-    plate, _ = match_job(job, with_duration=True)
-    if plate is None:
-        return None
-    if plate.status == 'druckt':
-        return plate.id
-    if not store.plate_is_open(plate) or PlanPlate.query.filter_by(status='druckt').first() is not None:
-        return None
-    pid = apply_event('start', job)
-    if pid:
+
+    def resolved(plate_id):
+        # Hinweis "nicht zuordenbar" für diesen Auftrag erledigt
         for e in PlanPrintEvent.query.filter(PlanPrintEvent.kind == 'unmatched', PlanPrintEvent.dismissed.is_(False),
                                              PlanPrintEvent.subtask_name == (job.get('subtask_name') or '')).all():
             e.dismissed = True
         db.session.commit()
-    return pid
+        return plate_id
+
+    printing = PlanPlate.query.filter_by(status='druckt').all()
+    plate, _ = match_job(job, with_duration=True)
+    if plate is None:
+        if len(printing) == 1:
+            # Von Hand als "druckt" markiert (z. B. "Gestartet") → der laufende Auftrag ist diese Plate;
+            # Namen merken, damit Druckende und künftige Drucke sicher zugeordnet werden
+            store.learn_alias(printing[0].file, job.get('subtask_name'))
+            return resolved(printing[0].id)
+        return None
+    if plate.status == 'druckt':
+        return resolved(plate.id)
+    if not store.plate_is_open(plate) or printing:
+        return None
+    pid = apply_event('start', job)
+    return resolved(pid) if pid else None
 
 
 def apply_event(event, job, spools=None):
