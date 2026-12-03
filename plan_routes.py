@@ -188,7 +188,7 @@ def todo():
     store.prune_todo_checks({st['item'].meta['plate'].id for st in data['result']['steps']}
                             | {p.id for p in data['printing']})
     return render_template('plan_todo.html', settings=s, d=data, ws=ws, spool_err=spool_err, events=events,
-                           checks=store.get_checks(),
+                           checks=store.get_checks(), now_local=view.local_now(s),
                            spool_by_id=view.spool_map(spools), plate_label=view.plate_label,
                            to_local=lambda dt: view.to_local(dt, s))
 

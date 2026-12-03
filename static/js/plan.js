@@ -205,6 +205,12 @@
                 e.preventDefault();
                 openOnceAbsence();
                 break;
+            case 'once-end':
+                el.disabled = true;
+                api('/api/plan/absences/once/' + encodeURIComponent(d.id), 'DELETE').then(reload).catch(function (err) {
+                    el.disabled = false; fail(err);
+                });
+                break;
             case 'event-assign':
                 openEventAssign(d.id);
                 break;
