@@ -418,37 +418,100 @@
 .ams-slot-empty input {
     opacity: 0.45;
 }
-.plan-week-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 2px;
-}
-.plan-week-day {
-    width: 1.8rem;
+/* Wochenübersicht der Abwesenheiten (Einstellungen) */
+.aw {
+    --aw-abs: color-mix(in srgb, var(--bs-body-color) 62%, var(--bs-body-bg));
     font-size: 0.75rem;
+}
+.aw-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
     color: var(--bs-secondary-color);
+    margin-bottom: 6px;
 }
-.plan-week-bar, .plan-week-scale {
+.aw-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.aw-sw {
+    display: inline-block;
+    width: 14px;
+    height: 10px;
+    border-radius: 2px;
+}
+.aw-sw-abs { background: var(--aw-abs); }
+.aw-sw-free { background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); }
+.aw-sw-paused { border: 1px dashed var(--bs-secondary-color); }
+.aw-sw-zone { height: 4px; background: var(--bs-warning); }
+.aw-row {
+    display: grid;
+    grid-template-columns: 1.8rem 1fr;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 1px;
+    margin-bottom: 6px;
+}
+.aw-day {
+    color: var(--bs-secondary-color);
+    font-weight: 600;
+}
+.aw-track, .aw-scale {
     position: relative;
-    flex-grow: 1;
-    height: 12px;
+    height: 22px;
 }
-.plan-week-bar {
-    background: rgba(var(--accent-rgb), 0.18);
-    border-radius: 3px;
+.aw-track {
+    background-color: var(--bs-tertiary-bg);
+    /* Stundenraster, alle 3 h etwas kräftiger */
+    background-image: linear-gradient(to right, var(--bs-border-color) 1px, transparent 1px),
+                      linear-gradient(to right, color-mix(in srgb, var(--bs-border-color) 45%, transparent) 1px, transparent 1px);
+    background-size: calc(100% / 8) 100%, calc(100% / 24) 100%;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 4px;
     overflow: hidden;
 }
-.plan-week-seg {
+.aw-scale { height: 14px; }
+.aw-scale span:first-child { transform: none; }
+.aw-scale span:last-child { transform: translateX(-100%); }
+.aw-scale span {
     position: absolute;
-    top: 0;
-    bottom: 0;
-    background: var(--bs-secondary-bg);
-    background: repeating-linear-gradient(45deg, var(--bs-secondary-color) 0 2px, var(--bs-secondary-bg) 2px 6px);
-    opacity: 0.8;
+    transform: translateX(-50%);
+    color: var(--bs-secondary-color);
+    font-variant-numeric: tabular-nums;
 }
-.plan-week-seg.paused {
-    opacity: 0.25;
+.aw-abs, .aw-paused, .aw-zone {
+    position: absolute;
+}
+.aw-abs {
+    top: 2px;
+    bottom: 2px;
+    background: var(--aw-abs);
+    border-radius: 3px;
+    color: var(--bs-body-bg);
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+    overflow: hidden;
+    white-space: nowrap;
+}
+.aw-abs span { overflow: hidden; text-overflow: ellipsis; }
+.aw-paused {
+    top: 2px;
+    bottom: 2px;
+    border: 1px dashed var(--bs-secondary-color);
+    border-radius: 3px;
+}
+.aw-zone {
+    bottom: 0;
+    height: 4px;
+    background: var(--bs-warning);
+}
+.aw-free {
+    grid-column: 2;
+    color: var(--bs-secondary-color);
+    font-variant-numeric: tabular-nums;
 }
 .absence-paused {
     border-style: dashed !important;
@@ -458,13 +521,6 @@
 .absence-paused [name=abs_end] {
     opacity: 0.6;
 }
-.plan-week-scale span {
-    position: absolute;
-    transform: translateX(-50%);
-    font-size: 0.65rem;
-    color: var(--bs-secondary-color);
-}
-
 /* Handy-Ansicht "Nächste Schritte" */
 .plan-todo {
     max-width: 640px;
