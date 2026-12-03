@@ -162,6 +162,11 @@ def match_subtask(subtask_name, gcode_file, candidates, remaining_s=None, durati
         m = _SUFFIX_PLATE_RE.search(re.sub(r'\.(gcode\.3mf|3mf|gcode)$', '', (subtask_name or '').strip(),
                                            flags=re.IGNORECASE))
         plate = int(m.group(1)) if m else None
+    name_hits = hits
+    if plate is not None and hits:
+        # Mehrere Dateien zum selben Projektnamen (z. B. je Plate eine): nur die mit dieser Plate.
+        # Hat keine sie, entscheidet notfalls die Druckdauer.
+        hits = [c for c in hits if plate in c[2]]
     by_time = ''
     if not hits and remaining_s and durations:
         tol = max(180, remaining_s * 0.03)
@@ -173,6 +178,8 @@ def match_subtask(subtask_name, gcode_file, candidates, remaining_s=None, durati
             if plate is None and len({idx for _, idx in close}) == 1:
                 plate = close[0][1]
             by_time = 'über die Druckdauer zugeordnet'
+    if not hits:
+        hits = name_hits
     if not hits:
         if not key:
             return None, None, 'kein Auftragsname (subtask_name) gemeldet'

@@ -660,3 +660,21 @@ def test_plate_snapshot_includes_fixed_refill_when_spool_runs_out(app_ctx):
                           overrides={1: 2})
     assert [(x['resource'], x['grams'], x['slot']) for x in snap['filaments']] == [('spool:1', 25.0, 0),
                                                                                   ('spool:2', 10.0, 2)]
+
+
+def test_unmatched_running_print_offers_assign_on_phone(setup_db, client):
+    from models import PlanPrintEvent, db
+    from utils.worker import get_state
+    login(client)
+    st = get_state()
+    st.printer_state = {'job': {'gcode_state': 'RUNNING', 'subtask_name': 'Fremder Druck', 'mc_percent': 3,
+                                'mc_remaining_time': 40}}
+    ev = PlanPrintEvent(kind='unmatched', subtask_name='Fremder Druck', gcode_file='', message='start: x')
+    db.session.add(ev)
+    db.session.commit()
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'keiner Plate im Plan zugeordnet' in page
+    assert f'data-action="event-assign" data-id="{ev.id}"' in page
+    st.printer_state = {}
+    PlanPrintEvent.query.delete()
+    db.session.commit()
