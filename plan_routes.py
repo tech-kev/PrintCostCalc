@@ -177,7 +177,9 @@ def todo():
     ws = _worker_state()
     data = view.build_planner(s, ws, spools, spool_err)
     events = _open_events()
+    store.prune_todo_checks({st['item'].meta['plate'].id for st in data['result']['steps']})
     return render_template('plan_todo.html', settings=s, d=data, ws=ws, spool_err=spool_err, events=events,
+                           checks=store.get_checks(),
                            spool_by_id=view.spool_map(spools), plate_label=view.plate_label,
                            to_local=lambda dt: view.to_local(dt, s))
 
@@ -714,6 +716,18 @@ def ams_from_mqtt():
         slot.spoolman_spool_id = None
     db.session.commit()
     return jsonify({'status': 'ok', 'count': len(slots_in)})
+
+
+@bp.route('/api/plan/checks', methods=['POST'])
+@login_required
+def plan_checks():
+    """Handy-Ansicht: vorbereitete Spulen / erledigte AMS-Wechsel abhaken (für alle Browser)."""
+    d = _json()
+    keys = d.get('keys') if isinstance(d.get('keys'), list) else [d.get('key')]
+    keys = [k for k in keys if k]
+    if not keys or not store.set_checks(d.get('kind'), keys, bool(d.get('checked'))):
+        return jsonify({'error': 'Ungültige Anfrage'}), 400
+    return jsonify({'status': 'ok'})
 
 
 @bp.route('/api/plan/status')

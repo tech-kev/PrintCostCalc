@@ -284,6 +284,8 @@ class PlanQueue(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), default='Plan')
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    # Abgehakte Punkte der Handy-Ansicht: {'spool': [Ressourcen-Schlüssel], 'todo': [Schritt-Schlüssel]}
+    checks = db.Column(db.JSON, default=dict)
     entries = db.relationship('PlanQueueEntry', backref='queue', lazy=True, cascade='all, delete-orphan',
                               order_by='PlanQueueEntry.position')
 

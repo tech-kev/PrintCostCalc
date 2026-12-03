@@ -504,3 +504,30 @@ def test_project_finish_time_when_fully_planned(setup_db, client):
     client.post('/api/plan/queue', json={'action': 'add', 'plate_ids': [b.plates[0].id]})
     client.get('/plan/planner')
     assert 'fertig ca.' in client.get('/plan').get_data(as_text=True)
+
+
+def test_checks_are_stored_on_the_server(setup_db, client):
+    """Vorbereitete Spulen / erledigte Wechsel gelten für alle Browser; Wechsel-Haken alter Plates fliegen raus."""
+    from models import PlanQueueEntry, db
+    from utils.plan_store import get_queue, queue_add
+    pf = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    login(client)
+    pid = pf.plates[0].id
+    queue_add([pid])
+    get_queue().checks = {}
+    db.session.commit()
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    key = page.split('data-spool-check="', 1)[1].split('"', 1)[0]
+    assert f'data-spool-check="{key}" checked' not in page
+    assert client.post('/api/plan/checks', json={'kind': 'spool', 'key': key, 'checked': True}).status_code == 200
+    assert client.post('/api/plan/checks', json={'kind': 'todo', 'keys': [f'{pid}-in-0', '99999-in-1'],
+                                                  'checked': True}).status_code == 200
+    assert client.post('/api/plan/checks', json={'kind': 'quatsch', 'key': 'x', 'checked': True}).status_code == 400
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert f'data-spool-check="{key}" checked' in page
+    # Haken für Plates, die nicht mehr im Plan stehen, werden beim Anzeigen aufgeräumt
+    assert get_queue().checks['todo'] == [f'{pid}-in-0']
+    client.post('/api/plan/checks', json={'kind': 'spool', 'key': key, 'checked': False})
+    assert key not in get_queue().checks['spool']
+    PlanQueueEntry.query.delete()
+    db.session.commit()
