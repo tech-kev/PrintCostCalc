@@ -461,15 +461,16 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         if result['order'] != [e.id for e in open_entries][:len(result['order'])]:
             store.queue_set_order(result['order'])
         by_entry = {e.id: e for e in open_entries}
-        if result['steps']:
-            first = by_entry.get(result['steps'][0]['id'])
-            snap = step_snapshot(result['steps'][0], result['resources'])
-            if first is not None and first.snapshot != snap:
-                first.snapshot = snap
         for st in result['steps']:
             e = by_entry.get(st['id'])
-            if e is not None and (e.planned_start != st['start'] or e.planned_end != st['end']):
+            if e is None:
+                continue
+            if e.planned_start != st['start'] or e.planned_end != st['end']:
                 e.planned_start, e.planned_end = st['start'], st['end']
+            # Jeden Schritt merken – auch wenn eine spätere Plate zuerst gestartet wird
+            snap = step_snapshot(st, result['resources'])
+            if e.snapshot != snap:
+                e.snapshot = snap
         for e in skipped:
             e.planned_start = e.planned_end = None
         db.session.commit()
@@ -500,7 +501,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     printing_steps = []
     for p in printing_plates:
         e = next((x for x in entries if x.id in printing_entry_ids and x.plate_id == p.id), None)
-        snap = (e.snapshot if e is not None else None) or plate_snapshot(p, spool_by_id, init_keys)
+        snap = (e.snapshot if e is not None else None) or plate_snapshot(p, spool_by_id, init_keys,
+                                                                         store.replacement_overrides())
         printing_steps.append({'plate': p, 'entry': e, 'snap': snap})
 
     plan_spool_ids = [r.get('spool_id') for r in result['resources'].values() if r.get('spool_id')]
@@ -539,7 +541,6 @@ def step_snapshot(st, resources):
     keys |= {a['res'] for a in st['actions'] if a.get('res')}
     return {
         'label': st['label'],
-        'start': st['start'].isoformat(timespec='minutes'), 'end': st['end'].isoformat(timespec='minutes'),
         'duration_s': st['duration_s'],
         'actions': [{'type': a['type'], 'slot': a['slot'], 'res': a['res']} for a in st['actions']],
         'external_in': list(st.get('external_in') or []),
@@ -552,16 +553,27 @@ def step_snapshot(st, resources):
     }
 
 
-def plate_snapshot(plate, spool_by_id, ams_keys=()):
+def plate_snapshot(plate, spool_by_id, ams_keys=(), overrides=None):
     """Ersatz, wenn kein Schritt gemerkt ist (z. B. außerhalb des Plans gestartet): Filamente der Plate,
-    Slot laut aktuellem AMS."""
+    Slot laut aktuellem AMS. Reicht eine Spule nicht und ist eine Nachfüllspule festgelegt, steht die
+    mit dem Rest dabei."""
     used, res = {}, {}
-    for f in plate.filaments:
-        key = store.filament_resource_key(f)
-        used[key] = used.get(key, 0.0) + (f.used_g or 0.0)
+
+    def add(key, g):
+        used[key] = used.get(key, 0.0) + g
         if key not in res:
             info = store.resource_info(key, spool_by_id)
             res[key] = {x: info.get(x) for x in SNAPSHOT_RES_KEYS}
+
+    for f in plate.filaments:
+        add(store.filament_resource_key(f), f.used_g or 0.0)
+    for key, g in list(used.items()):
+        sp = spool_by_id.get(int(key.split(':')[1])) if key.startswith('spool:') else None
+        rep = spool_by_id.get((overrides or {}).get(sp['id'])) if sp else None
+        left = (sp or {}).get('remaining_weight')
+        if rep and left is not None and g > left + 1e-6:
+            used[key] = max(0.0, float(left))
+            add(f'spool:{rep["id"]}', g - used[key])
     slot_of = {k: i for i, k in enumerate(ams_keys or []) if k}
     filaments = [{'resource': k, 'grams': round(g, 1), 'slot': slot_of.get(k),
                   'external': bool(res[k].get('external'))}

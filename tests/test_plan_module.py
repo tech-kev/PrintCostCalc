@@ -590,6 +590,8 @@ def test_running_print_stays_step_one(setup_db, client):
     other = b if first == 'rot' else a
     e = PlanQueueEntry.query.filter_by(plate_id=plate.id).first()
     assert e.snapshot and e.snapshot['label'] and e.snapshot['filaments']
+    # auch spätere Schritte werden gemerkt (falls eine andere Plate zuerst gestartet wird)
+    assert PlanQueueEntry.query.filter_by(plate_id=other.plates[0].id).first().snapshot
     assert client.patch(f'/api/plan/plates/{plate.id}', json={'status': 'druckt'}).status_code == 200
     page = client.get('/plan/jetzt').get_data(as_text=True)
     assert 'Druckt gerade' in page and 'Fertig' in page
@@ -643,3 +645,18 @@ def test_tray_label_names_the_color_like_spoolman():
     assert tray_label(t('PLA Basic', '000000'), sp) == 'PLA Basic Black'
     assert tray_label(t('PLA Matte', '000000'), sp) == 'PLA Matte Charcoal'
     assert tray_label(t('PLA Basic', 'FF00AA'), sp).startswith('PLA Basic · ≈ ')
+
+
+def test_plate_snapshot_includes_fixed_refill_when_spool_runs_out(app_ctx):
+    """Ohne gemerkten Schritt: reicht Ort 25 nicht, steht die festgelegte Nachfüllspule (Ort 29) mit Rest dabei."""
+    from types import SimpleNamespace
+    from utils.plan_view import plate_snapshot
+    spools = {1: {'id': 1, 'location': '25', 'name': 'Black', 'material': 'PLA', 'colors': ['000000'],
+                  'remaining_weight': 25},
+              2: {'id': 2, 'location': '29', 'name': 'Black', 'material': 'PLA', 'colors': ['000000'],
+                  'remaining_weight': 1000}}
+    f = SimpleNamespace(spoolman_spool_id=1, match_state='manuell', material='PLA', color='#000000', used_g=35)
+    snap = plate_snapshot(SimpleNamespace(filaments=[f], print_seconds=3600), spools, ['spool:1', None, 'spool:2', None],
+                          overrides={1: 2})
+    assert [(x['resource'], x['grams'], x['slot']) for x in snap['filaments']] == [('spool:1', 25.0, 0),
+                                                                                  ('spool:2', 10.0, 2)]
