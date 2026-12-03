@@ -508,16 +508,6 @@
     height: 4px;
     background: var(--bs-warning);
 }
-.aw-dated .aw-row { grid-template-columns: 4.6rem 1fr; }
-.aw-sw-now { width: 2px; height: 12px; background: var(--bs-danger); }
-.aw-now {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    margin-left: -1px;
-    background: var(--bs-danger);
-}
 .aw-free {
     grid-column: 2;
     color: var(--bs-secondary-color);
