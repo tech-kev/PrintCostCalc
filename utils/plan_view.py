@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from models import PlanFile, PlanPlate, PlanProject, PrinterFile, db
 from utils import plan_store as store
-from utils.colors import delta_e, norm_hex
+from utils.colors import color_name, delta_e, norm_hex
 from utils.plan_match import material_key
 from utils.planner import Config, Item, fmt_duration, parse_hhmm, plan
 from utils.spoolman import reel_summary
@@ -163,6 +163,52 @@ def _name_tokens(tray):
     return {w for w in words if len(w) > 1 and w != mat.lower() and material_key(w) != mat}
 
 
+# Produktlinien-Wörter in Filamentnamen – kein Teil des Farbnamens
+FINISH_WORDS = {'basic', 'matte', 'silk', 'metal', 'metallic', 'marble', 'sparkle', 'galaxy', 'glow', 'translucent',
+                'tough', 'aero', 'cf', 'gf', 'hf', 'wood', 'dual', 'gradient', 'lite', 'pro', 'plus', 'support',
+                'rapid', 'hs', 'high', 'speed', 'for', 'ams'}
+
+
+def tray_label(tray, spools):
+    """Klarname eines MQTT-Slots: Filamentname vom AMS + Farbname, z. B. "PLA Basic Dark Gray".
+
+    Das AMS meldet nur "PLA Basic" und den Farbwert. Den Farbnamen liefert eine Spoolman-Spule mit
+    (praktisch) derselben Farbe und demselben Material; sonst ein grober Farbname ("≈ Grau")."""
+    name = (tray.get('name') or '').strip() or (tray.get('material') or '').strip()
+    col = norm_hex(tray.get('color'))
+    if not col:
+        return name or 'unbekannt'
+    mat = material_key(tray.get('material'))
+    tokens = _name_tokens(tray)
+    bambu = str(tray.get('tray_info_idx') or '').upper().startswith('GF')
+    found = {}
+    for sp in spools or []:
+        if material_key(sp.get('material')) != mat:
+            continue
+        fname = (sp.get('filament_name') or '').strip()
+        cols = sp.get('colors') or ([norm_hex(sp.get('color_hex'))] if sp.get('color_hex') else [])
+        if not fname or len(cols) > 1:
+            continue
+        d = delta_e(col, cols[0]) if cols else None
+        if d is None or d > 3:
+            continue
+        words = [w for w in fname.split() if material_key(w) != mat]
+        color_words = [w for w in words if w.lower() not in FINISH_WORDS and w.lower() not in tokens]
+        if not color_words:
+            continue
+        lines = {w.lower() for w in words} & FINISH_WORDS
+        is_bambu = 'bambu' in (sp.get('vendor') or '').lower()
+        # gleiche Produktlinie wie vom AMS gemeldet (z. B. Matte) zuerst, dann Bambu bei Bambu-Filament-ID
+        key = (len(lines - tokens), -len(lines & tokens), not (bambu and is_bambu), d)
+        label = ' '.join(color_words)
+        cnt, best = found.get(label, (0, None))
+        found[label] = (cnt + 1, key if best is None or key < best else best)
+    if found:
+        label = min(found, key=lambda f: (found[f][1][:3], -found[f][0], found[f][1][3], f))
+        return f'{name} {label}' if name else label
+    return f'{name} · ≈ {color_name(col)}' if name else f'≈ {color_name(col)}'
+
+
 def tray_candidates(tray, spools, unsure, prepared=()):
     """Spulen für die Zuordnung eines Slots: erst die vorbereiteten (in "Benötigte Spulen" abgehakt),
     darin zuerst die, deren Name zur Meldung des AMS passt; dann alle anderen nach Material und Farbe."""
@@ -221,6 +267,7 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
                 taken.add(s.mqtt_spool_id)
         for t in trays:
             t['candidates'] = [] if t.get('empty') else tray_candidates(t, spools, unsure, prepared)
+            t['label'] = '' if t.get('empty') else tray_label(t, spools)
     else:
         for s in store.ams_manual_slots():
             trays.append({'slot': s.slot, 'empty': s.state != 'belegt', 'material': s.material,

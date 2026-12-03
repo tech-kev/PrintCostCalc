@@ -558,14 +558,14 @@ def test_mqtt_ams_slots_are_assigned_by_hand(setup_db, client):
     PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
     db.session.commit()
     d = client.get('/plan/planner').get_data(as_text=True)
-    assert 'AMS meldet: PLA Basic · #1A1A1A → keiner Spule zugeordnet' in d
-    assert 'AMS meldet: PLA Basic · #C12E1F → Ort 1' in d and '(vermutet)' in d
+    assert 'AMS meldet: PLA Basic Schwarz → keiner Spule zugeordnet' in d
+    assert 'AMS meldet: PLA Basic Rot → Ort 1' in d and '(vermutet)' in d
     assert '3 Slots Spule zuordnen' in d      # Vermutung zählt als offen (bestätigen)
     assert client.post('/api/plan/ams/assign', json={'slots': [{'slot': 0, 'spool_id': 10},
                                                                {'slot': 3, 'spool_id': 5}]}).status_code == 200
     d = client.get('/plan/jetzt').get_data(as_text=True)
-    assert 'AMS meldet: PLA Basic · #1A1A1A → Ort 49' in d
-    assert 'AMS meldet: PLA Matte · #1A1A1A → Ort 5' in d
+    assert 'AMS meldet: PLA Basic Schwarz → Ort 49' in d
+    assert 'AMS meldet: PLA Matte Schwarz → Ort 5' in d
     assert 'id="amsAssignModal"' in d
     # Slot 1 wird geleert → Zuordnung weg; Slot 4 meldet weiter dasselbe → bleibt
     trays = [_tray(0, empty=True), _tray(1, 'PLA', 'C12E1F', 'PLA Basic'), _tray(2, empty=True),
@@ -624,3 +624,16 @@ def test_ams_assign_suggests_prepared_spools_first(setup_db, client):
     assert src == 'mqtt' and keys[0] == 'spool:5' and trays[0]['guess']
     assert trays[0]['candidates'][0]['id'] == 5
     set_checks('spool', ['spool:5'], False)
+
+
+def test_tray_label_names_the_color_like_spoolman():
+    """AMS meldet nur "PLA Basic" + Farbwert → Farbname von einer Spule mit derselben Farbe."""
+    from utils.plan_view import tray_label
+    sp = [{'material': 'PLA', 'filament_name': 'Dark Gray', 'vendor': 'Bambu Lab', 'colors': ['545454']},
+          {'material': 'PLA', 'filament_name': 'Matte Charcoal', 'vendor': 'Bambu Lab', 'colors': ['000000']},
+          {'material': 'PLA', 'filament_name': 'Black', 'vendor': 'Bambu Lab', 'colors': ['000000']}]
+    t = lambda n, c: {'name': n, 'material': 'PLA', 'color': c, 'tray_info_idx': 'GFA00'}  # noqa: E731
+    assert tray_label(t('PLA Basic', '545454'), sp) == 'PLA Basic Dark Gray'
+    assert tray_label(t('PLA Basic', '000000'), sp) == 'PLA Basic Black'
+    assert tray_label(t('PLA Matte', '000000'), sp) == 'PLA Matte Charcoal'
+    assert tray_label(t('PLA Basic', 'FF00AA'), sp).startswith('PLA Basic · ≈ ')
