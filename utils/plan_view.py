@@ -500,7 +500,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     printing_steps = []
     for p in printing_plates:
         e = next((x for x in entries if x.id in printing_entry_ids and x.plate_id == p.id), None)
-        printing_steps.append({'plate': p, 'entry': e, 'snap': (e.snapshot if e is not None else None) or None})
+        snap = (e.snapshot if e is not None else None) or plate_snapshot(p, spool_by_id, init_keys)
+        printing_steps.append({'plate': p, 'entry': e, 'snap': snap})
 
     plan_spool_ids = [r.get('spool_id') for r in result['resources'].values() if r.get('spool_id')]
     reels = reel_summary(spools, plan_spool_ids)
@@ -549,6 +550,23 @@ def step_snapshot(st, resources):
         'res': {k: {x: (resources.get(k) or {}).get(x) for x in SNAPSHOT_RES_KEYS}
                 for k in keys if isinstance(k, str) and not k.startswith('unknown:')},
     }
+
+
+def plate_snapshot(plate, spool_by_id, ams_keys=()):
+    """Ersatz, wenn kein Schritt gemerkt ist (z. B. außerhalb des Plans gestartet): Filamente der Plate,
+    Slot laut aktuellem AMS."""
+    used, res = {}, {}
+    for f in plate.filaments:
+        key = store.filament_resource_key(f)
+        used[key] = used.get(key, 0.0) + (f.used_g or 0.0)
+        if key not in res:
+            info = store.resource_info(key, spool_by_id)
+            res[key] = {x: info.get(x) for x in SNAPSHOT_RES_KEYS}
+    slot_of = {k: i for i, k in enumerate(ams_keys or []) if k}
+    filaments = [{'resource': k, 'grams': round(g, 1), 'slot': slot_of.get(k),
+                  'external': bool(res[k].get('external'))}
+                 for k, g in sorted(used.items(), key=lambda kv: (slot_of.get(kv[0], 9), kv[0]))]
+    return {'filaments': filaments, 'res': res, 'duration_s': plate.print_seconds}
 
 
 def replacement_candidates(spool, spools, unsure, limit=12):
