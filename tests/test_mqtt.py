@@ -390,3 +390,28 @@ def test_unmatched_print_belongs_to_plate_marked_as_printing(plan_db, flask_app)
     db.session.get(WorkerState, 1).printer_state = {}
     p1.status = 'offen'
     db.session.commit()
+
+
+def test_unmatched_hint_disappears_when_same_job_is_matched_later(plan_db, flask_app):
+    """Erste Meldung beim Start ohne Restzeit/Plate → "nicht zuordenbar"; kurz darauf vollständig und über
+    die Dauer zugeordnet → der Hinweis verschwindet."""
+    from models import PlanPrintEvent, WorkerState, db
+    from utils.bambu_mqtt import MqttService
+    from models import PlanQueueEntry
+    from utils.plan_store import queue_add, resolve_unmatched_events
+    queue_add([plan_db.plates[0].id])                 # Dauer-Zuordnung nur für Plates im Plan
+    svc = MqttService(flask_app)
+    svc.write_interval = 0
+    svc.handle_report({'print': {'gcode_state': 'RUNNING', 'subtask_name': 'soporte drones FPV Skadis',
+                                 'gcode_file': '', 'mc_percent': 0, 'mc_remaining_time': 0}})
+    assert PlanPrintEvent.query.filter_by(kind='unmatched', dismissed=False).count() == 1
+    svc.handle_report({'print': {'gcode_file': '/data/Metadata/plate_1.gcode', 'mc_remaining_time': 10}})
+    p1 = plan_db.plates[0]
+    db.session.refresh(p1)
+    assert p1.status == 'druckt'
+    resolve_unmatched_events()
+    assert PlanPrintEvent.query.filter_by(kind='unmatched', dismissed=False).count() == 0
+    db.session.get(WorkerState, 1).printer_state = {}
+    p1.status = 'offen'
+    PlanQueueEntry.query.delete()
+    db.session.commit()
