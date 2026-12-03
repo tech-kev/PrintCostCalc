@@ -541,7 +541,11 @@
         if (action === 'add_project') body.project_id = el.dataset.projectId;
         if (action === 'add_plate') { body.action = 'add'; body.plate_ids = [parseInt(el.dataset.plateId, 10)]; }
         if (action === 'remove_entry') { body.action = 'remove'; body.entry_ids = [entry]; }
-        if (action === 'pin') { body.entry_id = entry; body.position = el.dataset.position ? parseInt(el.dataset.position, 10) : null; }
+        if (action === 'pin') {
+            body.entry_id = entry;
+            var pos = el.dataset.positionFrom ? document.querySelector(el.dataset.positionFrom).value : el.dataset.position;
+            body.position = pos ? parseInt(pos, 10) : null;
+        }
         if (action === 'pin_move') { body.entry_id = entry; body.dir = el.dataset.dir; }
         if (action === 'skip' || action === 'unskip') body.entry_id = entry;
         if ((body.action === 'add' && !body.plate_ids.length) || (body.action === 'remove' && !body.entry_ids.length)) {

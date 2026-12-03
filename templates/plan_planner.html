@@ -139,6 +139,23 @@
                     </div>
                 </div>
                 {% endfor %}
+                {% for u in r.manual %}
+                {% set p = u.item.meta.plate %}
+                <div class="plan-row bg-warning-subtle" draggable="true" data-entry-id="{{ u.id }}" data-side="plan">
+                    <input type="checkbox" class="form-check-input mt-0" data-entry-id="{{ u.id }}" aria-label="auswählen">
+                    {% if p.has_preview %}{{ plate_img(p, 'plan-thumb plan-thumb-sm') }}{% endif %}
+                    <div class="flex-grow-1 min-w-0 small"><strong>{{ u.label }}</strong>
+                        <div class="d-flex flex-wrap gap-1 align-items-center">{% for f in p.filaments %}{{ filament_chip(f, spool_by_id) }}{% endfor %}
+                            <span class="text-body-secondary ms-1">{{ u.item.duration_s|dauer }}</span></div>
+                        <span class="text-warning-emphasis"><i class="bi bi-box-arrow-up-right"></i> {{ u.reason }}</span></div>
+                    <div class="d-flex gap-1 align-items-center plan-row-actions">
+                        <input type="number" class="form-control form-control-sm" style="width: 4.5rem" min="1" max="{{ r.steps|length + 1 }}"
+                               value="{{ r.steps|length + 1 }}" id="manualPos{{ u.id }}" aria-label="Position" title="Position im Plan">
+                        <button class="btn btn-sm btn-primary" data-action="queue" data-queue-action="pin" data-entry-id="{{ u.id }}" data-position-from="#manualPos{{ u.id }}" title="An dieser Position fixieren"><i class="bi bi-pin-angle"></i></button>
+                        <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="remove_entry" data-entry-id="{{ u.id }}" title="Aus dem Plan entfernen"><i class="bi bi-x-lg"></i></button>
+                    </div>
+                </div>
+                {% endfor %}
                 {% for u in r.unplannable %}
                 {% set p = u.item.meta.plate %}
                 <div class="plan-row bg-danger-subtle" draggable="true" data-entry-id="{{ u.id }}" data-side="plan">
@@ -147,7 +164,7 @@
                     <div class="flex-grow-1 small"><strong>{{ u.label }}</strong><br><span class="text-danger">Nicht planbar: {{ u.reason }}</span></div>
                 </div>
                 {% endfor %}
-                {% if not r.steps and not r.unplannable and not d.printing %}
+                {% if not r.steps and not r.unplannable and not r.manual and not d.printing %}
                 <div class="text-body-secondary small p-3">Noch nichts im Plan. Plates links auswählen und hinzufügen – oder hierher ziehen.</div>
                 {% endif %}
                 {% if d.skipped %}
@@ -232,7 +249,7 @@
 
 <div class="d-flex flex-column gap-2 mb-4" id="planSteps">
     {% for st in r.steps %}
-    {% set has_action = st.actions|length > 0 %}
+    {% set has_action = st.actions|length > 0 or st.external_in %}
     {% if st.idle %}
     <div class="plan-idle small text-body-secondary"><i class="bi bi-pause-circle"></i>
         Leerlauf {{ st.idle.from|wtag }} – {{ st.idle.to|wtag }} ({{ st.idle_s|dauer }}){% if st.idle.name %} · {{ st.idle.name }}, niemand da zum Wechseln{% endif %}</div>

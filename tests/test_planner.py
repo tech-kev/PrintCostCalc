@@ -458,3 +458,33 @@ def test_no_change_before_work_evicts_idle_spool_in_the_evening():
     assert any('schon jetzt rein, damit vor Arbeit (Schritt 3) kein Wechsel nötig ist' in x for x in b['reasons'])
     # Die abends rausgenommene Spule kommt für E wieder rein
     assert set(e['need']) <= set(e['ams_after'])
+
+
+# ── Externe Spule (TPU) ──────────────────────────────────────────────────
+
+def _res_tpu():
+    res = dict(RES)
+    res['TPU'] = {'label': 'Ort 23 (TPU)', 'name': 'TPU', 'short': '23', 'location': '23', 'external': True}
+    return res
+
+
+def test_tpu_plate_is_not_planned_until_pinned():
+    items = [it('A', 'Rot'), it('T', 'TPU', 'Schwarz'), it('B', 'Gelb')]
+    r = plan(items, _res_tpu(), [None] * 4, Config(now=NOW), base_order=['A', 'T', 'B'])
+    assert r['order'] == ['A', 'B']
+    assert [m['id'] for m in r['manual']] == ['T'] and 'externe Spule' in r['manual'][0]['reason']
+    assert not r['unplannable']
+
+
+def test_pinned_tpu_plate_uses_external_spool_not_an_ams_slot():
+    items = [it('A', 'Rot', 'Gelb', 'Grün', 'Lila'), it('T', 'TPU', 'Rot'), it('T2', 'TPU', h=2), it('B', 'Blau')]
+    items[1].pin, items[2].pin = 1, 2
+    r = plan(items, _res_tpu(), ['Rot', 'Gelb', 'Grün', 'Lila'], Config(now=NOW), base_order=['A', 'T', 'T2', 'B'])
+    assert r['order'] == ['A', 'T', 'T2', 'B'] and not r['manual']
+    a, t, t2, b = r['steps']
+    assert 'TPU' not in t['ams_after'] and not t['actions']
+    assert t['external_in'] == ['TPU'] and 'als externe Spule einlegen' in t['action_text']
+    assert any(f['resource'] == 'TPU' and f.get('external') for f in t['filaments'])
+    # Schritt danach mit derselben TPU-Spule: nichts neu einlegen
+    assert t2['external'] == ['TPU'] and not t2['external_in'] and t2['action_text'] == 'keine AMS-Änderung'
+    assert any(g['resource'] == 'TPU' for g in r['totals']['grams'])
