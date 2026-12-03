@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button with context %}
+{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal with context %}
 {% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% macro res_line(key, res) -%}
@@ -26,34 +27,91 @@
     <div id="planMessages"></div>
     {% if spool_err %}<div class="alert alert-warning py-2 small"><i class="bi bi-cloud-slash"></i> {{ spool_err }}</div>{% endif %}
 
-    {# ── Läuft gerade ── #}
+    {# ── Läuft gerade: bleibt Schritt 1, bis er fertig ist ── #}
     {% set job = (ws.printer_state or {}).get('job') or {} %}
     {% set running = job.gcode_state in ('RUNNING', 'PAUSE', 'PREPARE') %}
-    {% if running or d.printing %}
+    {% for ps in d.printing_steps %}
+    {% set p = ps.plate %}{% set snap = ps.snap or {} %}{% set sres = snap.res or {} %}
+    <div class="card shadow-sm mb-3 plan-todo-step border-primary" data-plate-id="{{ p.id }}">
+        <div class="card-body">
+            <div class="d-flex gap-3 align-items-start">
+                <div class="plan-todo-n">1</div>
+                <div class="flex-grow-1 min-w-0">
+                    <div class="small text-primary-emphasis"><span class="spinner-grow spinner-grow-sm text-primary" aria-hidden="true"></span>
+                        {{ 'Pausiert' if job.gcode_state == 'PAUSE' else 'Druckt gerade' }}</div>
+                    <div class="fw-semibold text-break">{{ snap.label or plate_label(p) ~ ((' (%d/%d)'|format((p.printed_count or 0) + 1, p.quantity)) if (p.quantity or 1) > 1 else '') }}</div>
+                    <div class="small text-body-secondary"><i class="bi bi-clock"></i>
+                        {% if p.started_at %}gestartet {{ to_local(p.started_at)|wtag }} · {% endif %}fertig ca. {{ d.now|wtag }}{% if snap.duration_s %} · {{ snap.duration_s|dauer }}{% endif %}</div>
+                    <div class="d-flex flex-wrap gap-1 mt-1">
+                        {{ project_badge(p.file.project) }}
+                        {% for name in snap.through or [] %}<span class="badge text-bg-dark"><i class="bi {{ 'bi-moon-stars' if 'acht' in name else 'bi-briefcase' }}"></i> {{ name }}</span>{% endfor %}
+                    </div>
+                </div>
+                {{ plate_img(p, 'plan-thumb') }}
+            </div>
+            {% if running and job.mc_percent is not none %}
+            <div class="progress mt-2" style="height: 8px"><div class="progress-bar bg-accent" style="width: {{ job.mc_percent }}%"></div></div>
+            <div class="small text-body-secondary">{{ job.mc_percent }} %{% if job.mc_remaining_time %} · noch {{ (job.mc_remaining_time * 60)|dauer }}{% endif %}
+                {% if job.subtask_name %} · Drucker: {{ job.subtask_name }}{% if job.plate_index %} (Plate {{ job.plate_index }}){% endif %}{% endif %}</div>
+            {% endif %}
+            {% if snap.filaments %}<div class="plan-needs mt-2" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in snap.filaments %}{{ need_chip(f, sres) }}{% endfor %}</div>{% endif %}
+            {% if p.note %}<div class="alert alert-secondary py-1 px-2 small mt-2 mb-0"><i class="bi bi-chat-left-text"></i> {{ p.note }}</div>{% endif %}
+            {% if snap.actions or snap.external_in %}
+            <details class="mt-2">
+                <summary class="small fw-medium"><i class="bi bi-arrow-left-right"></i> AMS vorher (erledigt)</summary>
+                <ul class="list-group plan-todo-checks mt-1">
+                    {% for key in snap.external_in or [] %}
+                    <li class="list-group-item small"><span class="badge text-bg-primary">Extern rein</span> {{ res_line(key, sres) }}</li>
+                    {% endfor %}
+                    {% for a in snap.actions|sort(attribute='type', reverse=true) %}
+                    <li class="list-group-item small"><span class="badge {{ 'text-bg-danger' if a.type == 'out' else 'text-bg-success' }}">Slot {{ a.slot + 1 }} {{ 'raus' if a.type == 'out' else 'rein' }}</span> {{ res_line(a.res, sres) }}</li>
+                    {% endfor %}
+                </ul>
+            </details>
+            {% endif %}
+            <div class="d-flex flex-wrap justify-content-between align-items-end mt-3 gap-2">
+                {% if snap.ams_after %}
+                <div class="me-auto">
+                    <div class="small text-body-secondary">AMS laut Plan</div>
+                    <div class="plan-ams">{% for key in snap.ams_after %}{{ res_dot(key, sres, 22) }}{% endfor %}</div>
+                </div>
+                {% endif %}
+                <div class="d-flex gap-2 ms-auto">
+                    <button class="btn btn-success" data-action="plate-count" data-plate-id="{{ p.id }}" data-value="printed"><i class="bi bi-check-lg"></i> Fertig</button>
+                    <button class="btn btn-outline-danger" data-action="plate-status" data-plate-id="{{ p.id }}" data-value="abgebrochen"
+                            data-confirm="Druck als abgebrochen markieren? Er zählt als Ausschuss und kommt wieder in den Plan."><i class="bi bi-x-lg"></i> Abgebrochen</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    {% if running %}
     <div class="card shadow-sm mb-3 border-primary">
         <div class="card-body py-2">
-            <div class="small text-body-secondary"><span class="spinner-grow spinner-grow-sm text-primary" aria-hidden="true"></span>
-                {{ 'Pausiert' if job.gcode_state == 'PAUSE' else 'Druckt gerade' }}</div>
-            {% if running %}
-            <div class="fw-semibold">{{ job.subtask_name or 'unbekannt' }}{% if job.plate_index %} · Plate {{ job.plate_index }}{% endif %}</div>
-            {% if job.mc_percent is not none %}
-            <div class="progress my-1" style="height: 8px"><div class="progress-bar bg-accent" style="width: {{ job.mc_percent }}%"></div></div>
-            <div class="small text-body-secondary">{{ job.mc_percent }} %{% if job.mc_remaining_time %} · noch {{ (job.mc_remaining_time * 60)|dauer }} · fertig ca. {{ d.now.strftime('%H:%M') }}{% endif %}</div>
-            {% endif %}
-            {% endif %}
-            {% for p in d.printing %}
-            <div class="d-flex align-items-center gap-2 mt-2">
-                {{ plate_img(p, 'plan-thumb plan-thumb-sm') }}
-                <div class="flex-grow-1 small">{{ plate_label(p) }}{% if (p.quantity or 1) > 1 %} ({{ (p.printed_count or 0) + 1 }}/{{ p.quantity }}){% endif %}
-                    {% if not running and p.started_at %}<div class="text-body-secondary">gestartet {{ to_local(p.started_at).strftime('%H:%M') }} · fertig ca. {{ d.now.strftime('%H:%M') }}</div>{% endif %}
-                    {% if p.note %}<div><i class="bi bi-chat-left-text"></i> {{ p.note }}</div>{% endif %}</div>
+            <div class="d-flex gap-3 align-items-start">
+                <div class="plan-todo-n">1</div>
+                <div class="flex-grow-1 min-w-0">
+                    <div class="small text-body-secondary"><span class="spinner-grow spinner-grow-sm text-primary" aria-hidden="true"></span>
+                        {{ 'Pausiert' if job.gcode_state == 'PAUSE' else 'Druckt gerade' }} – keiner Plate im Plan zugeordnet</div>
+                    <div class="fw-semibold">{{ job.subtask_name or 'unbekannt' }}{% if job.plate_index %} · Plate {{ job.plate_index }}{% endif %}</div>
+                    {% if job.mc_percent is not none %}
+                    <div class="progress my-1" style="height: 8px"><div class="progress-bar bg-accent" style="width: {{ job.mc_percent }}%"></div></div>
+                    <div class="small text-body-secondary">{{ job.mc_percent }} %{% if job.mc_remaining_time %} · noch {{ (job.mc_remaining_time * 60)|dauer }} · fertig ca. {{ d.now.strftime('%H:%M') }}{% endif %}</div>
+                    {% endif %}
+                </div>
             </div>
-            <div class="d-flex gap-2 mt-2">
-                <button class="btn btn-success flex-grow-1" data-action="plate-count" data-plate-id="{{ p.id }}" data-value="printed"><i class="bi bi-check-lg"></i> Fertig</button>
-                <button class="btn btn-outline-danger" data-action="plate-status" data-plate-id="{{ p.id }}" data-value="abgebrochen"
-                        data-confirm="Druck als abgebrochen markieren? Er zählt als Ausschuss und kommt wieder in den Plan."><i class="bi bi-x-lg"></i> Abgebrochen</button>
-            </div>
-            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+    {% endfor %}
+
+    {# ── AMS jetzt ── #}
+    {% if d.ams_source == 'mqtt' %}
+    <div class="card shadow-sm mb-3">
+        <div class="card-body py-2 d-flex flex-wrap align-items-center gap-3">
+            <div class="small text-body-secondary">AMS jetzt</div>
+            <div class="plan-ams">{{ ams_now_slots(d, res, 24) }}</div>
+            <div class="ms-auto">{{ ams_now_hint(d) }}</div>
         </div>
     </div>
     {% endif %}
@@ -106,7 +164,7 @@
     {% if st.idle %}
     <div class="plan-idle small text-body-secondary mb-2"><i class="bi bi-pause-circle"></i> Pause {{ st.idle.from|wtag }} – {{ st.idle.to|wtag }}{% if st.idle.name %} ({{ st.idle.name }}){% endif %}</div>
     {% endif %}
-    <div class="card shadow-sm mb-3 plan-todo-step {{ 'border-accent' if loop.first }}" data-plate-id="{{ p.id }}">
+    <div class="card shadow-sm mb-3 plan-todo-step {{ 'border-accent' if loop.first and not running and not d.printing }}" data-plate-id="{{ p.id }}">
         <div class="card-body">
             <div class="d-flex gap-3 align-items-start">
                 <div class="plan-todo-n">{{ st.n }}</div>
@@ -197,6 +255,7 @@
 
 {% block modals %}
 {% include '_plan_modals.html' %}
+{{ ams_assign_modal(d, d.resources) }}
 {% endblock %}
 
 {% block scripts %}

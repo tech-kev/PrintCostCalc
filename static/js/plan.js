@@ -224,6 +224,9 @@
             case 'ams-edit':
                 openAms();
                 break;
+            case 'ams-assign':
+                if (amsAssignModal) amsAssignModal.show();
+                break;
             case 'ams-from-mqtt':
                 api('/api/plan/ams/from-mqtt', 'POST', {}).then(function () {
                     return api('/api/plan/ams', 'POST', { source: 'manuell' });
@@ -544,7 +547,7 @@
         if (action === 'pin') {
             body.entry_id = entry;
             var pos = el.dataset.positionFrom ? document.querySelector(el.dataset.positionFrom).value : el.dataset.position;
-            body.position = pos ? parseInt(pos, 10) : null;
+            body.position = pos ? Math.max(1, parseInt(pos, 10) - parseInt(el.dataset.positionOffset || '0', 10)) : null;
         }
         if (action === 'pin_move') { body.entry_id = entry; body.dir = el.dataset.dir; }
         if (action === 'skip' || action === 'unskip') body.entry_id = entry;
@@ -652,6 +655,20 @@
         var t = savedTab && document.querySelector('[data-mobile-tab="' + savedTab + '"]');
         if (t) t.click();
     } catch (err) {}
+
+    // AMS-Slots (MQTT) Spulen zuordnen
+    var amsAssignEl = document.getElementById('amsAssignModal');
+    var amsAssignModal = amsAssignEl ? new bootstrap.Modal(amsAssignEl) : null;
+    var amsAssignForm = document.getElementById('amsAssignForm');
+    if (amsAssignForm) {
+        amsAssignForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var slots = Array.prototype.map.call(amsAssignForm.querySelectorAll('[data-ams-slot]'), function (s) {
+                return { slot: parseInt(s.dataset.amsSlot, 10), spool_id: s.value ? parseInt(s.value, 10) : null };
+            });
+            api('/api/plan/ams/assign', 'POST', { slots: slots }).then(reload).catch(fail);
+        });
+    }
 
     // AMS manuell setzen
     var amsModalEl = document.getElementById('amsModal');

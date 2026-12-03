@@ -1,5 +1,6 @@
 """Routen des Moduls "Druckplanung" (Ordneransicht, Zuordnung, Planer)."""
 import logging
+from datetime import datetime
 
 from flask import Blueprint, abort, jsonify, render_template, request
 from flask_login import current_user, login_required
@@ -92,6 +93,11 @@ def _dauer(seconds):
 def _wtag(dt):
     if not dt:
         return ''
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt)
+        except ValueError:
+            return dt
     return f"{['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'][dt.weekday()]} {dt.strftime('%H:%M')}"
 
 
@@ -177,7 +183,8 @@ def todo():
     ws = _worker_state()
     data = view.build_planner(s, ws, spools, spool_err)
     events = _open_events()
-    store.prune_todo_checks({st['item'].meta['plate'].id for st in data['result']['steps']})
+    store.prune_todo_checks({st['item'].meta['plate'].id for st in data['result']['steps']}
+                            | {p.id for p in data['printing']})
     return render_template('plan_todo.html', settings=s, d=data, ws=ws, spool_err=spool_err, events=events,
                            checks=store.get_checks(),
                            spool_by_id=view.spool_map(spools), plate_label=view.plate_label,
@@ -491,14 +498,24 @@ def replacement_set():
 
 
 def _ams_apply_keys(keys):
-    """AMS-Belegung nach einem Schritt (Ressourcen-Schlüssel) als manuellen Stand übernehmen –
-    nur wenn der Planer mit manuellem AMS arbeitet (mit MQTT kommt die Belegung vom Drucker)."""
+    """AMS-Belegung nach einem Schritt (Ressourcen-Schlüssel) als manuellen Stand übernehmen.
+    Mit MQTT meldet der Drucker die Belegung selbst – dann werden nur die Spulen den Slots zugeordnet,
+    sofern das Material passt (der Nutzer hat ja nach Plan gewechselt)."""
     s = store.settings()
     ws = _worker_state()
-    if s.plan_ams_source != 'manuell' and (ws.printer_state or {}).get('ams_slots'):
-        return
     spools, _ = _spools()
     by_id = view.spool_map(spools)
+    mqtt = (ws.printer_state or {}).get('ams_slots')
+    if s.plan_ams_source != 'manuell' and mqtt:
+        trays = {t.get('slot'): t for t in mqtt}
+        for i, key in enumerate((keys or [])[:4]):
+            tray = trays.get(i)
+            if not tray or tray.get('empty') or not isinstance(key, str) or not key.startswith('spool:'):
+                continue
+            sp = by_id.get(int(key.split(':')[1]))
+            if sp and material_key(sp.get('material')) == material_key(tray.get('material')):
+                store.assign_mqtt_slot(i, sp['id'], tray)
+        return
     slots = store.ams_manual_slots()
     for i, key in enumerate((keys or [])[:4]):
         slot = slots[i]
@@ -699,6 +716,28 @@ def ams_update():
         slot.updated_at = store.utcnow()
     db.session.commit()
     return jsonify({'status': 'ok'})
+
+
+@bp.route('/api/plan/ams/assign', methods=['POST'])
+@login_required
+def ams_assign():
+    """AMS-Slots (MQTT) Spulen zuordnen: {slots: [{slot, spool_id|null}]}."""
+    trays = {t.get('slot'): t for t in (_worker_state().printer_state or {}).get('ams_slots') or []}
+    n = 0
+    for row in _json().get('slots') or []:
+        try:
+            i = int(row.get('slot'))
+        except (TypeError, ValueError):
+            continue
+        tray = trays.get(i)
+        if not 0 <= i < 4 or tray is None:
+            continue
+        sid = row.get('spool_id')
+        store.assign_mqtt_slot(i, int(sid) if sid not in (None, '') else None, tray)
+        n += 1
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok', 'count': n})
 
 
 @bp.route('/api/plan/ams/from-mqtt', methods=['POST'])

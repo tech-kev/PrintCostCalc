@@ -1,0 +1,87 @@
+{# AMS-Anzeige mit Zuordnung der MQTT-Slots zu Spulen (Planer + Handy-Ansicht) #}
+{% from "_plan_macros.html" import color_dot, res_dot with context %}
+
+{% macro tray_text(t) -%}
+{{ t.name or 'ohne Namen' }}{% if t.material and t.material not in (t.name or '') %} · {{ t.material }}{% endif %}{% if t.color %} · #{{ t.color }}{% endif %}
+{%- endmacro %}
+
+{% macro tray_spool_text(t, res, key) -%}
+{%- if t.spool_id -%}{{ (res.get(key) or {}).get('label') or ('Spule #' ~ t.spool_id) }}{{ ' (vermutet)' if t.guess }}
+{%- else -%}keiner Spule zugeordnet{%- endif -%}
+{%- endmacro %}
+
+{# Slots von "AMS jetzt": bei MQTT die gemeldete Farbe, darunter die zugeordnete Spulennummer #}
+{% macro ams_now_slots(d, res, size=24) -%}
+{%- if d.ams_source == 'mqtt' -%}
+{%- for t in d.trays[:4] -%}
+{%- set key = d.init_keys[loop.index0] -%}
+{%- if t.empty -%}
+<span class="plan-ams-slot" title="Slot {{ loop.index }}: leer">{{ color_dot([], size) }}<span class="plan-ams-label">leer</span></span>
+{%- else -%}
+<button type="button" class="plan-ams-slot plan-ams-assign {{ 'is-guess' if t.guess }} {{ 'is-unknown' if not t.spool_id }}" data-action="ams-assign"
+        title="Slot {{ loop.index }} – AMS meldet: {{ tray_text(t) }} → {{ tray_spool_text(t, res, key) }}">
+    {{- color_dot(t.colors if t.colors|length > 1 else ([t.color] if t.color else []), size) -}}
+    <span class="plan-ams-label">{% if t.spool_id %}{{ (res.get(key) or {}).get('short') or '#' ~ t.spool_id }}{{ '?' if t.guess }}{% else %}?{% endif %}</span>
+</button>
+{%- endif -%}
+{%- endfor -%}
+{%- else -%}
+{%- for key in d.init_keys %}{{ res_dot(key, res, size) }}{% endfor -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro ams_now_hint(d) -%}
+{%- if d.ams_source == 'mqtt' -%}
+{%- set open = d.trays[:4]|rejectattr('empty')|selectattr('assigned', 'false')|list -%}
+{%- if open -%}
+<button type="button" class="btn btn-sm btn-outline-warning" data-action="ams-assign"><i class="bi bi-link-45deg"></i>
+    {{ open|length }} Slot{{ 's' if open|length > 1 }} Spule zuordnen</button>
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{# Dialog: Spulennummer je Slot zuordnen #}
+{% macro ams_assign_modal(d, res) -%}
+{%- if d.ams_source == 'mqtt' -%}
+<div class="modal fade" id="amsAssignModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <form class="modal-content" id="amsAssignForm">
+            <div class="modal-header">
+                <h5 class="modal-title">AMS-Slots zuordnen</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-body-secondary">Das AMS meldet nur Farbe, Material und Filamentnamen – welche Spule
+                    das ist, legst du hier fest. Die Zuordnung gilt, bis der Slot leer wird oder etwas anderes meldet.</p>
+                {% for t in d.trays[:4] %}
+                <div class="mb-3">
+                    <div class="d-flex align-items-center gap-2 mb-1">
+                        <span class="fw-medium">Slot {{ loop.index }}</span>
+                        {% if t.empty %}<span class="text-body-secondary small">leer</span>
+                        {% else %}
+                        {{ color_dot(t.colors if t.colors|length > 1 else ([t.color] if t.color else []), 18) }}
+                        <span class="small">{{ tray_text(t) }}</span>
+                        {% endif %}
+                    </div>
+                    {% if not t.empty %}
+                    <select class="form-select form-select-sm" data-ams-slot="{{ t.slot }}">
+                        <option value="">– nicht zugeordnet –</option>
+                        {% for c in t.candidates %}
+                        <option value="{{ c.id }}" {{ 'selected' if c.id == t.spool_id }}>{{ '✓ ' if c.match }}{{ 'Ort ' ~ c.location if c.location else '#' ~ c.id }} · {{ c.name }} ({{ c.material }})</option>
+                        {% endfor %}
+                    </select>
+                    {% if t.guess %}<div class="form-text">Vermutet (einzige passende Spule) – bitte bestätigen.</div>{% endif %}
+                    {% endif %}
+                </div>
+                {% endfor %}
+                <div class="form-text">✓ = Material und Farbe passen zur Meldung des AMS.</div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="submit" class="btn btn-primary">Speichern</button>
+            </div>
+        </form>
+    </div>
+</div>
+{%- endif -%}
+{%- endmacro %}

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button with context %}
+{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal with context %}
 {% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -14,14 +15,13 @@
             <div class="small text-body-secondary">AMS jetzt
                 {% if d.ams_source == 'mqtt' %}<span class="badge text-bg-success">vom Drucker (MQTT)</span>{% else %}<span class="badge text-bg-secondary">manuell</span>{% endif %}
             </div>
-            <div class="plan-ams mt-1" id="amsNow">
-                {% for key in d.init_keys %}{{ res_dot(key, res, 24) }}{% endfor %}
-            </div>
+            <div class="plan-ams mt-1" id="amsNow">{{ ams_now_slots(d, res, 24) }}</div>
         </div>
         <div class="small text-body-secondary flex-grow-1">
-            {% for t in d.trays %}{% if not t.empty and d.init_keys[loop.index0] and d.init_keys[loop.index0].startswith('unknown:') %}
-            <div>Slot {{ loop.index }}: {{ t.material or '?' }} {% if t.color %}{{ color_dot([t.color], 12) }}{% endif %} – keiner Spule im Plan zugeordnet, muss ggf. raus.</div>
-            {% endif %}{% endfor %}
+            {{ ams_now_hint(d) }}
+            {% if d.ams_source != 'mqtt' %}{% for t in d.trays %}{% if not t.empty and d.init_keys[loop.index0] and d.init_keys[loop.index0].startswith('unknown:') %}
+            <div>Slot {{ loop.index }}: {{ t.material or '?' }} {% if t.color %}{{ color_dot([t.color], 12) }}{% endif %} – keiner Spule zugeordnet, muss ggf. raus.</div>
+            {% endif %}{% endfor %}{% endif %}
             {% if d.ams_source == 'manuell' and settings.mqtt_enabled and (ws.printer_state or {}).get('ams_slots') %}
             <div>MQTT-Daten liegen vor. <button class="btn btn-link btn-sm p-0" data-action="ams-source" data-value="auto">MQTT verwenden</button></div>
             {% endif %}
@@ -149,9 +149,10 @@
                             <span class="text-body-secondary ms-1">{{ u.item.duration_s|dauer }}</span></div>
                         <span class="text-warning-emphasis"><i class="bi bi-box-arrow-up-right"></i> {{ u.reason }}</span></div>
                     <div class="d-flex gap-1 align-items-center plan-row-actions">
-                        <input type="number" class="form-control form-control-sm" style="width: 4.5rem" min="1" max="{{ r.steps|length + 1 }}"
-                               value="{{ r.steps|length + 1 }}" id="manualPos{{ u.id }}" aria-label="Position" title="Position im Plan">
-                        <button class="btn btn-sm btn-primary" data-action="queue" data-queue-action="pin" data-entry-id="{{ u.id }}" data-position-from="#manualPos{{ u.id }}" title="An dieser Position fixieren"><i class="bi bi-pin-angle"></i></button>
+                        {% set off = d.config.step_offset %}
+                        <input type="number" class="form-control form-control-sm" style="width: 4.5rem" min="{{ 1 + off }}" max="{{ r.steps|length + 1 + off }}"
+                               value="{{ r.steps|length + 1 + off }}" id="manualPos{{ u.id }}" aria-label="Schritt" title="Als Schritt Nr.">
+                        <button class="btn btn-sm btn-primary" data-action="queue" data-queue-action="pin" data-entry-id="{{ u.id }}" data-position-from="#manualPos{{ u.id }}" data-position-offset="{{ off }}" title="An dieser Position fixieren"><i class="bi bi-pin-angle"></i></button>
                         <button class="btn btn-sm btn-outline-secondary" data-action="queue" data-queue-action="remove_entry" data-entry-id="{{ u.id }}" title="Aus dem Plan entfernen"><i class="bi bi-x-lg"></i></button>
                     </div>
                 </div>
@@ -291,6 +292,7 @@
 
 {% block modals %}
 {% include '_plan_modals.html' %}
+{{ ams_assign_modal(d, d.resources) }}
 <!-- AMS manuell -->
 <div class="modal fade" id="amsModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-lg">

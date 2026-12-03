@@ -488,3 +488,12 @@ def test_pinned_tpu_plate_uses_external_spool_not_an_ams_slot():
     # Schritt danach mit derselben TPU-Spule: nichts neu einlegen
     assert t2['external'] == ['TPU'] and not t2['external_in'] and t2['action_text'] == 'keine AMS-Änderung'
     assert any(g['resource'] == 'TPU' for g in r['totals']['grams'])
+
+
+def test_step_offset_shifts_numbers_and_texts():
+    """Läuft ein Druck, ist er Schritt 1 – der Plan zählt ab 2, auch in den Begründungen."""
+    items = [it('A', 'Rot'), it('B', 'Gelb'), it('C', 'Rot')]
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], Config(now=NOW, step_offset=1),
+             base_order=['A', 'C', 'B'])
+    assert [s['n'] for s in r['steps']] == [2, 3, 4] and [s['pos'] for s in r['steps']] == [0, 1, 2]
+    assert any('nach Schritt 2' in x for x in r['steps'][1]['reasons'])
