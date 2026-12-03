@@ -1,4 +1,5 @@
 """Aufbereitung der Druckplanung für die Oberfläche (Ordneransicht und Planer)."""
+import re
 from datetime import datetime, timedelta, timezone
 
 from models import PlanFile, PlanPlate, PlanProject, PrinterFile, db
@@ -136,8 +137,9 @@ def available_plates():
     return [p for p in plates if store.plate_is_open(p)]
 
 
-def _guess_spool(tray, spools, taken, unsure):
-    """Spule zu einem MQTT-Slot raten – nur wenn genau eine aktive Spule zu Material + Farbe passt."""
+def _guess_spool(tray, spools, taken, unsure, prepared=()):
+    """Spule zu einem MQTT-Slot raten – nur wenn genau eine vorbereitete bzw. genau eine aktive Spule
+    zu Material + Farbe passt."""
     mat = material_key(tray.get('material'))
     col = norm_hex(tray.get('color'))
     hits = []
@@ -148,13 +150,25 @@ def _guess_spool(tray, spools, taken, unsure):
         ds = [d for d in (delta_e(col, c) for c in cols) if d is not None]
         if ds and min(ds) <= unsure:
             hits.append(sp['id'])
+    ready = [h for h in hits if f'spool:{h}' in prepared]
+    if len(ready) == 1:
+        return ready[0]
     return hits[0] if len(hits) == 1 else None
 
 
-def tray_candidates(tray, spools, unsure):
-    """Spulen für die Zuordnung eines Slots: passendes Material und ähnliche Farbe zuerst."""
+def _name_tokens(tray):
+    """Wörter aus dem vom AMS gemeldeten Filamentnamen ohne das Material (z. B. "PLA Matte" → {"matte"})."""
+    mat = material_key(tray.get('material'))
+    words = re.findall(r'[a-z0-9äöüß]+', (tray.get('name') or '').lower())
+    return {w for w in words if len(w) > 1 and w != mat.lower() and material_key(w) != mat}
+
+
+def tray_candidates(tray, spools, unsure, prepared=()):
+    """Spulen für die Zuordnung eines Slots: erst die vorbereiteten (in "Benötigte Spulen" abgehakt),
+    darin zuerst die, deren Name zur Meldung des AMS passt; dann alle anderen nach Material und Farbe."""
     mat = material_key(tray.get('material'))
     col = norm_hex(tray.get('color'))
+    tokens = _name_tokens(tray)
     out = []
     for sp in spools or []:
         if sp.get('archived'):
@@ -163,10 +177,16 @@ def tray_candidates(tray, spools, unsure):
         ds = [d for d in (delta_e(col, c) for c in cols) if d is not None]
         d = min(ds) if ds else None
         same = material_key(sp.get('material')) == mat
+        color_ok = d is not None and d <= unsure
+        text = ' '.join(str(sp.get(k) or '') for k in ('name', 'filament_name', 'vendor')).lower()
+        # Name zählt nur, wenn auch Material und Farbe passen (eine rote "PLA Basic" ist nicht die schwarze)
+        name_hits = sum(1 for t in tokens if re.search(rf'\b{re.escape(t)}\b', text)) if same and color_ok else 0
+        is_prepared = f'spool:{sp["id"]}' in prepared
         out.append({'id': sp['id'], 'location': str(sp.get('location') or ''), 'name': sp.get('name') or '',
                     'material': sp.get('material') or '', 'color': cols[0] if cols else '',
-                    'match': same and d is not None and d <= unsure,
-                    '_key': (not same, d is None or d > unsure, _loc_key(sp.get('location')), d or 0)})
+                    'match': same and color_ok, 'name_match': name_hits > 0, 'prepared': is_prepared,
+                    '_key': (not is_prepared, not same, -name_hits, not color_ok, d if d is not None else 999,
+                             _loc_key(sp.get('location')))})
     out.sort(key=lambda c: c.pop('_key'))
     return out
 
@@ -189,6 +209,7 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
     if settings.plan_ams_source != 'manuell' and mqtt_slots:
         source = 'mqtt'
         stored = store.ams_manual_slots()
+        prepared = store.get_checks()['spool']
         spools = list(spool_by_id.values())
         trays = [dict(t, spool_id=None, assigned=False, guess=False) for t in mqtt_slots][:4]
         taken = set()
@@ -199,15 +220,16 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
                 t['spool_id'], t['assigned'] = s.mqtt_spool_id, True
                 taken.add(s.mqtt_spool_id)
         for t in trays:
-            t['candidates'] = [] if t.get('empty') else tray_candidates(t, spools, unsure)
+            t['candidates'] = [] if t.get('empty') else tray_candidates(t, spools, unsure, prepared)
     else:
         for s in store.ams_manual_slots():
             trays.append({'slot': s.slot, 'empty': s.state != 'belegt', 'material': s.material,
                           'color': s.color, 'spool_id': s.spoolman_spool_id, 'guess': False})
         taken = {t['spool_id'] for t in trays if t.get('spool_id')}
+        prepared = set()
     for t in trays:
         if not t.get('empty') and not t.get('spool_id') and t.get('material'):
-            sid = _guess_spool(t, list(spool_by_id.values()), taken, unsure)
+            sid = _guess_spool(t, list(spool_by_id.values()), taken, unsure, prepared)
             if sid:
                 t['spool_id'], t['guess'] = sid, True
                 taken.add(sid)

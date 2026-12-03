@@ -600,3 +600,27 @@ def test_running_print_stays_step_one(setup_db, client):
     assert 'data-position="1"' in planner      # Fixieren bezieht sich weiter auf die Planposition
     PlanQueueEntry.query.delete()
     db.session.commit()
+
+
+def test_ams_assign_suggests_prepared_spools_first(setup_db, client):
+    """Zuordnungsdialog: vorbereitete Spulen oben (Name passend zuerst), dann alle anderen."""
+    from utils import plan_view as view
+    from utils.plan_store import set_checks
+    from utils.worker import get_state
+    from models import Settings
+    tray = _tray(0, 'PLA', '1A1A1A', 'PLA Basic')
+    spools = [{'id': 1, 'location': '25', 'name': 'Bambu Lab Black', 'material': 'PLA', 'colors': ['000000']},
+              {'id': 2, 'location': '29', 'name': 'Bambu Lab Black', 'material': 'PLA', 'colors': ['000000']},
+              {'id': 3, 'location': '65', 'name': 'Bambu Lab Matte Charcoal', 'material': 'PLA', 'colors': ['333333']},
+              {'id': 4, 'location': '3', 'name': 'Bambu Lab Red', 'material': 'PLA', 'colors': ['C12E1F']}]
+    c = view.tray_candidates(dict(tray, name='PLA Matte'), spools, 25, prepared={'spool:2', 'spool:3', 'spool:4'})
+    assert [x['id'] for x in c] == [3, 2, 4, 1]
+    assert c[0]['name_match'] and c[0]['prepared'] and not c[3]['prepared']
+    # Raten: zwei schwarze Spulen passen, aber nur eine ist vorbereitet → die
+    _set_ams([tray])
+    set_checks('spool', ['spool:5'], True)       # Ort 5, schwarz (Fixture); Ort 49 ist ebenfalls schwarz
+    from utils.spoolman import get_spools       # im Test die aufgezeichnete Spoolman-Antwort
+    keys, trays, src = view.initial_ams(Settings.query.first(), get_state(), {}, view.spool_map(get_spools('x')))
+    assert src == 'mqtt' and keys[0] == 'spool:5' and trays[0]['guess']
+    assert trays[0]['candidates'][0]['id'] == 5
+    set_checks('spool', ['spool:5'], False)

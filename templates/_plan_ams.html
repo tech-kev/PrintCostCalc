@@ -40,6 +40,10 @@
 {%- endif -%}
 {%- endmacro %}
 
+{% macro spool_option(c, t) -%}
+<option value="{{ c.id }}" {{ 'selected' if c.id == t.spool_id }}>{{ '★ ' if c.name_match else ('✓ ' if c.match else '') }}{{ 'Ort ' ~ c.location if c.location else '#' ~ c.id }} · {{ c.name }} ({{ c.material }})</option>
+{%- endmacro %}
+
 {# Dialog: Spulennummer je Slot zuordnen #}
 {% macro ams_assign_modal(d, res) -%}
 {%- if d.ams_source == 'mqtt' -%}
@@ -66,15 +70,16 @@
                     {% if not t.empty %}
                     <select class="form-select form-select-sm" data-ams-slot="{{ t.slot }}">
                         <option value="">– nicht zugeordnet –</option>
-                        {% for c in t.candidates %}
-                        <option value="{{ c.id }}" {{ 'selected' if c.id == t.spool_id }}>{{ '✓ ' if c.match }}{{ 'Ort ' ~ c.location if c.location else '#' ~ c.id }} · {{ c.name }} ({{ c.material }})</option>
-                        {% endfor %}
+                        {% set ready = t.candidates|selectattr('prepared')|list %}
+                        {% if ready %}<optgroup label="Vorbereitet (Benötigte Spulen)">{% for c in ready %}{{ spool_option(c, t) }}{% endfor %}</optgroup>{% endif %}
+                        <optgroup label="{{ 'Alle anderen Spulen' if ready else 'Spulen' }}">{% for c in t.candidates|rejectattr('prepared') %}{{ spool_option(c, t) }}{% endfor %}</optgroup>
                     </select>
                     {% if t.guess %}<div class="form-text">Vermutet (einzige passende Spule) – bitte bestätigen.</div>{% endif %}
                     {% endif %}
                 </div>
                 {% endfor %}
-                <div class="form-text">✓ = Material und Farbe passen zur Meldung des AMS.</div>
+                <div class="form-text">Oben die vorbereiteten Spulen (in „Benötigte Spulen“ abgehakt).
+                    ★ = Name passt zur Meldung des AMS, ✓ = Material und Farbe passen.</div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
