@@ -280,6 +280,28 @@ def match_job(job, with_duration=True):
     return plate, reason
 
 
+def adopt_running_job(job):
+    """Laufender Druck ohne Zuordnung (z. B. beim Start nicht zuordenbar, oder vor einem Neustart):
+    von Hand zugeordnet → übernehmen; jetzt zuordenbar und nichts anderes druckt → als Start nachholen.
+    Gibt die plate_id zurück oder None."""
+    from models import PlanPlate, PlanPrintEvent, db
+    from utils import plan_store as store
+    plate, _ = match_job(job, with_duration=True)
+    if plate is None:
+        return None
+    if plate.status == 'druckt':
+        return plate.id
+    if not store.plate_is_open(plate) or PlanPlate.query.filter_by(status='druckt').first() is not None:
+        return None
+    pid = apply_event('start', job)
+    if pid:
+        for e in PlanPrintEvent.query.filter(PlanPrintEvent.kind == 'unmatched', PlanPrintEvent.dismissed.is_(False),
+                                             PlanPrintEvent.subtask_name == (job.get('subtask_name') or '')).all():
+            e.dismissed = True
+        db.session.commit()
+    return pid
+
+
 def apply_event(event, job, spools=None):
     """Plate-Status anhand eines Ereignisses setzen (im App-Kontext). Gibt plate_id zurück."""
     from models import PlanPlate, PlanPrintEvent, db
@@ -513,11 +535,9 @@ class MqttService:
                 if event or ams_stamp != self._ams_stamp or now - self._last_write >= self.write_interval:
                     if (not event and job['gcode_state'] in ACTIVE_STATES and self.tracker
                             and not self.tracker.get('plate_id')):
-                        # Nachträglich zugeordnet (z. B. von Hand im Planer) → laufende Plate übernehmen
+                        # Läuft ohne Zuordnung: von Hand zugeordnet oder jetzt zuordenbar → übernehmen
                         try:
-                            plate, _ = match_job(job, with_duration=False)
-                            if plate is not None and plate.status == 'druckt':
-                                self.tracker['plate_id'] = plate.id
+                            self.tracker['plate_id'] = adopt_running_job(job)
                         except Exception:
                             db.session.rollback()
                             logger.exception("Nachträgliche Zuordnung fehlgeschlagen")
