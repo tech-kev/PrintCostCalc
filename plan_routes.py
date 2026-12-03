@@ -561,6 +561,8 @@ def _ams_apply_keys(keys):
         slot = slots[i]
         if isinstance(key, str) and key.startswith('unknown:'):
             continue
+        if slot.spoolman_spool_id and key != f'spool:{slot.spoolman_spool_id}':
+            store.spools_left_ams([slot.spoolman_spool_id])
         if not key:
             slot.state, slot.spoolman_spool_id, slot.material, slot.color = 'leer', None, '', ''
         elif key.startswith('spool:'):
@@ -736,6 +738,8 @@ def ams_update():
             continue
         slot = slots[i]
         spool_id = row.get('spool_id')
+        if slot.spoolman_spool_id and slot.spoolman_spool_id != (int(spool_id) if spool_id else None):
+            store.spools_left_ams([slot.spoolman_spool_id])
         if spool_id:
             sp = by_id.get(int(spool_id))
             slot.state = 'belegt'
