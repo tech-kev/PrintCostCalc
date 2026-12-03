@@ -183,7 +183,7 @@
                        {{ 'checked' if not calculation or calculation.electricity_enabled }}>
             </div>
         </div>
-        <div id="electricityFields" class="{{ 'section-disabled' if calculation and not calculation.electricity_enabled else '' }}">
+        <div id="electricityFields" class="section-toggle {{ 'section-disabled' if calculation and not calculation.electricity_enabled else '' }}">
             <div class="row mb-3">
                 <div class="col-md-6">
                     <label for="powerConsumption" class="form-label">Leistungsaufnahme (W)</label>
@@ -215,7 +215,7 @@
                        {{ 'checked' if not calculation or calculation.labor_enabled }}>
             </div>
         </div>
-        <div id="laborFields" class="{{ 'section-disabled' if calculation and not calculation.labor_enabled else '' }}">
+        <div id="laborFields" class="section-toggle {{ 'section-disabled' if calculation and not calculation.labor_enabled else '' }}">
             <div class="row mb-3">
                 <div class="col-md-6">
                     <label class="form-label fw-medium">Druckvorbereitung</label>
@@ -261,7 +261,7 @@
                        {{ 'checked' if not calculation or calculation.machine_enabled }}>
             </div>
         </div>
-        <div id="machineFields" class="{{ 'section-disabled' if calculation and not calculation.machine_enabled else '' }}">
+        <div id="machineFields" class="section-toggle {{ 'section-disabled' if calculation and not calculation.machine_enabled else '' }}">
             <div class="row mb-3">
                 <div class="col-md-6">
                     <label for="machinePurchasePrice" class="form-label">Druckerkosten ({{ settings.currency }})</label>

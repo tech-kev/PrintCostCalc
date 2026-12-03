@@ -79,8 +79,8 @@
     overflow: hidden;
     transition: max-height 0.3s ease, opacity 0.3s ease;
 }
-.section-disabled.section-enabled,
-div:not(.section-disabled) {
+/* nur die umschaltbaren Bereiche der Kalkulation – nicht jedes div (sonst werden lange Karten abgeschnitten) */
+.section-toggle:not(.section-disabled) {
     max-height: 2000px;
     opacity: 1;
 }
