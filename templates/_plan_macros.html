@@ -64,7 +64,11 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
 {% macro prio_badge(prio) -%}
 {%- if prio and prio != 'normal' -%}
 {%- set pl = PRIORITY_LABELS[prio] -%}
+{%- if prio in ('niedrig', 'niedrigst') -%}
+<span class="badge bg-body-secondary text-body-secondary border"><i class="bi {{ 'bi-chevron-double-down' if prio == 'niedrigst' else 'bi-chevron-down' }}"></i> {{ pl[0] }}</span>
+{%- else -%}
 <span class="badge text-bg-{{ pl[1] }}"><i class="bi bi-flag-fill"></i> {{ pl[0] }}</span>
+{%- endif -%}
 {%- endif -%}
 {%- endmacro %}
 

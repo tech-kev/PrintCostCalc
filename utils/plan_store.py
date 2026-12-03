@@ -15,7 +15,7 @@ from utils.spoolman import get_spools_cached, spool_snapshot
 logger = logging.getLogger(__name__)
 
 OPEN_STATES = ('offen', 'abgebrochen')
-PRIORITY_RANK = {'normal': 0, 'hoch': 1, 'dringend': 2}
+PRIORITY_RANK = {'niedrigst': -2, 'niedrig': -1, 'normal': 0, 'hoch': 1, 'dringend': 2}
 
 
 def utcnow():

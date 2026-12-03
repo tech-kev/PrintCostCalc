@@ -113,6 +113,20 @@ def test_high_priority_moves_forward():
     assert r['order'].index('H') <= 1
 
 
+def test_lowest_priority_is_hard_last_even_if_more_changes():
+    # Blau ist schon im AMS – trotzdem kommt "am niedrigsten" erst nach allen anderen
+    items = [it('L', 'Blau', prio='niedrigst'), it('R1', 'Rot'), it('R2', 'Rot'), it('G', 'Gelb')]
+    r = run(items, initial=['Blau', None, None, None])
+    assert r['order'][-1] == 'L'
+    assert 'Priorität am niedrigsten' in ' '.join(r['steps'][-1]['reasons'])
+
+
+def test_low_priority_moves_back():
+    items = [it('L', 'Blau', prio='niedrig')] + [it(f'N{i}', 'Rot') for i in range(6)]
+    r = run(items, initial=['Blau', 'Rot', None, None])
+    assert r['order'].index('L') >= 5
+
+
 def test_priorities_override_absence_mode():
     items = [it('kurz', 'Rot', h=1), it('lang', 'Rot', h=8), it('D', 'Rot', h=0.5, prio='dringend')]
     r = plan(items, dict(RES), [None] * 4, Config(now=datetime(2026, 12, 1, 21, 0), mode='nacht',
@@ -359,7 +373,7 @@ def test_heuristic_matches_brute_force(seed):
         cols = [f'c{i}' for i in range(rnd.randint(4, 9))]
         items = [Item(id=i, label=str(i), duration_s=rnd.randint(1, 16) * 1800,
                       resources=rnd.sample(cols, rnd.randint(1, 4)),
-                      priority=rnd.choice(['normal'] * 6 + ['hoch', 'dringend'])) for i in range(n)]
+                      priority=rnd.choice(['normal'] * 6 + ['hoch', 'dringend', 'niedrig', 'niedrigst'])) for i in range(n)]
         initial = rnd.sample(cols + [None, None, 'unknown:3'], 4)
         cfg = Config(now=datetime(2026, 12, 1, rnd.randint(0, 23), 0), mode=rnd.choice(['wechsel', 'nacht']),
                      absences=rnd.choice([[], [NIGHT], [NIGHT, WORK], [NIGHT, dict(WORK, no_change_before=True)]]),
