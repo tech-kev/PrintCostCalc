@@ -65,6 +65,52 @@ fi
 [[ -d "$INSTALL_DIR/.git" ]] || die "Keine Installation gefunden in ${INSTALL_DIR} (PCC_INSTALL_DIR setzen?)"
 id -u "$APP_USER" &>/dev/null || die "Systembenutzer ${APP_USER} fehlt"
 
+# ── Update aus der Weboberfläche ──────────────────────────────────────────────
+# Die App läuft ohne root-Rechte. Für den Update-Knopf legt sie nur die Datei
+# instance/update.request an; eine systemd-Path-Unit startet dann dieses Script als root.
+# Ausgabe → instance/update.log, Ergebnis → instance/update.status (running|ok|failed Zeitpunkt).
+install_update_units() {
+    local svc=/etc/systemd/system/printcostcalc-update.service
+    local path=/etc/systemd/system/printcostcalc-update.path
+    local inst="$INSTALL_DIR/instance"
+    local new_svc new_path
+    new_svc="$(cat <<UNITEOF
+[Unit]
+Description=PrintCostCalc Update (aus der Weboberfläche angestoßen)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30min
+Environment=PCC_INSTALL_DIR=${INSTALL_DIR}
+ExecStartPre=/bin/rm -f ${inst}/update.request
+ExecStart=/bin/bash -c 'echo "running \$\$(date -Iseconds)" > ${inst}/update.status; if /bin/bash ${INSTALL_DIR}/update.sh > ${inst}/update.log 2>&1; then echo "ok \$\$(date -Iseconds)" > ${inst}/update.status; else echo "failed \$\$(date -Iseconds)" > ${inst}/update.status; fi; chown ${APP_USER}: ${inst}/update.status ${inst}/update.log'
+UNITEOF
+)"
+    new_path="$(cat <<UNITEOF
+[Unit]
+Description=PrintCostCalc Update-Auftrag aus der Weboberfläche
+
+[Path]
+PathExists=${inst}/update.request
+Unit=printcostcalc-update.service
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+)"
+    local changed=false
+    if [[ "$(cat "$svc" 2>/dev/null)" != "$new_svc" ]]; then echo "$new_svc" > "$svc"; changed=true; fi
+    if [[ "$(cat "$path" 2>/dev/null)" != "$new_path" ]]; then echo "$new_path" > "$path"; changed=true; fi
+    if $changed; then systemctl daemon-reload; fi
+    systemctl enable --now --quiet printcostcalc-update.path
+}
+
+if [[ "${1:-}" == "--install-units" ]]; then
+    install_update_units
+    ok "Update-Knopf in der Weboberfläche eingerichtet"
+    exit 0
+fi
+
 echo ""
 echo -e "  ${CYAN}PrintCostCalc — Update${NC}"
 echo ""
@@ -125,6 +171,9 @@ echo -e "  ${DIM}[3/4]${NC} Aktualisiere Abhängigkeiten..."
 mkdir -p "$INSTALL_DIR/instance/backups"
 chown -R "$APP_USER:$APP_USER" "$INSTALL_DIR/instance"
 ok "Abhängigkeiten aktualisiert"
+
+CURRENT_STEP="Update-Knopf einrichten"
+install_update_units || warn "Update-Knopf in der Weboberfläche konnte nicht eingerichtet werden"
 
 # ── 4. Neustart und Prüfung ───────────────────────────────────────────────────
 CURRENT_STEP="Services neu starten"

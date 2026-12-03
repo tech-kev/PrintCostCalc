@@ -131,6 +131,28 @@ do_login() {
     [[ "$(curl_code /login -X POST -d username=admin -d password=test1234)" == 302 ]]
 }
 
+update_via_ui() {   # Update-Knopf: POST /api/update → systemd-Path-Unit → update.sh als root → Status ok
+    cx systemctl is-enabled --quiet printcostcalc-update.path || { echo "Path-Unit nicht aktiv"; return 1; }
+    do_login || return 1
+    [[ "$(curl_code /api/update -X POST)" == 200 ]] || { echo "POST /api/update != 200"; return 1; }
+    local st=""
+    for _ in $(seq 1 180); do
+        st="$(cx sh -c 'cut -d" " -f1 /opt/printcostcalc/instance/update.status 2>/dev/null' || true)"
+        [[ "$st" == ok ]] && break
+        [[ "$st" == failed ]] && break
+        sleep 1
+    done
+    if [[ "$st" != ok ]]; then
+        echo "Status: ${st:-keiner}"; cx tail -30 /opt/printcostcalc/instance/update.log || true
+        cx journalctl -u printcostcalc-update -n 30 --no-pager || true
+        return 1
+    fi
+    cx grep -q "Update abgeschlossen" /opt/printcostcalc/instance/update.log || return 1
+    [[ "$(cx stat -c %U /opt/printcostcalc/instance/update.log)" == printcostcalc ]] || return 1
+    ! cx test -e /opt/printcostcalc/instance/update.request || return 1
+    wait_services
+}
+
 pages_ok() {
     local ok=0
     for p in /calculation/new /calculations /printers /printer-files /settings /admin/users "$@"; do
@@ -233,6 +255,9 @@ scenario_new() {   # scenario_new <distro>
     check "Genau ein Worker hält die Sperre" one_worker
     check "Datenbank-Schema aktuell" schema_latest
     check "Kein Backup bei Neuinstallation" bash -c "! docker exec $C sh -c 'ls /opt/printcostcalc/instance/backups/*.db' >/dev/null 2>&1"
+    if git -C "$ROOT" cat-file -e "${FEATURE_SHA}:utils/updater.py" 2>/dev/null; then
+        check "Update-Knopf: Auftrag → update.sh als root → ok, Services wieder aktiv" update_via_ui
+    fi
     record "$d neu" "$f0"
     docker rm -f "$C" >/dev/null
 }
@@ -289,6 +314,9 @@ scenario_upgrade() {   # scenario_upgrade <distro> <base: v1.0.1|main> <old|new>
     check "Login + Seiten 200" bash -c "$(declare -f cx curl_code do_login pages_ok); C=$C; do_login && pages_ok $EXTRA_PAGES"
     check "Genau ein Worker hält die Sperre" one_worker
     check "Unit-Dateien unverändert (kein Unit-Update nötig)" bash -c "docker exec $C grep -q 'ftp_worker.py' /etc/systemd/system/printsync.service"
+    if [[ "$which" == new ]] && git -C "$ROOT" cat-file -e "${FEATURE_SHA}:utils/updater.py" 2>/dev/null; then
+        check "Update-Knopf nach update.sh eingerichtet und funktioniert" update_via_ui
+    fi
     record "$d Upgrade ${base} + ${which} update.sh" "$f0"
     docker rm -f "$C" >/dev/null
 }

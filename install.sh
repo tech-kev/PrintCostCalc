@@ -391,6 +391,8 @@ systemctl enable --quiet printcostcalc
 systemctl enable --quiet printsync
 systemctl restart printcostcalc
 systemctl restart printsync
+# Update-Knopf in der Weboberfläche (systemd-Path-Unit, startet update.sh als root)
+PCC_INSTALL_DIR="$INSTALL_DIR" bash "$INSTALL_DIR/update.sh" --install-units >/dev/null 2>&1 || true
 
 # Auf den Start warten (beim ersten Start laufen ggf. Datenbank-Migrationen)
 for _ in $(seq 1 30); do
