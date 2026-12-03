@@ -694,3 +694,27 @@ def test_unsure_filter_only_counts_open_plates(setup_db):
     assert [f.id for f in overview('alle', 'unsicher')['files']] == [pf.id]      # Plate 2 noch offen
     set_plate_status(pf.plates[1], 'gedruckt')
     assert overview('alle', 'unsicher')['files'] == []
+
+
+def test_active_once_absence_can_be_ended_from_phone(setup_db, client):
+    """Laufende einmalige Abwesenheit: "Bin da" in der Handy-Ansicht, beendet sie sofort."""
+    from datetime import timedelta
+    from models import Settings, db
+    from utils.plan_view import local_now
+    login(client)
+    s = Settings.query.first()
+    now = local_now(s)
+    fmt = '%Y-%m-%dT%H:%M'
+    s.plan_absences_once = [
+        {'id': 'jetzt', 'name': 'Therme', 'from': (now - timedelta(hours=1)).strftime(fmt),
+         'until': (now + timedelta(hours=1)).strftime(fmt), 'no_change_before': False},
+        {'id': 'spaeter', 'name': 'Essen', 'from': (now + timedelta(days=1)).strftime(fmt),
+         'until': (now + timedelta(days=1, hours=2)).strftime(fmt), 'no_change_before': False}]
+    db.session.commit()
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'data-action="once-end" data-id="jetzt"' in page and 'data-id="spaeter"' not in page
+    client.delete('/api/plan/absences/once/jetzt')
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'Therme' not in page and 'Essen' in page and 'once-end' not in page
+    s.plan_absences_once = []
+    db.session.commit()

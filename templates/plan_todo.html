@@ -23,7 +23,9 @@
     </div>
     {% set once = d.absences|selectattr('once')|selectattr('end', 'gt', d.now)|list %}
     {% if once %}<div class="small text-body-secondary mb-2"><i class="bi bi-calendar-event"></i> Abwesend:
-        {% for a in once %}{{ a.name }} {{ a.start|once_range(a.end) }}{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+        {% for a in once %}{{ a.name }} {{ a.start|once_range(a.end) }}{% if a.start <= now_local < a.end %}
+        <button type="button" class="btn btn-sm btn-success py-0 px-2 ms-1" data-action="once-end" data-id="{{ a.id }}"
+                title="Abwesenheit jetzt beenden – der Plan rechnet neu"><i class="bi bi-house-check"></i> Bin da</button>{% endif %}{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
     <div id="planMessages"></div>
     {% if spool_err %}<div class="alert alert-warning py-2 small"><i class="bi bi-cloud-slash"></i> {{ spool_err }}</div>{% endif %}
 
