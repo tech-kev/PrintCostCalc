@@ -366,3 +366,27 @@ def test_running_unmatched_print_is_adopted_once_it_matches(plan_db, flask_app):
     db.session.get(WorkerState, 1).printer_state = {}
     p2.status = 'offen'
     db.session.commit()
+
+
+def test_unmatched_print_belongs_to_plate_marked_as_printing(plan_db, flask_app):
+    """Unbekannter Auftragsname, aber eine Plate wurde von Hand als "druckt" markiert → das ist sie:
+    Hinweis "nicht zuordenbar" weg, Name gemerkt."""
+    from models import PlanPrintEvent, WorkerState, db
+    from utils.bambu_mqtt import MqttService
+    from utils.plan_store import set_plate_status
+    svc = MqttService(flask_app)
+    svc.write_interval = 0
+    svc.handle_report({'print': {'gcode_state': 'RUNNING', 'subtask_name': 'soporte drones FPV Skadis',
+                                 'gcode_file': '/data/Metadata/plate_1.gcode', 'mc_percent': 0, 'mc_remaining_time': 36}})
+    assert PlanPrintEvent.query.filter_by(kind='unmatched', dismissed=False).count() == 1
+    p1 = plan_db.plates[0]
+    set_plate_status(p1, 'druckt')                  # "Gestartet" am Handy
+    db.session.commit()
+    svc.handle_report({'print': {'mc_percent': 23}})
+    assert svc.tracker['plate_id'] == p1.id
+    assert PlanPrintEvent.query.filter_by(kind='unmatched', dismissed=False).count() == 0
+    db.session.refresh(plan_db)
+    assert 'soporte drones FPV Skadis' in (plan_db.name_aliases or {}).get('learned', [])
+    db.session.get(WorkerState, 1).printer_state = {}
+    p1.status = 'offen'
+    db.session.commit()
