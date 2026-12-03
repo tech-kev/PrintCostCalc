@@ -77,9 +77,12 @@
                 <label class="d-flex align-items-center gap-2 mb-0">
                     <input type="checkbox" class="form-check-input mt-0" data-spool-check="{{ g.resource }}">
                     <span class="min-w-0 flex-grow-1">{{ res_line(g.resource, res) }}
-                        {% if info.refill %}<span class="badge text-bg-info"><i class="bi bi-recycle"></i> Refill</span>{% endif %}
+                        {% if info.verpackt %}
+                        <span class="badge text-bg-warning"><i class="bi bi-box-seam"></i> verpackt</span>
+                        {% if info.refill %}<span class="badge text-bg-info"><i class="bi bi-recycle"></i> Refill – auf Leerspule packen</span>{% endif %}
+                        {% elif g.assigned and info.spool_id %}<span class="badge bg-body-secondary text-body-secondary border">ausgepackt</span>{% endif %}
                         {% if not g.assigned %}<span class="badge text-bg-warning">nicht zugeordnet</span>{% endif %}</span>
-                    <span class="text-nowrap small {{ 'text-danger fw-semibold' if g.ok == false }}">{{ '%.0f'|format(g.needed) }}{% if g.remaining is not none %} / {{ '%.0f'|format(g.remaining) }}{% endif %} g</span>
+                    <span class="text-nowrap small text-end {{ 'text-danger fw-semibold' if g.ok == false }}">{{ '%.0f'|format(g.needed) }} g nötig{% if g.remaining is not none %}<br><span class="{{ '' if g.ok == false else 'text-body-secondary' }}">{{ '%.0f'|format(g.remaining) }} g da</span>{% endif %}</span>
                 </label>
             </li>
             {% endfor %}

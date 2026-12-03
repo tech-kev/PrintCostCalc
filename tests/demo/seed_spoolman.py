@@ -53,10 +53,10 @@ def main():
     for fi, loc, rem in SPOOLS:
         post('/spool', {'filament_id': fil_ids[fi], 'location': loc, 'remaining_weight': rem})
     # SpoolDesk-Felder: Refill ohne Nummer (neu) + freie Leerspule Nr. 70 (archiviert)
-    for key, name in (('refill', 'Refill'), ('leerspule', 'Leerspule')):
+    for key, name in (('refill', 'Refill'), ('leerspule', 'Leerspule'), ('verpackt', 'Verpackt')):
         requests.post(f'{URL}/field/spool/{key}', json={'name': name, 'field_type': 'boolean'}, timeout=10)
-    post('/spool', {'filament_id': fil_ids[4], 'remaining_weight': 1000, 'extra': {'refill': 'true'}})
-    post('/spool', {'filament_id': fil_ids[0], 'remaining_weight': 1000, 'extra': {'refill': 'false'}})
+    post('/spool', {'filament_id': fil_ids[4], 'remaining_weight': 1000, 'extra': {'refill': 'true', 'verpackt': 'true'}})
+    post('/spool', {'filament_id': fil_ids[0], 'remaining_weight': 1000, 'extra': {'refill': 'false', 'verpackt': 'true'}})
     reel = post('/spool', {'filament_id': fil_ids[6], 'location': '70', 'remaining_weight': 0,
                            'extra': {'leerspule': 'true', 'refill': 'false'}})
     requests.patch(f'{URL}/spool/{reel["id"]}', json={'archived': True}, timeout=10).raise_for_status()
