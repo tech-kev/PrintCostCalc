@@ -462,6 +462,11 @@ def spool_title(sp):
     return name
 
 
+def is_external_material(material):
+    """TPU läuft nicht übers AMS, sondern als externe Spule."""
+    return (material or '').strip().upper().startswith('TPU')
+
+
 def resource_info(key, spool_by_id):
     if key.startswith('spool:'):
         sid = int(key.split(':')[1])
@@ -481,7 +486,7 @@ def resource_info(key, spool_by_id):
                     'material': sp.get('material') or '', 'location': loc, 'spool_id': sid,
                     'remaining': sp.get('remaining_weight'), 'assigned': True, 'spool': sp,
                     'archived': gone, 'refill': sp.get('refill'),
-                    'verpackt': sp.get('verpackt')}
+                    'verpackt': sp.get('verpackt'), 'external': is_external_material(sp.get('material'))}
         return {'label': f'Spule #{sid} (nicht mehr in Spoolman)', 'name': f'Spule #{sid}', 'short': f'#{sid}',
                 'color': '', 'colors': [], 'material': '', 'location': '', 'spool_id': sid, 'remaining': None,
                 'assigned': True, 'archived': True}
@@ -491,7 +496,7 @@ def resource_info(key, spool_by_id):
     return {'label': f'≈ {cname} {mat} (nicht zugeordnet)', 'name': f'≈ {cname}', 'title': f'≈ {cname} {mat}',
             'short': '?', 'color': col,
             'colors': [col] if col else [], 'material': mat, 'location': '', 'spool_id': None,
-            'remaining': None, 'assigned': False}
+            'remaining': None, 'assigned': False, 'external': is_external_material(mat)}
 
 
 def stale_filaments(spool_by_id):

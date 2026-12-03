@@ -47,11 +47,12 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
 
 {% macro need_chip(f, resources) -%}
 {%- set r = resources.get(f.resource, {}) -%}
-<span class="plan-need {{ 'plan-need-warn' if r.assigned == false }}" title="{{ r.label or f.resource }}{{ ' · Slot %d'|format(f.slot + 1) if f.slot is not none }}">
+<span class="plan-need {{ 'plan-need-warn' if r.assigned == false }}" title="{{ r.label or f.resource }}{{ ' · Slot %d'|format(f.slot + 1) if f.slot is not none }}{{ ' · externe Spule' if f.external }}">
     {{- color_dot(r.colors or ([r.color] if r.color else []), 14) -}}
     {%- if r.location %}<span class="plan-loc">{{ r.location }}</span>{% endif -%}
     <span class="plan-need-name">{{ r.title or r.name or r.label or f.resource }}</span>
     <span class="text-body-secondary text-nowrap">{{ '%.0f'|format(f.grams) }} g</span>
+    {%- if f.external %}<i class="bi bi-box-arrow-up-right text-body-secondary" title="externe Spule"></i>{% endif -%}
 </span>
 {%- endmacro %}
 

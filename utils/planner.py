@@ -6,6 +6,8 @@ Modell
     als "nicht zugeordnet" markiert.
   * 1 AMS mit 4 Slots, keine externe Spule, eine Spule nie doppelt im AMS.
   * Plates mit mehr als 4 verschiedenen Spulen sind nicht planbar.
+  * Externe Spulen (z. B. TPU, resources[key]['external']) belegen keinen AMS-Slot. Solche Plates
+    plant der Planer nicht selbst ein – erst, wenn sie an einer Position fixiert sind.
 
 Wechselstrategie bei fester Reihenfolge: KTNS (Keep Tool Needed Soonest, Tang &
 Denardo 1988) – muss ein Slot frei werden, fliegt die Spule, die am spätesten oder
@@ -65,6 +67,7 @@ class Item:
     preview: str = None
     meta: dict = field(default_factory=dict)
     pin: int = None                      # feste Position (0-basiert) oder None
+    external: list = field(default_factory=list)   # Ressourcen als externe Spule (ohne AMS-Slot)
 
 
 @dataclass
@@ -690,14 +693,21 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
     replacement_for(key, needed_g) → (neuer_key, resource_info) | None
     """
     config.now = config.now or datetime.now()
-    plannable, unplannable = [], []
+    plannable, unplannable, manual = [], [], []
     for it in items:
         distinct = sorted(set(it.resources))
-        if len(distinct) > SLOTS:
+        external = [r for r in distinct if (resources.get(r) or {}).get('external')]
+        distinct = [r for r in distinct if r not in external]
+        if external and it.pin is None:
+            names = ', '.join(_res_text(resources, r) for r in external)
+            manual.append({'item': it, 'reason': f'{names} muss als externe Spule eingelegt werden – '
+                                                 f'wird nicht automatisch geplant, an einer Position fixieren'})
+        elif len(distinct) > SLOTS:
             unplannable.append({'item': it, 'reason':
                                 f'benötigt {len(distinct)} verschiedene Spulen – das AMS hat nur {SLOTS} Slots'})
         else:
             it.resources = distinct
+            it.external = external
             plannable.append(it)
 
     problem = Problem(plannable, initial_slots, config)
@@ -779,6 +789,8 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         slot_of = {k: i for i, k in enumerate(st['ams_after']) if k is not None}
         st['filaments'] = [{'resource': k, 'grams': round(used.get(k, 0.0), 1), 'slot': slot_of.get(k)}
                            for k in sorted(st['need'], key=lambda k: (slot_of.get(k, SLOTS), str(k)))]
+        st['filaments'] += [{'resource': k, 'grams': round(used.get(k, 0.0), 1), 'slot': None, 'external': True}
+                            for k in st['external']]
 
     # Gramm pro Spule gegen den Rest
     grams = {}
@@ -800,6 +812,8 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         'steps': steps,
         'unplannable': [{'id': u['item'].id, 'label': u['item'].label, 'reason': u['reason'],
                          'item': u['item']} for u in unplannable],
+        'manual': [{'id': u['item'].id, 'label': u['item'].label, 'reason': u['reason'],
+                    'item': u['item']} for u in manual],
         'warnings': warnings,
         'totals': {
             'duration_s': total_s,
@@ -874,9 +888,13 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
     tl, tinfo = problem._timeline(order, shown_ins, detail=True)
     base = problem.now
     ams = list(problem.initial)
+    ext_loaded = []          # zuletzt eingelegte externe Spule(n)
     for st in raw:
         pos, idx = st['pos'], st['idx']
         it = items[idx]
+        ext_in = [r for r in it.external if r not in ext_loaded]
+        if it.external:
+            ext_loaded = list(it.external)
         actions = [a for a in st['actions'] if (pos, a['slot']) not in moved or a['type'] != 'in']
         fill = []
         if pos == 0:
@@ -895,6 +913,8 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             parts.append(f'{_res_text(res_info, a["res"])} raus')
         for a in ins:
             parts.append(f'{_res_text(res_info, a["res"])} rein (Slot {a["slot"] + 1})')
+        for r in ext_in:
+            parts.append(f'{_res_text(res_info, r)} als externe Spule einlegen')
         for a in outs:
             name = _res_name(res_info, a['res'])
             if a['res'] in retire:
@@ -939,6 +959,9 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             if jpos == pos and not any(a['type'] == 'in' and a['res'] == new for a in ins):
                 reasons.append(f'{_res_name(res_info, old)} wird hier aufgebraucht, {_res_name(res_info, new)} '
                                f'liegt als Nachfüllspule mit im AMS')
+        if it.external:
+            reasons.append(f'{" + ".join(_res_name(res_info, r) for r in it.external)} läuft über die externe '
+                           f'Spule (kein AMS-Slot)' + ('' if ext_in else ', liegt schon ein'))
         if it.pin is not None:
             reasons.append(f'fixiert an Position {pos + 1}')
         if it.priority == 'dringend':
@@ -976,6 +999,8 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             'action_text': ', '.join(parts) if parts else 'keine AMS-Änderung',
             'ams_after': list(ams),
             'need': list(st['need']),
+            'external': list(it.external),
+            'external_in': ext_in,
             'reasons': reasons,
             'warnings': warns,
             'through': list(dict.fromkeys(ti['through'])),
