@@ -126,6 +126,23 @@ def test_match_subtask_same_project_name_in_several_files():
     assert match_subtask(name, '/data/Metadata/plate_2.gcode', cands) == (5, None, 'Plate 2 ist in der Datei nicht geslicet')
 
 
+def test_match_subtask_same_project_several_files_with_plate_1():
+    """Gleiches Bambu-Projekt, mehrere Dateien mit Plate 1: nur Plates im Plan, dann die Dauer; ohne Dauer nicht raten."""
+    name = 'Platform 9 3/4 Station Clock - Harry Potter Clock'
+    cands = [(7, '/58_wallmount.gcode.3mf', [1], True, [name]),
+             (6, '/58+10+3_clock.gcode.3mf', [1, 2], True, [name]),
+             (5, '/10_zeiger.gcode.3mf', [1], True, [name])]
+    gfile = '/data/Metadata/plate_1.gcode'
+    # 58_wallmount schon gedruckt (nicht im Plan), clock 1h10, zeiger 40min
+    durations = [(6, 1, 4200), (6, 2, 3000), (5, 1, 2400)]
+    assert match_subtask(name, gfile, cands, remaining_s=4180, durations=durations)[:2] == (6, 1)
+    assert match_subtask(name, gfile, cands, remaining_s=2390, durations=durations)[:2] == (5, 1)
+    fid, plate, reason = match_subtask(name, gfile, cands, durations=durations)
+    assert fid is None and 'mehrere Dateien' in reason
+    # nur noch eine im Plan → eindeutig, auch ohne Dauer
+    assert match_subtask(name, gfile, cands, durations=[(6, 1, 4200)])[:2] == (6, 1)
+
+
 def test_extract_names_from_3mf():
     from tests.fixtures.make_3mf import single
     import zipfile

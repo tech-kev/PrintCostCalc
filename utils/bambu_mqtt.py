@@ -184,6 +184,21 @@ def match_subtask(subtask_name, gcode_file, candidates, remaining_s=None, durati
         if not key:
             return None, None, 'kein Auftragsname (subtask_name) gemeldet'
         return None, None, f'keine Datei passt zu „{subtask_name}“'
+    if len(hits) > 1 and durations is not None and not by_time:
+        # Mehrere Dateien zum selben Namen (gleiches Bambu-Projekt): nur Plates, die noch im Plan stehen,
+        # dann die passende Dauer; sonst lieber nicht raten (später mit Restzeit erneut)
+        planned = {(fid, idx): secs for fid, idx, secs in durations}
+        idxs = lambda c: [plate] if plate is not None else c[2]  # noqa: E731
+        hits = [c for c in hits if any((c[0], i) in planned for i in idxs(c))] or hits
+        if len(hits) > 1 and remaining_s:
+            tol = max(180, remaining_s * 0.03)
+            close = [c for c in hits if any(abs((planned.get((c[0], i)) or -1e9) - remaining_s) <= tol
+                                            for i in idxs(c))]
+            hits = close or hits
+            if len(close) == 1:
+                by_time = 'über die Druckdauer zugeordnet'
+        if len(hits) > 1:
+            return None, None, f'mehrere Dateien passen zu „{subtask_name}“ – Dauer noch unbekannt'
     hits.sort(key=lambda c: (not c[3], -c[0]))
     fid, plates = hits[0][0], hits[0][2]
     if plate is None and len(plates) == 1:
@@ -273,7 +288,7 @@ def match_job(job, with_duration=True):
     from models import PlanPlate
     total = job_total_seconds(job) if with_duration else None
     fid, plate_index, reason = match_subtask(job.get('subtask_name'), job.get('gcode_file'), _candidates(),
-                                             remaining_s=total, durations=_planned_durations() if total else None)
+                                             remaining_s=total, durations=_planned_durations())
     plate = None
     if fid is not None and plate_index is not None:
         plate = PlanPlate.query.filter_by(file_id=fid, plate_index=plate_index).first()
@@ -521,7 +536,7 @@ class MqttService:
     # Berichte verarbeiten
     def handle_report(self, payload):
         from utils.worker import get_state
-        from models import db
+        from models import PlanPlate, db
         with self._lock:
             merge_report(self.state, payload)
             job = extract_job(self.state)
@@ -543,6 +558,11 @@ class MqttService:
                 ams_stamp = json.dumps(ams, sort_keys=True) if ams is not None else None
                 now = time.monotonic()
                 if event or ams_stamp != self._ams_stamp or now - self._last_write >= self.write_interval:
+                    if (self.tracker and self.tracker.get('plate_id') and job['gcode_state'] in ACTIVE_STATES):
+                        # Von Hand umgeordnet ("Andere Plate") → gemerkte Plate druckt nicht mehr
+                        tp = db.session.get(PlanPlate, self.tracker['plate_id'])
+                        if tp is None or tp.status != 'druckt':
+                            self.tracker['plate_id'] = None
                     if (not event and job['gcode_state'] in ACTIVE_STATES and self.tracker
                             and not self.tracker.get('plate_id')):
                         # Läuft ohne Zuordnung: von Hand zugeordnet oder jetzt zuordenbar → übernehmen
