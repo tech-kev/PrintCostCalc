@@ -438,3 +438,23 @@ def test_change_just_before_work_start_counts_as_morning_change():
     r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg)
     assert ins_of(r['steps'][0]) == ['Blau'], 'Blau schon abends einlegen'
     assert not r['steps'][1]['actions'] and r['steps'][1]['start'] == datetime(2026, 12, 2, 5, 41)
+
+
+def test_no_change_before_work_evicts_idle_spool_in_the_evening():
+    """Rot + Gelb liegen bis zum letzten Schritt ungenutzt im AMS. Morgens vor der Arbeit soll Weiß
+    nicht gegen Orange (bis eben im Nachtdruck) getauscht werden, sondern schon abends gegen eine der
+    ungenutzten Spulen – die kommt dann später wieder rein."""
+    work = dict(WORK, no_change_before=True)
+    items = [it('A', 'Schwarz', h=4.35), it('B', 'Orange', h=6.85), it('C', 'Weiß', h=4.8),
+             it('D', 'Weiß', h=4.8), it('E', 'Rot', 'Gelb', 'Schwarz', h=1.5)]
+    for i, x in enumerate(items):
+        x.pin = i
+    # So 6.12. 17:10, nachts läuft B durch, Mo morgens vor der Arbeit wäre der Wechsel auf Weiß fällig
+    cfg = Config(now=datetime(2026, 12, 6, 17, 10), mode='nacht', absences=[NIGHT, work], change_s=300)
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Blau', 'Schwarz'], cfg)
+    a, b, c, d, e = r['steps']
+    assert 'Weiß' in ins_of(b) and 'Orange' in ins_of(b)
+    assert not c['actions'] and not c['warnings']
+    assert any('schon jetzt rein, damit vor Arbeit (Schritt 3) kein Wechsel nötig ist' in x for x in b['reasons'])
+    # Die abends rausgenommene Spule kommt für E wieder rein
+    assert set(e['need']) <= set(e['ams_after'])

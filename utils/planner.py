@@ -264,6 +264,14 @@ class Problem:
         seen_normal = False
         urgent, high = self.urgent, self.high
         inf = float('inf')
+        if zones:
+            # Zeitachse ohne Vorziehen mitführen (wie in _avoid_zone_changes), um Wechsel in einer
+            # "keine Wechsel"-Zone schon bei der Wahl der Spule zu erkennen
+            change_s = self.config.change_s
+            durations = self.durations
+            t_end = 0.0
+            starts = []
+            ktns_timeline = []
         for pos, idx in enumerate(order):
             need = needs[pos]
             if urgent[idx]:
@@ -276,10 +284,17 @@ class Problem:
             actions = [] if record else None
             n_in = 0
             prev_need = needs[pos - 1] if pos else ()
+            movable = None
             if zones:
                 before.append(list(slots))
                 det = []
                 ins_det.append(det)
+                missing = sum(1 for r in need if r not in slots)
+                if missing > slots.count(None):
+                    ch = change_s * missing
+                    s0 = self.ready_start(t_end, ch) - max(1, ch)
+                    if self._zone_at(s0) is not None:
+                        movable = lambda cur, r: self._movable(cur, r, pos, needs, before, starts, ins_counts)  # noqa: E731
             for r in need:
                 if r in slots:
                     continue
@@ -310,6 +325,12 @@ class Problem:
                         # dann eine Spule, die der vorige Schritt nicht nutzt (so lässt sich der
                         # Wechsel bei Bedarf vorziehen, z. B. auf den Abend vor der Arbeit)
                         key = (-far, tie, cur in prev_need, sl)
+                        # Wechsel fiele z. B. auf morgens vor der Arbeit: lieber eine Spule raus, deren
+                        # Wechsel sich vorziehen lässt (auch wenn sie später nochmal rein muss), statt
+                        # eine, die bis eben noch gedruckt hat – sonst blockieren lange nicht gebrauchte
+                        # Spulen den Slot und der Wechsel landet doch vor der Arbeit
+                        if movable is not None:
+                            key = (not movable(cur, r),) + key
                         if best_key is None or key < best_key:
                             best_key, target, best_nu = key, sl, nu
                     if record:
@@ -324,21 +345,28 @@ class Problem:
                 if record:
                     actions.append({'type': 'in', 'slot': target, 'res': r})
             ins_counts.append(n_in)
+            if zones:
+                start = self.ready_start(t_end, change_s * n_in)
+                t_end = start + durations[idx]
+                starts.append(start)
+                ktns_timeline.append((start, t_end))
             if record:
                 steps.append({'pos': pos, 'idx': idx, 'need': need, 'actions': actions,
                               'ams_after': list(slots)})
         cost += insertions
 
         moves = []
+        timeline = None
         if zones:
-            moves, penalty, ins_counts = self._avoid_zone_changes(needs, before, ins_det, ins_counts, order)
+            moves, penalty, ins_counts, timeline = self._avoid_zone_changes(
+                needs, before, ins_det, ins_counts, order, ktns_timeline)
             cost += penalty
-        if self.win_s or record:
+        if timeline is None and (self.win_s or record):
             timeline, _ = self._timeline(order, ins_counts)
+        if timeline is not None:
             makespan = timeline[-1][1] if timeline else 0.0
         else:
             # Ohne Abwesenheiten ist die Zeitachse lückenlos
-            timeline = None
             makespan = sum(self.durations[i] for i in order) + self.config.change_s * insertions
         cost += self.time_weight * makespan
         if not record:
@@ -364,12 +392,23 @@ class Problem:
             return k
         return None
 
-    def _avoid_zone_changes(self, needs, before, ins_det, ins_counts, order):
+    def _movable(self, cur, r, pos, needs, before, starts, ins_counts):
+        """Lässt sich der Tausch cur → r an Schritt pos auf einen früheren Schritt außerhalb einer
+        "keine Wechsel"-Zone vorziehen? (Gleiche Regel wie in _avoid_zone_changes.)"""
+        change_s = self.config.change_s
+        for t in range(pos - 1, -1, -1):
+            if (cur is not None and cur in needs[t]) or r in before[t]:
+                return False
+            if self._zone_at(starts[t] - max(1, change_s * (ins_counts[t] + 1))) is None:
+                return True
+        return False
+
+    def _avoid_zone_changes(self, needs, before, ins_det, ins_counts, order, timeline):
         """Wechsel, die in eine "keine Wechsel"-Zone fallen, auf einen früheren Schritt vorziehen
         (die Spule kommt dann schon z. B. am Vorabend rein). Was sich nicht vorziehen lässt, kostet
-        NOCHANGE_PENALTY je Einlage. Rückgabe: Verschiebungen [(k, t, slot)], Strafkosten, Einlagen je Schritt."""
+        NOCHANGE_PENALTY je Einlage. timeline: Zeitachse zu ins_counts (aus simulate).
+        Rückgabe: Verschiebungen [(k, t, slot)], Strafkosten, Einlagen je Schritt, Zeitachse danach."""
         ins_counts = list(ins_counts)
-        timeline, _ = self._timeline(order, ins_counts)
         moves = []
         change_s = self.config.change_s
 
@@ -403,7 +442,7 @@ class Problem:
         for k in range(len(order)):
             if ins_counts[k] and change_in_zone(k, ins_counts[k]):
                 penalty += NOCHANGE_PENALTY * ins_counts[k]
-        return moves, penalty, ins_counts
+        return moves, penalty, ins_counts, timeline
 
     def _window_at(self, t):
         """Index der Abwesenheit, in der t liegt (beginn ≤ t < ende), sonst None."""
