@@ -149,7 +149,7 @@
                     <div class="flex-grow-1 min-w-0 small"><strong>{{ u.label }}</strong>
                         <div class="d-flex flex-wrap gap-1 align-items-center">{% for f in p.filaments %}{{ filament_chip(f, spool_by_id) }}{% endfor %}
                             <span class="text-body-secondary ms-1">{{ u.item.duration_s|dauer }}</span></div>
-                        <span class="text-warning-emphasis"><i class="bi bi-box-arrow-up-right"></i> {{ u.reason }}</span></div>
+                        <span class="text-warning-emphasis"><i class="bi bi-info-circle"></i> {{ u.reason }}</span></div>
                     <div class="d-flex gap-1 align-items-center plan-row-actions">
                         {% set off = d.config.step_offset %}
                         <input type="number" class="form-control form-control-sm" style="width: 4.5rem" min="{{ 1 + off }}" max="{{ r.steps|length + 1 + off }}"
