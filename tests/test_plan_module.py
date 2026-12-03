@@ -598,6 +598,12 @@ def test_running_print_stays_step_one(setup_db, client):
         < page.index('<div class="plan-todo-n">2</div>') < page.index('2_gelb' if first == 'rot' else '1_rot')
     planner = client.get('/plan/planner').get_data(as_text=True)
     assert 'data-position="1"' in planner      # Fixieren bezieht sich weiter auf die Planposition
+    # Ohne gemerkten Schritt (z. B. vor dem Update gestartet): Filamente direkt aus der Plate
+    e.snapshot = None
+    db.session.commit()
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    card = page[page.index('<div class="plan-todo-n">1</div>'):page.index('<div class="plan-todo-n">2</div>')]
+    assert 'plan-need' in card and '9 g' in card
     PlanQueueEntry.query.delete()
     db.session.commit()
 
