@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button with context %}
 {% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal with context %}
-{% from "_absence_week.html" import absence_week %}
 {% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -213,11 +212,10 @@
 {% set n_paused = d.absences|rejectattr('once')|selectattr('pause_until')|selectattr('pause_until', 'gt', d.now)|list|length %}
 {% set n_once = d.absences|selectattr('once')|selectattr('end', 'gt', d.now)|list|length %}
 <details class="card shadow-sm mb-3 plan-week-details">
-    <summary class="card-body py-2 small"><i class="bi bi-calendar-week"></i> <strong>Abwesenheiten der nächsten 7 Tage</strong>
+    <summary class="card-body py-2 small"><i class="bi bi-calendar-week"></i> <strong>Abwesenheiten</strong>
         {% if n_paused %}<span class="badge text-bg-warning ms-1"><i class="bi bi-pause-fill"></i> {{ n_paused }} pausiert</span>{% endif %}
-        {% if n_once %}<span class="badge bg-body-secondary text-body border ms-1">{{ n_once }} einmalig</span>{% endif %}
-        <span class="text-body-secondary ms-1">· heute {{ ('da ' ~ d.week[0].free|join(' · ')) if d.week[0].free else 'ganztägig abwesend' }}</span></summary>
-    <div class="card-body pt-0">{{ absence_week(d.week) }}</div>
+        {% if n_once %}<span class="badge bg-body-secondary text-body border ms-1">{{ n_once }} einmalig</span>{% endif %}</summary>
+    <div class="card-body pt-0"><div class="aw" data-absence-week='{{ d.absence_rows|tojson|forceescape }}'></div></div>
 </details>
 {% endif %}
 
@@ -366,4 +364,5 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/plan.js') }}"></script>
+<script src="{{ url_for('static', filename='js/absence_week.js') }}"></script>
 {% endblock %}

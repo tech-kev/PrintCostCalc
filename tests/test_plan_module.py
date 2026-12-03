@@ -772,24 +772,16 @@ def test_spool_taken_out_of_manual_ams_is_no_longer_prepared(setup_db, client):
     db.session.commit()
 
 
-def test_week_view_shows_planned_absences_with_pauses():
-    """Aufklappbarer Wochenplan im Planer: Blöcke je Tag, Namen nur des Tagesabschnitts, Pause, "da"-Zeiten."""
-    from datetime import datetime, time as dtime
-    from utils.plan_view import week_view
-    now = datetime(2026, 12, 3, 23, 0)     # Do
-    absences = [
-        {'name': 'Nacht', 'days': list(range(7)), 'start': dtime(22, 0), 'end': dtime(5, 50)},
-        {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': dtime(6, 0), 'end': dtime(16, 0), 'no_change_before': True,
-         'pause_from': None, 'pause_until': datetime(2026, 12, 4, 23, 59)},
-        {'once': True, 'name': 'Kino', 'start': datetime(2026, 12, 6, 19, 0), 'end': datetime(2026, 12, 6, 22, 0)},
-    ]
-    w = week_view(now, absences)
-    assert [r['label'] for r in w][:3] == ['Do 03.12.', 'Fr 04.12.', 'Sa 05.12.'] and w[0]['today']
-    fr = w[1]
-    assert fr['free'] == ['05:50–22:00']                    # Arbeit pausiert
-    assert any(p['name'] == 'Arbeit' for p in fr['paused'])
-    so, mo = w[3], w[4]
-    assert so['free'] == ['05:50–19:00'] and so['blocks'][-1]['name'] == 'Kino + Nacht'
-    assert [b['name'] for b in mo['blocks']] == ['Nacht', 'Arbeit', 'Nacht']     # kein "Kino" am Montag
-    assert mo['free'] == ['05:50–06:00', '16:00–22:00']
-    assert mo['zones'] and all(z['width'] <= 10 / 14.4 + 1e-6 for z in mo['zones'])   # nur 05:50–06:00
+def test_absence_week_rows_like_settings():
+    """Planer-Wochenübersicht = Einstellungen: Minuten, Wochentage, "pausiert" nur während der Pause."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from utils.plan_view import absence_week_rows
+    s = SimpleNamespace(plan_absences=[
+        {'name': 'Nacht', 'days': [0, 6], 'start': '22:00', 'end': '05:50'},
+        {'name': 'Arbeit', 'days': [4], 'start': '06:00', 'end': '13:00', 'no_change_before': True,
+         'pause_from': '2026-12-03T23:02', 'pause_until': '2026-12-06T23:59'}])
+    rows = absence_week_rows(s, datetime(2026, 12, 4, 10, 0))
+    assert rows[0] == {'name': 'Nacht', 'days': [0, 6], 'start': 1320, 'end': 350, 'paused': False, 'nochange': False}
+    assert rows[1]['paused'] and rows[1]['nochange']
+    assert not absence_week_rows(s, datetime(2026, 12, 7, 0, 0))[1]['paused']
