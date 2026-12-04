@@ -547,14 +547,7 @@ def _ams_apply_keys(keys):
     by_id = view.spool_map(spools)
     mqtt = (ws.printer_state or {}).get('ams_slots')
     if s.plan_ams_source != 'manuell' and mqtt:
-        trays = {t.get('slot'): t for t in mqtt}
-        for i, key in enumerate((keys or [])[:4]):
-            tray = trays.get(i)
-            if not tray or tray.get('empty') or not isinstance(key, str) or not key.startswith('spool:'):
-                continue
-            sp = by_id.get(int(key.split(':')[1]))
-            if sp and material_key(sp.get('material')) == material_key(tray.get('material')):
-                store.assign_mqtt_slot(i, sp['id'], tray)
+        store.assign_trays_from_keys(keys, mqtt, by_id)
         return
     slots = store.ams_manual_slots()
     for i, key in enumerate((keys or [])[:4]):
@@ -810,6 +803,17 @@ def plan_checks():
     keys = [k for k in keys if k]
     if not keys or not store.set_checks(d.get('kind'), keys, bool(d.get('checked'))):
         return jsonify({'error': 'Ungültige Anfrage'}), 400
+    return jsonify({'status': 'ok'})
+
+
+@bp.route('/api/plan/recalc', methods=['POST'])
+@login_required
+def plan_recalc():
+    """Eingefrorenen Plan verwerfen – der Planer rechnet mit dem aktuellen AMS neu."""
+    q = store.get_queue()
+    q.plan_state = None
+    q.updated_at = store.utcnow()
+    db.session.commit()
     return jsonify({'status': 'ok'})
 
 

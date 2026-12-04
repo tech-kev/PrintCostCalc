@@ -218,6 +218,11 @@
             case 'event-assign':
                 openEventAssign(d.id);
                 break;
+            case 'plan-recalc':
+                if (d.confirm && !confirm(d.confirm)) break;
+                el.disabled = true;
+                api('/api/plan/recalc', 'POST', {}).then(reload).catch(function (err) { el.disabled = false; fail(err); });
+                break;
             case 'job-reassign':
                 openAssign('/api/plan/job/candidates', '/api/plan/job/assign');
                 break;

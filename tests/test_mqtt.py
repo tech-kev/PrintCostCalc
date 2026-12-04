@@ -432,3 +432,30 @@ def test_unmatched_hint_disappears_when_same_job_is_matched_later(plan_db, flask
     p1.status = 'offen'
     PlanQueueEntry.query.delete()
     db.session.commit()
+
+
+def test_print_start_assigns_ams_slots_from_planned_step(plan_db, flask_app):
+    """Druckstart per MQTT: Slots bekommen die Spulen aus dem gemerkten Schritt (wie "Gestartet")."""
+    from models import PlanAmsSlot, PlanQueueEntry, WorkerState, db
+    from utils.bambu_mqtt import MqttService
+    from utils.plan_store import queue_add
+    p2 = plan_db.plates[1]
+    queue_add([p2.id])
+    e = PlanQueueEntry.query.filter_by(plate_id=p2.id).first()
+    e.snapshot = {'ams_after': ['spool:7', None, None, None]}     # Spule 7 = Weiß (Ort 11)
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()
+    svc = MqttService(flask_app)
+    svc.handle_report({'print': {'gcode_state': 'RUNNING', 'subtask_name': '11+5+1_fuchs',
+                                 'gcode_file': '/data/Metadata/plate_2.gcode', 'mc_percent': 1, 'mc_remaining_time': 10,
+                                 'ams': {'tray_exist_bits': '1', 'ams': [{'id': '0', 'tray': [
+                                     {'id': '0', 'tray_type': 'PLA', 'tray_color': 'F5F5F5FF', 'tray_info_idx': 'GFA00'}]}]}}})
+    db.session.refresh(p2)
+    assert p2.status == 'druckt'
+    slot0 = PlanAmsSlot.query.filter_by(slot=0).first()
+    assert slot0.mqtt_spool_id == 7 and slot0.mqtt_fp
+    db.session.get(WorkerState, 1).printer_state = {}
+    p2.status = 'offen'
+    PlanQueueEntry.query.delete()
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()

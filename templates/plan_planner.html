@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button with context %}
-{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal with context %}
+{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint with context %}
 {% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -31,6 +31,8 @@
         </div>
     </div>
 </div>
+
+{{ frozen_hint(d) }}
 
 {# ── Mobile Reiter ── #}
 <ul class="nav nav-tabs d-md-none mb-2">

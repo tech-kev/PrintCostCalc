@@ -414,6 +414,22 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     needed_spool_ids = {r.get('spool_id') for r in resources.values() if r.get('spool_id')}
     init_keys, trays, ams_source = initial_ams(settings, worker_state, resources, spool_by_id)
 
+    # Einfrieren: Hat sich das AMS seit der letzten Berechnung geändert (z. B. mitten im Spulenwechsel),
+    # bleibt der Plan stehen – gleiche Reihenfolge, gleicher AMS-Ausgangsstand. Neu gerechnet wird erst,
+    # wenn ein Druck startet/endet oder der Plan geändert wird – und alle Slots bestätigt zugeordnet sind.
+    state = q.plan_state or {}
+    entries_sig = sorted([e.id, e.pin_position, bool(e.skipped)] for e in visible)
+    printing_sig = sorted(p.id for p in printing_plates)
+    confirmed = ams_source != 'mqtt' or all(t.get('empty') or t.get('assigned') for t in trays[:4])
+    frozen = bool(state.get('ams')) and state['ams'] != init_keys and (
+        not confirmed or (state.get('entries') == entries_sig and state.get('printing') == printing_sig))
+    plan_keys = init_keys
+    if frozen:
+        plan_keys = [k if k is None or k.startswith('unknown:') else res(k) for k in state['ams']]
+        saved = [eid for eid in state.get('order') or [] if any(e.id == eid for e in open_entries)]
+        for it in items:
+            it.pin = saved.index(it.id) if it.id in saved else None
+
     now = local_now(settings)
     # Läuft gerade ein Druck, beginnt der Plan erst nach dessen Ende
     ps = (worker_state.printer_state or {}) if worker_state else {}
@@ -459,8 +475,16 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         new_key = f'spool:{rep["id"]}'
         return new_key, store.resource_info(new_key, spool_by_id)
 
-    result = plan(items, resources, init_keys, cfg,
+    result = plan(items, resources, plan_keys, cfg,
                   base_order=[e.id for e in open_entries], replacement_for=replacement_for)
+    if frozen:
+        # Intern festgehaltene Reihenfolge ist keine Fixierung durch den Nutzer
+        for st in result['steps']:
+            real = st['item'].meta['entry'].pin_position is not None
+            st['pinned'] = real
+            st['item'].pin = st['item'].pin if real else None
+            if not real:
+                st['reasons'] = [x for x in st['reasons'] if not x.startswith('fixiert an Position')]
     # Exemplar-Nummern in Druckreihenfolge (1/4, 2/4 …), nicht in Eintragsreihenfolge
     seen = {}
     for st in result['steps']:
@@ -476,6 +500,9 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         w['candidates'] = replacement_candidates(sp, spools, unsure) if sp else []
 
     if save:
+        if not frozen:
+            q.plan_state = {'ams': init_keys, 'order': result['order'], 'entries': entries_sig,
+                            'printing': printing_sig}
         # Berechnete Reihenfolge und Zeiten merken → stabiler Plan, Fertigstellung je Projekt
         if result['order'] != [e.id for e in open_entries][:len(result['order'])]:
             store.queue_set_order(result['order'])
@@ -542,6 +569,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'printing_steps': printing_steps,
         'recent': recent,
         'init_keys': init_keys,
+        'frozen': frozen,
+        'frozen_confirmed': confirmed,
         'trays': trays,
         'ams_source': ams_source,
         'now': now,

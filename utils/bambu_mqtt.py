@@ -327,7 +327,7 @@ def adopt_running_job(job):
     return resolved(pid) if pid else None
 
 
-def apply_event(event, job, spools=None):
+def apply_event(event, job, spools=None, ams=None):
     """Plate-Status anhand eines Ereignisses setzen (im App-Kontext). Gibt plate_id zurück."""
     from models import PlanPlate, PlanPrintEvent, db
     from utils import plan_store as store
@@ -364,6 +364,13 @@ def apply_event(event, job, spools=None):
         for f in plate.filaments:
             if f.spoolman_spool_id and f.spoolman_spool_id in by_id:
                 f.snapshot_start = spool_snapshot(by_id[f.spoolman_spool_id])
+        if ams:
+            # Nach Plan gewechselt → Slots den Spulen aus dem gemerkten Schritt zuordnen (wie "Gestartet")
+            from models import PlanQueueEntry
+            e = (PlanQueueEntry.query.filter_by(plate_id=plate.id).filter(PlanQueueEntry.snapshot.isnot(None))
+                 .order_by(PlanQueueEntry.skipped, PlanQueueEntry.position).first())
+            if e is not None and (e.snapshot or {}).get('ams_after'):
+                store.assign_trays_from_keys(e.snapshot['ams_after'], ams, by_id)
     elif event == 'finish':
         store.set_plate_status(plate, 'gedruckt', now)
     elif event == 'failed':
@@ -546,7 +553,7 @@ class MqttService:
             with self.app.app_context():
                 if event:
                     try:
-                        plate_id = apply_event(event, job)
+                        plate_id = apply_event(event, job, ams=ams)
                     except Exception as e:
                         db.session.rollback()
                         logger.exception("MQTT-Ereignis %s konnte nicht verarbeitet werden", event)

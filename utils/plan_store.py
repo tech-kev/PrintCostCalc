@@ -672,6 +672,20 @@ def assign_mqtt_slot(slot, spool_id, tray):
     s.updated_at = utcnow()
 
 
+def assign_trays_from_keys(keys, trays, spool_by_id):
+    """AMS-Slots (MQTT) den Spulen laut Plan zuordnen (Ressourcen-Schlüssel je Slot), sofern der Slot belegt ist
+    und das Material passt – der Nutzer hat ja nach Plan gewechselt ("Gestartet" bzw. Druckstart per MQTT)."""
+    from utils.plan_match import material_key
+    by_slot = {t.get('slot'): t for t in trays or []}
+    for i, key in enumerate((keys or [])[:4]):
+        tray = by_slot.get(i)
+        if not tray or tray.get('empty') or not isinstance(key, str) or not key.startswith('spool:'):
+            continue
+        sp = spool_by_id.get(int(key.split(':')[1]))
+        if sp and material_key(sp.get('material')) == material_key(tray.get('material')):
+            assign_mqtt_slot(i, sp['id'], tray)
+
+
 def clear_stale_mqtt_assignments(ams, commit=True):
     for s in PlanAmsSlot.query.filter(PlanAmsSlot.mqtt_spool_id.isnot(None)).all():
         tray = next((t for t in ams or [] if t.get('slot') == s.slot), None)
