@@ -785,3 +785,57 @@ def test_absence_week_rows_like_settings():
     assert rows[0] == {'name': 'Nacht', 'days': [0, 6], 'start': 1320, 'end': 350, 'paused': False, 'nochange': False}
     assert rows[1]['paused'] and rows[1]['nochange']
     assert not absence_week_rows(s, datetime(2026, 12, 7, 0, 0))[1]['paused']
+
+
+def _build():
+    from utils import plan_view as view
+    from utils.plan_store import settings
+    from utils.spoolman import get_spools
+    from utils.worker import get_state
+    spools = get_spools('x')
+    return view.build_planner(settings(), get_state(), spools, None)
+
+
+def test_plan_freezes_while_spools_are_changed(setup_db, client):
+    """Mitten im Spulenwechsel bleibt der Plan stehen; erst Druckstart (mit zugeordneten Slots) rechnet neu."""
+    from models import PlanAmsSlot, PlanQueueEntry, db
+    from utils.plan_store import assign_mqtt_slot, get_queue, queue_add
+    login(client)
+    rot = _tray(0, 'PLA', 'C12E1F', 'PLA Basic')
+    gelb = _tray(1, 'PLA', 'F4D03F', 'PLA Basic')
+    _set_ams([rot, gelb, _tray(2, empty=True), _tray(3, empty=True)])
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    assign_mqtt_slot(0, 1, rot)
+    assign_mqtt_slot(1, 2, gelb)
+    files = [add_file(f'{i}_{n}.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, c, 9)]}])
+             for i, (n, c) in enumerate([('rot', '#C12E1F'), ('gruen', '#2E8B57'), ('orange', '#F28C28')], 1)]
+    queue_add([f.plates[0].id for f in files])
+    db.session.commit()
+    d = _build()
+    assert not d['frozen'] and get_queue().plan_state['ams'][:2] == ['spool:1', 'spool:2']
+    order = d['result']['order']
+    # Wechsel beginnt: Slot 2 meldet jetzt Grün → Zuordnung weg
+    gruen = _tray(1, 'PLA', '2E8B57', 'PLA Basic')
+    _set_ams([rot, gruen, _tray(2, empty=True), _tray(3, empty=True)])
+    d = _build()
+    assert d['frozen'] and not d['frozen_confirmed'] and d['result']['order'] == order
+    assert 'Plan eingefroren' in client.get('/plan/jetzt').get_data(as_text=True)
+    # Zugeordnet, aber Plan unverändert und kein Druck gestartet → bleibt eingefroren
+    assign_mqtt_slot(1, 3, gruen)
+    db.session.commit()
+    d = _build()
+    assert d['frozen'] and d['frozen_confirmed'] and d['result']['order'] == order
+    assert not any(st['pinned'] for st in d['result']['steps'])
+    # Druck startet → neu rechnen mit aktuellem AMS
+    first = PlanQueueEntry.query.get(order[0]).plate
+    client.patch(f'/api/plan/plates/{first.id}', json={'status': 'druckt'})
+    d = _build()
+    assert not d['frozen'] and get_queue().plan_state['ams'][:2] == ['spool:1', 'spool:3']
+    # "Neu berechnen" verwirft den gemerkten Stand
+    assert client.post('/api/plan/recalc').status_code == 200
+    assert get_queue().plan_state is None
+    first.status = 'offen'
+    PlanQueueEntry.query.delete()
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()
+    _set_ams([])

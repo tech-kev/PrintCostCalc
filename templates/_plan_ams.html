@@ -90,3 +90,17 @@
 </div>
 {%- endif -%}
 {%- endmacro %}
+
+{# Hinweis: Plan eingefroren, weil sich das AMS seit der Berechnung geändert hat #}
+{% macro frozen_hint(d) -%}
+{%- if d.frozen -%}
+<div class="alert alert-info py-2 small d-flex flex-wrap align-items-center gap-2">
+    <span class="flex-grow-1"><i class="bi bi-snow"></i> <strong>Plan eingefroren</strong> – das AMS hat sich seit der Berechnung geändert
+        (z. B. während du Spulen wechselst). Schritte und Wechsel bleiben, bis ein Druck startet oder du den Plan änderst{% if not d.frozen_confirmed %}
+        – und alle Slots eine Spule zugeordnet haben{% endif %}.</span>
+    {% if not d.frozen_confirmed %}<button type="button" class="btn btn-sm btn-outline-primary" data-action="ams-assign"><i class="bi bi-link-45deg"></i> Slots zuordnen</button>{% endif %}
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-action="plan-recalc"
+            data-confirm="Mit dem aktuellen AMS neu berechnen? Reihenfolge und Wechsel können sich ändern."><i class="bi bi-arrow-clockwise"></i> Neu berechnen</button>
+</div>
+{%- endif -%}
+{%- endmacro %}

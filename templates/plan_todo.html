@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button with context %}
-{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal with context %}
+{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint with context %}
 {% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% macro res_line(key, res) -%}
@@ -111,6 +111,8 @@
     </div>
     {% endif %}
     {% endfor %}
+
+    {{ frozen_hint(d) }}
 
     {# ── AMS jetzt ── #}
     {% if d.ams_source == 'mqtt' %}

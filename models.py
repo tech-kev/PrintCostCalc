@@ -286,6 +286,9 @@ class PlanQueue(db.Model):
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     # Abgehakte Punkte der Handy-Ansicht: {'spool': [Ressourcen-Schlüssel], 'todo': [Schritt-Schlüssel]}
     checks = db.Column(db.JSON, default=dict)
+    # Stand der letzten Berechnung (AMS, Reihenfolge, Plan-Einträge, laufende Drucke) – während Spulen
+    # gewechselt werden, bleibt der Plan darauf eingefroren
+    plan_state = db.Column(db.JSON, nullable=True)
     entries = db.relationship('PlanQueueEntry', backref='queue', lazy=True, cascade='all, delete-orphan',
                               order_by='PlanQueueEntry.position')
 
