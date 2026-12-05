@@ -315,6 +315,9 @@ if [[ ! -f "$INSTALL_DIR/.env" ]]; then
 # Erstellt am $(date +%Y-%m-%d)
 SECRET_KEY=${SECRET_KEY}
 PORT=${PORT}
+# Anzahl Reverse-Proxys vor der App, z. B. 2 für Cloudflare + Nginx Proxy Manager.
+# Nur dann wertet die App X-Forwarded-For aus (echte Client-IP für Login-Sperre und Logs).
+PCC_TRUSTED_PROXIES=0
 ENVEOF
     chown printcostcalc:printcostcalc "$INSTALL_DIR/.env"
     chmod 600 "$INSTALL_DIR/.env"

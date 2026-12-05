@@ -34,3 +34,7 @@ Thumbs.db
 *.3mf
 *.gcode
 .playwright-mcp/
+
+# Zufällig erzeugter SECRET_KEY (nie committen)
+instance/secret_key
+instance/secret_key.*

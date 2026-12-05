@@ -14,8 +14,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from config import Config
 from models import Calculation, PlanProject, PrinterFile, PrinterProfile, Settings, User, db
-from utils.calc_helpers import _float, _recalculate
+from utils.calc_helpers import (_float, _recalculate, _text, clean_filaments, clean_image, clean_images,
+                                clean_other_costs)
+from utils import security
 from utils.parser import parse_file
+from utils.security import (MIN_PASSWORD_LENGTH, check_host, check_spoolman_url, describe_ftp_error,
+                            describe_request_error, log_safe, login_keys, login_throttle)
 from utils.spoolman import get_spools, get_spools_cached
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(name)s] %(levelname)s %(message)s')
@@ -24,6 +28,7 @@ app = Flask(__name__)
 app.config.from_object(Config)
 
 db.init_app(app)
+security.init_app(app)
 login_manager = LoginManager(app)
 login_manager.login_view = 'login'
 login_manager.login_message = 'Bitte melde dich an.'
@@ -96,17 +101,43 @@ def login():
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         remember = request.form.get('remember') == 'on'
+        keys = login_keys(username)
+        wait = login_throttle.blocked_for(keys)
+        if wait:
+            app.logger.warning("Login blocked (too many failures) for user '%s' from %s",
+                               log_safe(username), request.remote_addr)
+            flash(f'Zu viele Fehlversuche – bitte in {max(1, round(wait / 60))} Minuten erneut versuchen.', 'danger')
+            return render_template('login.html'), 429
         user = User.query.filter_by(username=username).first()
-        if user and check_password_hash(user.password_hash, password):
+        # Auch bei unbekanntem Benutzer einen Hash prüfen: gleiche Laufzeit, keine Benutzernamen-Erkennung
+        hash_ok = check_password_hash(user.password_hash if user else _dummy_hash(), password)
+        if user and hash_ok:
+            login_throttle.succeeded(keys[0][1])
             login_user(user, remember=remember)
-            app.logger.info("User '%s' logged in", username)
+            app.logger.info("User '%s' logged in", log_safe(username))
             return redirect(url_for('calculation_new'))
-        app.logger.warning("Failed login attempt for user '%s'", username)
+        login_throttle.failed(keys)
+        app.logger.warning("Failed login attempt for user '%s' from %s", log_safe(username), request.remote_addr)
         flash('Ungültiger Benutzername oder Passwort.', 'danger')
     return render_template('login.html')
 
 
-@app.route('/logout')
+_DUMMY_HASH = []
+
+
+def _dummy_hash():
+    if not _DUMMY_HASH:
+        _DUMMY_HASH.append(generate_password_hash(uuid.uuid4().hex))
+    return _DUMMY_HASH[0]
+
+
+def _password_error(password):
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return f'Passwort muss mindestens {MIN_PASSWORD_LENGTH} Zeichen lang sein.'
+    return None
+
+
+@app.route('/logout', methods=['POST'])
 @login_required
 def logout():
     logout_user()
@@ -122,8 +153,8 @@ def setup():
         password = request.form.get('password', '')
         if not username or not password:
             flash('Benutzername und Passwort sind erforderlich.', 'danger')
-        elif len(password) < 4:
-            flash('Passwort muss mindestens 4 Zeichen lang sein.', 'danger')
+        elif _password_error(password):
+            flash(_password_error(password), 'danger')
         else:
             user = User(
                 username=username,
@@ -133,7 +164,7 @@ def setup():
             db.session.add(user)
             db.session.commit()
             login_user(user)
-            app.logger.info("Initial setup completed, admin user '%s' created", username)
+            app.logger.info("Initial setup completed, admin user '%s' created", log_safe(username))
             flash('Setup abgeschlossen! Willkommen.', 'success')
             return redirect(url_for('calculation_new'))
     return render_template('setup.html')
@@ -150,8 +181,8 @@ def change_password():
             flash('Aktuelles Passwort ist falsch.', 'danger')
         elif new_pw != confirm_pw:
             flash('Neue Passwörter stimmen nicht überein.', 'danger')
-        elif len(new_pw) < 4:
-            flash('Passwort muss mindestens 4 Zeichen lang sein.', 'danger')
+        elif _password_error(new_pw):
+            flash(_password_error(new_pw), 'danger')
         else:
             current_user.password_hash = generate_password_hash(new_pw)
             db.session.commit()
@@ -389,7 +420,7 @@ def printers():
 
 
 @app.route('/printers/new', methods=['GET', 'POST'])
-@login_required
+@admin_required
 def printer_new():
     if request.method == 'POST':
         is_default = request.form.get('is_default') == 'on'
@@ -414,7 +445,7 @@ def printer_new():
 
 
 @app.route('/printers/<int:printer_id>/edit', methods=['GET', 'POST'])
-@login_required
+@admin_required
 def printer_edit(printer_id):
     p = PrinterProfile.query.get_or_404(printer_id)
     if request.method == 'POST':
@@ -438,7 +469,7 @@ def printer_edit(printer_id):
 
 
 @app.route('/printers/<int:printer_id>/delete', methods=['POST'])
-@login_required
+@admin_required
 def printer_delete(printer_id):
     p = PrinterProfile.query.get_or_404(printer_id)
     app.logger.info("Printer profile deleted: id=%s, name='%s'", p.id, p.name)
@@ -451,24 +482,34 @@ def printer_delete(printer_id):
 # ── Settings ─────────────────────────────────────────────────────────────
 
 @app.route('/settings', methods=['GET', 'POST'])
-@login_required
+@admin_required
 def settings_page():
     s = get_settings()
     if request.method == 'POST':
-        s.spoolman_url = request.form.get('spoolman_url', '').strip()
+        spoolman_url = request.form.get('spoolman_url', '').strip()
+        err = check_spoolman_url(spoolman_url) if spoolman_url else None
+        if err:
+            flash(f'Spoolman-URL nicht übernommen: {err}.', 'danger')
+        else:
+            s.spoolman_url = spoolman_url
+        ftp_host = request.form.get('ftp_host', '').strip()
+        err = check_host(ftp_host) if ftp_host else None
+        if err:
+            flash(f'Drucker-Adresse nicht übernommen: {err}.', 'danger')
+        else:
+            s.ftp_host = ftp_host
         s.default_markup = int(_float(request.form.get('default_markup'), 20))
         s.default_vat = _float(request.form.get('default_vat'), 19)
         s.currency = request.form.get('currency', '€').strip() or '€'
         s.default_prep_cost_per_hour = _float(request.form.get('default_prep_cost_per_hour'), 15)
         s.default_postprocessing_cost_per_hour = _float(
             request.form.get('default_postprocessing_cost_per_hour'), 15)
-        s.ftp_host = request.form.get('ftp_host', '').strip()
         s.ftp_access_code = request.form.get('ftp_access_code', '').strip()
         s.ftp_sync_enabled = request.form.get('ftp_sync_enabled') == 'on'
         if request.form.get('plan_section') == '1':
             _save_plan_settings(s, request.form)
         db.session.commit()
-        app.logger.info("Settings saved by user '%s'", current_user.username)
+        app.logger.info("Settings saved by user '%s'", log_safe(current_user.username))
         flash('Einstellungen gespeichert.', 'success')
         return redirect(url_for('settings_page'))
     from utils.worker import get_state, worker_alive
@@ -557,6 +598,143 @@ def _save_plan_settings(s, form):
     s.plan_timezone = tz
 
 
+# ── Import von Einstellungen: jeder Wert wird auf Typ und Wertebereich geprüft ──
+
+_INVALID = object()
+
+
+def _imp_str(limit, allow_empty=True):
+    def conv(v):
+        if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+            return _INVALID
+        v = str(v).strip()[:limit]
+        return v if v or allow_empty else _INVALID
+    return conv
+
+
+def _imp_float(minimum=None):
+    def conv(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+            return _INVALID
+        f = _float(v, None)
+        if f is None or f != f or f in (float('inf'), float('-inf')):
+            return _INVALID
+        return f if minimum is None else max(minimum, f)
+    return conv
+
+
+def _imp_bool(v):
+    return v if isinstance(v, bool) else _INVALID
+
+
+def _imp_choice(*options):
+    return lambda v: v if v in options else _INVALID
+
+
+def _imp_url(v):
+    v = _imp_str(256)(v)
+    return v if v is _INVALID or not v or check_spoolman_url(v) is None else _INVALID
+
+
+def _imp_host(v):
+    v = _imp_str(256)(v)
+    return v if v is _INVALID or not v or check_host(v) is None else _INVALID
+
+
+def _imp_timezone(v):
+    from zoneinfo import ZoneInfo
+    try:
+        ZoneInfo(str(v))
+        return str(v)
+    except Exception:
+        return _INVALID
+
+
+def _imp_absences(v):
+    if not isinstance(v, list):
+        return _INVALID
+    out = []
+    for a in v:
+        if not isinstance(a, dict):
+            continue
+        start, end = _hhmm(str(a.get('start') or ''), None), _hhmm(str(a.get('end') or ''), None)
+        days = sorted({int(d) for d in a.get('days') or [] if str(d).isdigit() and 0 <= int(d) < 7}) \
+            if isinstance(a.get('days'), list) else []
+        if not start or not end or start == end or not days:
+            continue
+        entry = {'name': str(a.get('name') or '').strip()[:40] or 'Abwesend', 'days': days,
+                 'start': start, 'end': end, 'no_change_before': bool(a.get('no_change_before'))}
+        from utils.plan_view import parse_local_dt
+        pf, pu = parse_local_dt(a.get('pause_from')), parse_local_dt(a.get('pause_until'))
+        if pu:
+            entry['pause_until'] = pu.strftime('%Y-%m-%dT%H:%M')
+            if pf:
+                entry['pause_from'] = pf.strftime('%Y-%m-%dT%H:%M')
+        out.append(entry)
+    return out
+
+
+def _imp_once_absences(v):
+    if not isinstance(v, list):
+        return _INVALID
+    from utils.plan_view import clean_once_absences, local_now
+    entries = [{**a, 'name': str(a.get('name') or '')} for a in v if isinstance(a, dict)]
+    return clean_once_absences(entries, local_now(get_settings()))
+
+
+IMPORT_SETTING_TYPES = {
+    'spoolman_url': _imp_url,
+    'default_markup': lambda v: v if v is _INVALID else int(v),
+    'default_vat': _imp_float(0),
+    'currency': _imp_str(10, allow_empty=False),
+    'default_prep_cost_per_hour': _imp_float(0),
+    'default_postprocessing_cost_per_hour': _imp_float(0),
+    'ftp_host': _imp_host,
+    'ftp_access_code': _imp_str(256),
+    'ftp_sync_enabled': _imp_bool,
+    'printer_serial': lambda v: v if v is _INVALID else v.upper(),
+    'mqtt_enabled': _imp_bool,
+    'plan_color_sure': _imp_float(0),
+    'plan_color_unsure': _imp_float(0),
+    'plan_mode': _imp_choice('wechsel', 'nacht'),
+    'plan_change_minutes': _imp_float(0),
+    'plan_change_value_minutes': _imp_float(1),
+    'plan_absences': _imp_absences,
+    'plan_absences_once': _imp_once_absences,
+    'plan_timezone': _imp_timezone,
+    'plan_ams_source': _imp_choice('auto', 'manuell'),
+}
+# Zweistufige Umwandlung: erst Grundtyp, dann ggf. Feinschliff (s. o. für Aufschlag/Seriennummer)
+_IMPORT_PRE = {'default_markup': _imp_float(0), 'printer_serial': _imp_str(64)}
+
+
+def _import_settings(s, sd):
+    """Einstellungen aus einer Export-Datei übernehmen. Rückgabe: Liste übersprungener Schlüssel."""
+    skipped = []
+    for key, conv in IMPORT_SETTING_TYPES.items():
+        if key not in sd:
+            continue
+        value = sd[key]
+        if key in _IMPORT_PRE:
+            value = _IMPORT_PRE[key](value)
+        value = _INVALID if value is _INVALID else conv(value)
+        if value is _INVALID:
+            skipped.append(key)
+            continue
+        setattr(s, key, value)
+    if (s.plan_color_unsure or 0) < (s.plan_color_sure or 0):
+        s.plan_color_unsure = s.plan_color_sure
+    return skipped
+
+
+def _clean_uuid(value):
+    """UUID aus Import/API nur übernehmen, wenn sie wirklich eine ist (sonst neue vergeben)."""
+    try:
+        return str(uuid.UUID(str(value))) if value else None
+    except ValueError:
+        return None
+
+
 # ── Admin ────────────────────────────────────────────────────────────────
 
 @app.route('/admin/users', methods=['GET', 'POST'])
@@ -567,6 +745,10 @@ def admin_users():
         password = request.form.get('password', '')
         if not username or not password:
             flash('Benutzername und Passwort erforderlich.', 'danger')
+        elif len(username) > 80:
+            flash('Benutzername ist zu lang (höchstens 80 Zeichen).', 'danger')
+        elif _password_error(password):
+            flash(_password_error(password), 'danger')
         elif User.query.filter_by(username=username).first():
             flash('Benutzername existiert bereits.', 'danger')
         else:
@@ -574,7 +756,7 @@ def admin_users():
                         password_hash=generate_password_hash(password))
             db.session.add(user)
             db.session.commit()
-            app.logger.info("Admin created user '%s'", username)
+            app.logger.info("Admin created user '%s'", log_safe(username))
             flash(f'Benutzer „{username}" erstellt.', 'success')
     users = User.query.order_by(User.created_at).all()
     return render_template('users.html', users=users)
@@ -589,7 +771,7 @@ def admin_user_delete(user_id):
     if user.id == current_user.id:
         flash('Du kannst dich nicht selbst löschen.', 'danger')
     else:
-        app.logger.info("Admin deleted user '%s'", user.username)
+        app.logger.info("Admin deleted user '%s'", log_safe(user.username))
         db.session.delete(user)
         db.session.commit()
         flash(f'Benutzer „{user.username}" gelöscht.', 'success')
@@ -608,18 +790,6 @@ def export_data():
     data = {
         'version': 1,
         'exported_at': datetime.now(timezone.utc).isoformat(),
-        'settings': {
-            'spoolman_url': s.spoolman_url,
-            'default_markup': s.default_markup,
-            'default_vat': s.default_vat,
-            'currency': s.currency,
-            'default_prep_cost_per_hour': s.default_prep_cost_per_hour,
-            'default_postprocessing_cost_per_hour': s.default_postprocessing_cost_per_hour,
-            'ftp_host': s.ftp_host,
-            'ftp_access_code': s.ftp_access_code,
-            'ftp_sync_enabled': s.ftp_sync_enabled,
-            **{k: getattr(s, k) for k in PLAN_SETTING_KEYS},
-        },
         'printer_profiles': [{
             'name': p.name,
             'is_default': p.is_default,
@@ -632,6 +802,9 @@ def export_data():
         } for p in profiles],
         'calculations': [_calc_to_dict(c) for c in calcs],
     }
+    if current_user.is_admin:
+        # Der FTP-Zugriffscode ist ein Geheimnis und wird nie exportiert.
+        data['settings'] = {k: getattr(s, k) for k in IMPORT_SETTING_TYPES if k != 'ftp_access_code'}
 
     buf = BytesIO()
     buf.write(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
@@ -663,50 +836,65 @@ def import_data():
         imported_profiles = 0
         imported_calcs = 0
 
+        if not isinstance(data, dict):
+            flash('Ungültiges Dateiformat.', 'danger')
+            return redirect(url_for('import_data'))
+
+        # Einstellungen und Druckerprofile gelten global – nur Admins dürfen sie importieren
+        wants_global = (request.form.get('import_settings') == 'on'
+                        or request.form.get('import_profiles') == 'on')
+        if wants_global and not current_user.is_admin:
+            flash('Einstellungen und Druckerprofile können nur Admins importieren.', 'warning')
+
         # Import settings
-        if 'settings' in data and request.form.get('import_settings') == 'on':
+        if (current_user.is_admin and isinstance(data.get('settings'), dict)
+                and request.form.get('import_settings') == 'on'):
             s = get_settings()
-            sd = data['settings']
-            for key in ['spoolman_url', 'default_markup', 'default_vat', 'currency',
-                        'default_prep_cost_per_hour', 'default_postprocessing_cost_per_hour',
-                        'ftp_host', 'ftp_access_code', 'ftp_sync_enabled'] + PLAN_SETTING_KEYS:
-                if key in sd:
-                    setattr(s, key, sd[key])
+            skipped = _import_settings(s, data['settings'])
             db.session.commit()
+            if skipped:
+                flash('Nicht übernommen (ungültig): ' + ', '.join(skipped), 'warning')
 
         # Import printer profiles
-        if 'printer_profiles' in data and request.form.get('import_profiles') == 'on':
+        if (current_user.is_admin and isinstance(data.get('printer_profiles'), list)
+                and request.form.get('import_profiles') == 'on'):
             for pd in data['printer_profiles']:
-                existing = PrinterProfile.query.filter_by(name=pd['name']).first()
+                if not isinstance(pd, dict) or not str(pd.get('name') or '').strip():
+                    continue
+                name = str(pd['name']).strip()[:120]
+                existing = PrinterProfile.query.filter_by(name=name).first()
                 if not existing:
                     p = PrinterProfile(
-                        name=pd['name'],
-                        is_default=pd.get('is_default', False),
-                        purchase_price=pd.get('purchase_price', 0),
-                        investment_return_years=pd.get('investment_return_years', 2),
-                        daily_usage_hours=pd.get('daily_usage_hours', 6),
-                        repair_cost_percent=pd.get('repair_cost_percent', 5),
-                        power_consumption=pd.get('power_consumption', 100),
-                        energy_cost_per_kwh=pd.get('energy_cost_per_kwh', 0.30),
+                        name=name,
+                        is_default=False,
+                        purchase_price=_float(pd.get('purchase_price'), 0),
+                        investment_return_years=_float(pd.get('investment_return_years'), 2),
+                        daily_usage_hours=_float(pd.get('daily_usage_hours'), 6),
+                        repair_cost_percent=_float(pd.get('repair_cost_percent'), 5),
+                        power_consumption=_float(pd.get('power_consumption'), 100),
+                        energy_cost_per_kwh=_float(pd.get('energy_cost_per_kwh'), 0.30),
                     )
                     db.session.add(p)
                     imported_profiles += 1
             db.session.commit()
 
         # Import calculations
-        if 'calculations' in data and request.form.get('import_calcs') == 'on':
+        if isinstance(data.get('calculations'), list) and request.form.get('import_calcs') == 'on':
             for cd in data['calculations']:
-                existing = Calculation.query.filter_by(uuid=cd.get('uuid')).first()
+                if not isinstance(cd, dict):
+                    continue
+                cd_uuid = _clean_uuid(cd.get('uuid'))
+                existing = Calculation.query.filter_by(uuid=cd_uuid).first() if cd_uuid else None
                 if not existing:
                     calc = Calculation(user_id=current_user.id)
-                    calc.uuid = cd.get('uuid') or str(uuid.uuid4())
+                    calc.uuid = cd_uuid or str(uuid.uuid4())
                     _apply_calc_json(calc, cd)
                     db.session.add(calc)
                     imported_calcs += 1
             db.session.commit()
 
         app.logger.info("User '%s' imported: %d profiles, %d calculations",
-                        current_user.username, imported_profiles, imported_calcs)
+                        log_safe(current_user.username), imported_profiles, imported_calcs)
         flash(f'{imported_profiles} Druckerprofile und {imported_calcs} Kalkulationen importiert.', 'success')
         return redirect(url_for('calculations'))
 
@@ -726,8 +914,13 @@ def api_calculations_list():
 @login_required
 def api_calculations_create():
     data = request.get_json(force=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Ungültige Daten'}), 400
+    calc_uuid = _clean_uuid(data.get('uuid'))
+    if calc_uuid and Calculation.query.filter_by(uuid=calc_uuid).first():
+        return jsonify({'error': 'UUID existiert bereits'}), 409
     calc = Calculation(user_id=current_user.id)
-    calc.uuid = data.get('uuid') or str(uuid.uuid4())
+    calc.uuid = calc_uuid or str(uuid.uuid4())
     _apply_calc_json(calc, data)
     db.session.add(calc)
     db.session.commit()
@@ -741,6 +934,8 @@ def api_calculations_update(calc_uuid):
     calc = Calculation.query.filter_by(
         uuid=calc_uuid, user_id=current_user.id).first_or_404()
     data = request.get_json(force=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Ungültige Daten'}), 400
     _apply_calc_json(calc, data)
     db.session.commit()
     app.logger.info("API: Calculation updated uuid=%s", calc_uuid)
@@ -800,20 +995,24 @@ def api_spoolman_spools():
         return jsonify(spools)
     except Exception as e:
         app.logger.error("Spoolman request failed: %s", e)
-        return jsonify({'error': f'Spoolman nicht erreichbar: {e}'}), 502
+        return jsonify({'error': f'Spoolman nicht erreichbar: {describe_request_error(e)}'}), 502
 
 
 @app.route('/api/spoolman/test')
-@login_required
+@admin_required
 def api_spoolman_test():
     url = request.args.get('url', '').strip()
     if not url:
         return jsonify({'error': 'URL fehlt'}), 400
+    err = check_spoolman_url(url)
+    if err:
+        return jsonify({'error': err}), 400
     try:
         spools = get_spools(url)
         return jsonify({'status': 'ok', 'count': len(spools)})
     except Exception as e:
-        return jsonify({'error': str(e)}), 502
+        app.logger.warning("Spoolman test failed for %s: %s", log_safe(url, 200), e)
+        return jsonify({'error': describe_request_error(e)}), 502
 
 
 @app.route('/api/parse-file', methods=['POST'])
@@ -826,11 +1025,11 @@ def api_parse_file():
         return jsonify({'error': 'Keine Datei ausgewählt'}), 400
     try:
         result = parse_file(f)
-        app.logger.info("Parsed uploaded file '%s'", f.filename)
+        app.logger.info("Parsed uploaded file '%s'", log_safe(f.filename, 200))
         return jsonify(result)
     except Exception as e:
-        app.logger.error("Failed to parse uploaded file '%s': %s", f.filename, e)
-        return jsonify({'error': str(e)}), 500
+        app.logger.error("Failed to parse uploaded file '%s': %s", log_safe(f.filename, 200), e)
+        return jsonify({'error': 'Datei konnte nicht gelesen werden.'}), 500
 
 
 # ── Printer Files ────────────────────────────────────────────────────────
@@ -846,22 +1045,25 @@ def printer_files():
 # ── FTP API ──────────────────────────────────────────────────────────────
 
 @app.route('/api/ftp/test')
-@login_required
+@admin_required
 def api_ftp_test():
     host = request.args.get('host', '').strip()
     code = request.args.get('code', '').strip()
     if not host or not code:
         return jsonify({'error': 'Host und Zugriffscode erforderlich'}), 400
+    err = check_host(host)
+    if err:
+        return jsonify({'error': err}), 400
     try:
         from utils.ftp_sync import connect_to_printer, list_printer_files
         ftp = connect_to_printer(host, code)
         files = list_printer_files(ftp)
         ftp.quit()
-        app.logger.info("FTP test successful: %s, %d files found", host, len(files))
+        app.logger.info("FTP test successful: %s, %d files found", log_safe(host), len(files))
         return jsonify({'status': 'ok', 'file_count': len(files)})
     except Exception as e:
-        app.logger.error("FTP test failed for host %s: %s", host, e)
-        return jsonify({'error': str(e)}), 502
+        app.logger.error("FTP test failed for host %s: %s", log_safe(host), e)
+        return jsonify({'error': describe_ftp_error(e)}), 502
 
 
 @app.route('/api/ftp/sync', methods=['POST'])
@@ -1066,12 +1268,14 @@ def _save_calculation(calc, form):
     is_new = calc is None
     if is_new:
         calc = Calculation(user_id=current_user.id)
-        form_uuid = form.get('uuid', '').strip()
-        calc.uuid = form_uuid if form_uuid and form_uuid != 'None' else str(uuid.uuid4())
+        form_uuid = _clean_uuid(form.get('uuid', '').strip())
+        if form_uuid and Calculation.query.filter_by(uuid=form_uuid).first():
+            form_uuid = None
+        calc.uuid = form_uuid or str(uuid.uuid4())
         db.session.add(calc)
         # Link to printer file if coming from printer files
         pf_id = form.get('printer_file_id')
-        if pf_id:
+        if pf_id and pf_id.isdigit():
             pf = PrinterFile.query.get(int(pf_id))
             if pf:
                 pf.processed = True
@@ -1080,19 +1284,19 @@ def _save_calculation(calc, form):
         if project_id and project_id.isdigit() and db.session.get(PlanProject, int(project_id)):
             calc.plan_project_id = int(project_id)
 
-    calc.job_name = form.get('job_name', '').strip()
-    calc.printer_profile_id = form.get('printer_profile_id') or None
+    calc.job_name = _text(form.get('job_name'), 200)
+    calc.printer_profile_id = _profile_id(form.get('printer_profile_id'))
     calc.printing_time_hours = int(_float(form.get('printing_time_hours'), 0))
     calc.printing_time_minutes = int(_float(form.get('printing_time_minutes'), 0))
     calc.filament_weight_grams = _float(form.get('filament_weight_grams'), 0)
-    calc.preview_image = form.get('preview_image') or None
+    calc.preview_image = clean_image(form.get('preview_image'))
     try:
-        calc.preview_images = json.loads(form.get('preview_images_json', '[]'))
+        calc.preview_images = clean_images(json.loads(form.get('preview_images_json', '[]')))
     except (json.JSONDecodeError, TypeError):
         calc.preview_images = []
 
-    calc.filament_type = form.get('filament_type', 'PLA')
-    calc.filament_name = form.get('filament_name', '').strip()
+    calc.filament_type = _text(form.get('filament_type'), 50) or 'PLA'
+    calc.filament_name = _text(form.get('filament_name'), 200)
     calc.spool_price = _float(form.get('spool_price'), 0)
     calc.spool_weight = _float(form.get('spool_weight'), 1000)
     calc.markup_percent = _float(form.get('markup_percent'), 0)
@@ -1114,19 +1318,19 @@ def _save_calculation(calc, form):
     calc.machine_repair_percent = _float(form.get('machine_repair_percent'), 5)
 
     try:
-        calc.filaments = json.loads(form.get('filaments_json', '[]'))
+        calc.filaments = clean_filaments(json.loads(form.get('filaments_json', '[]')))
     except (json.JSONDecodeError, TypeError):
         calc.filaments = []
 
     try:
-        calc.other_costs = json.loads(form.get('other_costs_json', '[]'))
+        calc.other_costs = clean_other_costs(json.loads(form.get('other_costs_json', '[]')))
     except (json.JSONDecodeError, TypeError):
         calc.other_costs = []
 
     calc.vat_percent = _float(form.get('vat_percent'), 19)
 
     override_val = form.get('final_price_override', '').strip()
-    calc.final_price_override = float(override_val) if override_val else None
+    calc.final_price_override = _float(override_val, None) if override_val else None
 
     _recalculate(calc)
     calc.updated_at = datetime.now(timezone.utc)
@@ -1134,7 +1338,7 @@ def _save_calculation(calc, form):
 
     # Link printer file after we have calc.id
     pf_id = form.get('printer_file_id')
-    if pf_id and is_new:
+    if pf_id and pf_id.isdigit() and is_new:
         pf = PrinterFile.query.get(int(pf_id))
         if pf:
             pf.processed = True
@@ -1144,16 +1348,29 @@ def _save_calculation(calc, form):
     return calc
 
 
+def _profile_id(value):
+    """Druckerprofil-ID aus Formular/JSON – nur wenn das Profil existiert."""
+    try:
+        pid = int(value)
+    except (TypeError, ValueError):
+        return None
+    return pid if db.session.get(PrinterProfile, pid) else None
+
+
 def _apply_calc_json(calc, data):
-    calc.job_name = data.get('job_name', '')
-    calc.printer_profile_id = data.get('printer_profile_id') or None
+    calc.job_name = _text(data.get('job_name'), 200)
+    calc.printer_profile_id = _profile_id(data.get('printer_profile_id'))
     calc.printing_time_hours = int(_float(data.get('printing_time_hours'), 0))
     calc.printing_time_minutes = int(_float(data.get('printing_time_minutes'), 0))
     calc.filament_weight_grams = _float(data.get('filament_weight_grams'), 0)
-    calc.preview_image = data.get('preview_image')
+    calc.preview_image = clean_image(data.get('preview_image'))
+    if 'preview_images' in data:
+        calc.preview_images = clean_images(data.get('preview_images'))
+    if 'filaments' in data:
+        calc.filaments = clean_filaments(data.get('filaments'))
 
-    calc.filament_type = data.get('filament_type', 'PLA')
-    calc.filament_name = data.get('filament_name', '')
+    calc.filament_type = _text(data.get('filament_type'), 50) or 'PLA'
+    calc.filament_name = _text(data.get('filament_name'), 200)
     calc.spool_price = _float(data.get('spool_price'), 0)
     calc.spool_weight = _float(data.get('spool_weight'), 1000)
     calc.markup_percent = _float(data.get('markup_percent'), 0)
@@ -1174,9 +1391,10 @@ def _apply_calc_json(calc, data):
     calc.machine_daily_hours = _float(data.get('machine_daily_hours'), 6)
     calc.machine_repair_percent = _float(data.get('machine_repair_percent'), 5)
 
-    calc.other_costs = data.get('other_costs', [])
+    calc.other_costs = clean_other_costs(data.get('other_costs', []))
     calc.vat_percent = _float(data.get('vat_percent'), 19)
-    calc.final_price_override = data.get('final_price_override')
+    override = data.get('final_price_override')
+    calc.final_price_override = None if override in (None, '') or isinstance(override, bool) else _float(override, None)
 
     _recalculate(calc)
     calc.updated_at = datetime.now(timezone.utc)

@@ -4,7 +4,7 @@
 <div class="row justify-content-center">
     <div class="col-md-6">
         <h3 class="mb-4"><i class="bi bi-upload"></i> Daten importieren</h3>
-        <form method="post" enctype="multipart/form-data">
+        <form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <div class="card shadow-sm mb-4">
                 <div class="card-body">
                     <div class="mb-3">
@@ -12,6 +12,7 @@
                         <input type="file" class="form-control" id="file" name="file" accept=".json" required>
                     </div>
                     <h6 class="mb-3">Was soll importiert werden?</h6>
+                    {% if current_user.is_admin %}
                     <div class="form-check mb-2">
                         <input class="form-check-input" type="checkbox" id="import_settings" name="import_settings" checked>
                         <label class="form-check-label" for="import_settings">Einstellungen</label>
@@ -20,6 +21,7 @@
                         <input class="form-check-input" type="checkbox" id="import_profiles" name="import_profiles" checked>
                         <label class="form-check-label" for="import_profiles">Druckerprofile</label>
                     </div>
+                    {% endif %}
                     <div class="form-check mb-2">
                         <input class="form-check-input" type="checkbox" id="import_calcs" name="import_calcs" checked>
                         <label class="form-check-label" for="import_calcs">Kalkulationen</label>
@@ -33,7 +35,7 @@
                 <button type="submit" class="btn btn-primary">
                     <i class="bi bi-upload"></i> Importieren
                 </button>
-                <a href="{{ url_for('settings_page') }}" class="btn btn-outline-secondary">Abbrechen</a>
+                <a href="{{ url_for('settings_page') if current_user.is_admin else url_for('calculations') }}" class="btn btn-outline-secondary">Abbrechen</a>
             </div>
         </form>
     </div>

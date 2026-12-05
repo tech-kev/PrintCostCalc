@@ -23,6 +23,39 @@ def parse_file(file_storage):
 # Grenzen gegen Speicherspitzen: große Projekte enthalten G-Code mit Hunderten MB.
 GCODE_HEAD_BYTES = 512 * 1024      # Kopf mit "; total estimated time" usw.
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
+# Schutz vor ZIP-Bomben: Die Größe im ZIP-Verzeichnis begrenzt, wie viel zipfile tatsächlich entpackt.
+MAX_PREVIEW_BYTES = 2 * 1024 * 1024     # ein Plate-Vorschaubild (üblich: 20–300 KB)
+MAX_PREVIEW_TOTAL = 64 * 1024 * 1024    # alle Vorschaubilder einer Datei zusammen
+MAX_PREVIEWS = 64
+
+
+class _PreviewBudget:
+    """Liest Vorschaubilder nur, solange Einzel- und Gesamtgröße im Rahmen bleiben."""
+
+    def __init__(self, zf):
+        self.zf = zf
+        self.used = 0
+        self.count = 0
+
+    def read(self, name):
+        try:
+            size = self.zf.getinfo(name).file_size
+        except KeyError:
+            return None
+        if (size > MAX_PREVIEW_BYTES or self.used + size > MAX_PREVIEW_TOTAL
+                or self.count >= MAX_PREVIEWS):
+            logger.warning("Vorschaubild %s übersprungen (%d Bytes, Grenze erreicht)", name, size)
+            return None
+        self.used += size
+        self.count += 1
+        return self.zf.read(name)
+
+
+def _read_config(zf, name):
+    """Konfigurationsdatei komplett lesen – nur bis MAX_CONFIG_BYTES."""
+    if zf.getinfo(name).file_size > MAX_CONFIG_BYTES:
+        raise ValueError(f'{name} ist zu groß')
+    return zf.read(name)
 
 
 def _read_head(zf, name, limit):
@@ -51,7 +84,7 @@ def _parse_3mf(data):
     # Parse slice_info.config first to know which plates were sliced
     if 'Metadata/slice_info.config' in zf.namelist():
         try:
-            content = zf.read('Metadata/slice_info.config').decode('utf-8', errors='replace')
+            content = _read_config(zf, 'Metadata/slice_info.config').decode('utf-8', errors='replace')
             _extract_bambu_xml(content, result)
         except Exception:
             pass
@@ -84,8 +117,11 @@ def _parse_3mf(data):
                 if name.startswith('Metadata/') and name.lower().endswith('.png'):
                     plate_pngs = [name]
                     break
+        budget = _PreviewBudget(zf)
         for png in plate_pngs:
-            img_data = zf.read(png)
+            img_data = budget.read(png)
+            if img_data is None:
+                continue
             b64 = base64.b64encode(img_data).decode('ascii')
             result['preview_images'].append(b64)
         if result['preview_images']:
@@ -183,8 +219,9 @@ def extract_plates(zf):
     names = set(zf.namelist())
     if 'Metadata/slice_info.config' not in names:
         return []
-    raw = zf.read('Metadata/slice_info.config')
+    raw = _read_config(zf, 'Metadata/slice_info.config')
     root = ET.fromstring(raw)
+    budget = _PreviewBudget(zf)
     plates = []
     for pos, plate in enumerate(root.findall('plate'), start=1):
         meta = {m.get('key'): m.get('value') for m in plate.findall('metadata')}
@@ -218,8 +255,9 @@ def extract_plates(zf):
             })
         preview = None
         png = f'Metadata/plate_{index}.png'
-        if png in names:
-            preview = base64.b64encode(zf.read(png)).decode('ascii')
+        data = budget.read(png) if png in names else None
+        if data is not None:
+            preview = base64.b64encode(data).decode('ascii')
         if not weight:
             weight = round(sum(f['used_g'] for f in filaments), 2)
         plates.append({
@@ -280,7 +318,8 @@ def _extract_metadata(content, result):
         # BambuStudio GCode: ; model printing time: 9h 12m 34s
         (r';\s*model printing time:\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?', 'hms'),
         # PrusaSlicer: ; estimated printing time (normal mode) = 1h 23m 45s
-        (r'estimated printing time.*?=\s*(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?', 'dhms'),
+        # (begrenzt statt ".*?": sonst quadratische Laufzeit bei präparierten Dateien)
+        (r'estimated printing time[^\n=]{0,80}=\s*(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?', 'dhms'),
         # Generic: TIME: <seconds>
         (r';\s*TIME:\s*(\d+)', 'seconds'),
         # Config key=value: printing_time = <seconds>
@@ -337,6 +376,33 @@ def _extract_metadata(content, result):
                 break
 
 
+_THUMB_BEGIN = re.compile(r'.*;\s*thumbnail(?:\s+begin)?\s+\d+\s+\d+\s*$', re.IGNORECASE)
+_THUMB_END = re.compile(r'\s*thumbnail end', re.IGNORECASE)
+_PNG_BEGIN = re.compile(r'.*;\s*png begin\s*$', re.IGNORECASE)
+_PNG_END = re.compile(r'\s*png end', re.IGNORECASE)
+
+
+def _last_comment_block(lines, begin_re, end_re):
+    """Letzter Block aus Kommentarzeilen zwischen Start- und Endzeile (eine Zeile pro Durchlauf).
+
+    Ersetzt einen regulären Ausdruck mit verschachtelter Wiederholung, der bei präparierten
+    Dateien (viele Startzeilen ohne Ende) quadratisch lange lief.
+    """
+    last, current = None, None
+    for line in lines:
+        if current is not None:
+            if line.startswith(';') and end_re.match(line, 1):
+                last, current = current, None
+                continue
+            if line.startswith(';'):
+                current.append(line)
+                continue
+            current = None
+        if begin_re.match(line):
+            current = []
+    return last
+
+
 def _parse_gcode(content):
     result = {
         'printing_time_hours': None,
@@ -347,33 +413,16 @@ def _parse_gcode(content):
         'plates': [],
     }
 
-    # Extract thumbnail if present
-    try:
-        # Standard format: ; thumbnail begin WxH ...
-        thumb_pattern = r';\s*thumbnail(?:\s+begin)?\s+\d+\s+\d+\s*\n((?:;[^\n]*\n)*?);\s*thumbnail end'
-        thumb_matches = re.findall(thumb_pattern, content, re.IGNORECASE)
-        if thumb_matches:
-            raw = thumb_matches[-1]
-            b64_data = ''.join(
-                line.lstrip('; \t') for line in raw.strip().split('\n')
-            )
-            base64.b64decode(b64_data)
-            result['preview_image_base64'] = b64_data
-    except Exception:
-        pass
-
-    # Bambu Studio format: ; png begin ... ; png end
-    if not result['preview_image_base64']:
+    lines = content.split('\n')
+    # Standard format: ; thumbnail begin WxH ..., danach Bambu Studio: ; png begin ... ; png end
+    for begin, end in ((_THUMB_BEGIN, _THUMB_END), (_PNG_BEGIN, _PNG_END)):
         try:
-            png_pattern = r';\s*png begin\s*\n((?:;[^\n]*\n)*?);\s*png end'
-            png_matches = re.findall(png_pattern, content, re.IGNORECASE)
-            if png_matches:
-                raw = png_matches[-1]
-                b64_data = ''.join(
-                    line.lstrip('; \t') for line in raw.strip().split('\n')
-                )
+            block = _last_comment_block(lines, begin, end)
+            if block is not None:
+                b64_data = ''.join(line.lstrip('; \t') for line in block)
                 base64.b64decode(b64_data)
                 result['preview_image_base64'] = b64_data
+                break
         except Exception:
             pass
 

@@ -49,7 +49,18 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function val(el) { return parseFloat(el.value) || 0; }
     function fmt(n) { return n.toFixed(2).replace('.', ','); }
-    function escAttr(s) { return (s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+    function escAttr(s) {
+        return String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    // Zahl für value-Attribute: alles, was keine endliche Zahl ist, wird zum Ersatzwert
+    function num(v, fallback) { var n = parseFloat(v); return isFinite(n) ? n : fallback; }
+    function statusText(cls, text) {
+        var span = document.createElement('span');
+        span.className = cls;
+        span.textContent = text;
+        fileStatus.replaceChildren(span);
+    }
 
     // ── Dynamic Filaments ─────────────────────────────────────────────
     var filamentsList = document.getElementById('filamentsList');
@@ -133,15 +144,15 @@ document.addEventListener('DOMContentLoaded', function () {
             '</div>' +
             '<div class="col-auto" style="width:100px">' +
             '<label class="form-label small mb-0">Gramm</label>' +
-            '<input type="number" class="form-control form-control-sm fil-grams" step="0.01" min="0" value="' + (data.grams_used || 0) + '">' +
+            '<input type="number" class="form-control form-control-sm fil-grams" step="0.01" min="0" value="' + num(data.grams_used, 0) + '">' +
             '</div>' +
             '<div class="col-auto" style="width:90px">' +
             '<label class="form-label small mb-0">Preis</label>' +
-            '<input type="number" class="form-control form-control-sm fil-price" step="0.01" min="0" value="' + (data.spool_price || 0) + '">' +
+            '<input type="number" class="form-control form-control-sm fil-price" step="0.01" min="0" value="' + num(data.spool_price, 0) + '">' +
             '</div>' +
             '<div class="col-auto" style="width:90px">' +
             '<label class="form-label small mb-0">Spule (g)</label>' +
-            '<input type="number" class="form-control form-control-sm fil-weight" step="1" min="1" value="' + (data.spool_weight || 1000) + '">' +
+            '<input type="number" class="form-control form-control-sm fil-weight" step="1" min="1" value="' + (num(data.spool_weight, 0) || 1000) + '">' +
             '</div>';
         if (hasSpoolman) {
             html += '<div class="col-auto d-flex align-items-end">' +
@@ -426,7 +437,7 @@ document.addEventListener('DOMContentLoaded', function () {
         fetch('/api/parse-file', { method: 'POST', body: fd })
             .then(function (r) { return r.json(); })
             .then(function (data) {
-                if (data.error) { fileStatus.innerHTML = '<span class="text-danger">' + data.error + '</span>'; return; }
+                if (data.error) { statusText('text-danger', data.error); return; }
                 fileStatus.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> Analysiert.</span>';
                 if (data.printing_time_hours != null) printHours.value = data.printing_time_hours;
                 if (data.printing_time_minutes != null) printMinutes.value = data.printing_time_minutes;
@@ -461,7 +472,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
                 calculate();
             })
-            .catch(function (err) { fileStatus.innerHTML = '<span class="text-danger">Fehler: ' + (err.message || err) + '</span>'; console.error('File upload error:', err); });
+            .catch(function (err) { statusText('text-danger', 'Fehler: ' + (err.message || err)); console.error('File upload error:', err); });
     });
 
     // ── Dynamic "Other Costs" ────────────────────────────────────────
@@ -473,8 +484,8 @@ document.addEventListener('DOMContentLoaded', function () {
         var row = document.createElement('div');
         row.className = 'other-cost-row';
         row.innerHTML =
-            '<input type="text" class="form-control other-cost-name" placeholder="Bezeichnung" value="' + (name || '') + '">' +
-            '<input type="number" class="form-control other-cost-value calc-input" placeholder="Kosten" step="0.01" min="0" value="' + (cost || '') + '">' +
+            '<input type="text" class="form-control other-cost-name" placeholder="Bezeichnung" value="' + escAttr(name || '') + '">' +
+            '<input type="number" class="form-control other-cost-value calc-input" placeholder="Kosten" step="0.01" min="0" value="' + (cost === '' || cost === undefined || cost === null ? '' : num(cost, '')) + '">' +
             '<button type="button" class="btn btn-sm btn-outline-danger remove-other-cost"><i class="bi bi-x-lg"></i></button>';
         otherCostsList.appendChild(row);
         row.querySelector('.remove-other-cost').addEventListener('click', function () { row.remove(); updateOtherCostsJson(); calculate(); });

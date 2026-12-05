@@ -10,7 +10,7 @@
         <div class="card shadow-sm">
             <div class="card-body p-4">
                 <h5 class="card-title mb-3">Anmelden</h5>
-                <form method="post">
+                <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="mb-3">
                         <label for="username" class="form-label">Benutzername</label>
                         <input type="text" class="form-control" id="username" name="username"

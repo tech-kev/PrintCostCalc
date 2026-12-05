@@ -4,7 +4,7 @@
 <h3 class="mb-4">{{ 'Kalkulation bearbeiten' if edit else 'Neue Kalkulation' }}</h3>
 
 <form method="post" id="calcForm" {{ 'data-edit="true"' if edit else '' }}
-      action="{{ url_for('calculation_edit', calc_id=calculation.id) if edit and calculation.id else url_for('calculation_new') }}">
+      action="{{ url_for('calculation_edit', calc_id=calculation.id) if edit and calculation.id else url_for('calculation_new') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="uuid" id="calcUuid"
            value="{{ calculation.uuid if calculation else '' }}">
     <input type="hidden" name="preview_image" id="previewImageField"
@@ -412,19 +412,19 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
     var printerProfilesMap = {};
     {% for p in printers %}
-    printerProfilesMap[{{ p.id }}] = {
-        power_consumption: {{ p.power_consumption }},
-        energy_cost_per_kwh: {{ p.energy_cost_per_kwh }},
-        purchase_price: {{ p.purchase_price }},
-        investment_return_years: {{ p.investment_return_years }},
-        daily_usage_hours: {{ p.daily_usage_hours }},
-        repair_cost_percent: {{ p.repair_cost_percent }}
-    };
+    printerProfilesMap[{{ p.id|int }}] = {{ {
+        'power_consumption': p.power_consumption|float,
+        'energy_cost_per_kwh': p.energy_cost_per_kwh|float,
+        'purchase_price': p.purchase_price|float,
+        'investment_return_years': p.investment_return_years|float,
+        'daily_usage_hours': p.daily_usage_hours|float,
+        'repair_cost_percent': p.repair_cost_percent|float
+    }|tojson }};
     {% endfor %}
-    var CURRENCY = '{{ settings.currency }}';
+    var CURRENCY = {{ settings.currency|tojson }};
 </script>
 <script src="{{ url_for('static', filename='js/calculator.js') }}"></script>
 <script src="{{ url_for('static', filename='js/spoolman.js') }}"></script>

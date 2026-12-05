@@ -3,7 +3,31 @@
 <html lang="de" data-bs-theme="light">
 <head>
     <meta charset="UTF-8">
-    <script>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <script nonce="{{ csp_nonce() }}">
+        // CSRF-Schutz: eigene fetch()-Anfragen mit Seiteneffekt (POST/PUT/PATCH/DELETE) tragen das Token im Header
+        (function () {
+            var token = document.querySelector('meta[name="csrf-token"]').content;
+            var origFetch = window.fetch;
+            if (!origFetch) return;
+            window.fetch = function (input, init) {
+                init = init || {};
+                var isReq = typeof Request !== 'undefined' && input instanceof Request;
+                var method = (init.method || (isReq ? input.method : 'GET')).toUpperCase();
+                var url = new URL(isReq ? input.url : String(input), location.href);
+                if (!/^(GET|HEAD|OPTIONS|TRACE)$/.test(method) && url.origin === location.origin) {
+                    var headers = new Headers(init.headers || (isReq ? input.headers : undefined));
+                    if (!headers.has('X-CSRFToken')) headers.set('X-CSRFToken', token);
+                    init = Object.assign({}, init, { headers: headers });
+                }
+                return origFetch.call(this, input, init);
+            };
+            // Sicherheitsabfragen an Formularen (statt Inline-onsubmit, das die CSP blockiert)
+            document.addEventListener('submit', function (e) {
+                var msg = e.target.getAttribute && e.target.getAttribute('data-confirm');
+                if (msg && !window.confirm(msg)) e.preventDefault();
+            });
+        })();
         // Theme vor dem ersten Rendern setzen, damit nichts aufblitzt (Hell/Dunkel/System, pro Gerät)
         (function () {
             var pref = 'auto';
@@ -68,11 +92,13 @@
                             <i class="bi bi-kanban"></i> Druckplanung
                         </a>
                     </li>
+                    {% if current_user.is_admin %}
                     <li class="nav-item">
                         <a class="nav-link" href="{{ url_for('settings_page') }}">
                             <i class="bi bi-gear"></i> Einstellungen
                         </a>
                     </li>
+                    {% endif %}
                 </ul>
                 <ul class="navbar-nav align-items-xxl-center">
                     <li class="nav-item me-xxl-2 my-2 my-xxl-0">
@@ -96,11 +122,24 @@
                                 </a>
                             </li>
                             {% endif %}
+                            <li>
+                                <a class="dropdown-item" href="{{ url_for('export_data') }}">
+                                    <i class="bi bi-download"></i> Daten exportieren
+                                </a>
+                            </li>
+                            <li>
+                                <a class="dropdown-item" href="{{ url_for('import_data') }}">
+                                    <i class="bi bi-upload"></i> Daten importieren
+                                </a>
+                            </li>
                             <li><hr class="dropdown-divider"></li>
                             <li>
-                                <a class="dropdown-item" href="{{ url_for('logout') }}">
-                                    <i class="bi bi-box-arrow-right"></i> Abmelden
-                                </a>
+                                <form method="post" action="{{ url_for('logout') }}" class="m-0">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="dropdown-item">
+                                        <i class="bi bi-box-arrow-right"></i> Abmelden
+                                    </button>
+                                </form>
                             </li>
                         </ul>
                     </li>
@@ -132,7 +171,7 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
     {% block scripts %}{% endblock %}
-    <script>
+    <script nonce="{{ csp_nonce() }}">
         // Register Service Worker
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('/sw.js', {scope: '/'})

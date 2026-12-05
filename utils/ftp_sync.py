@@ -16,7 +16,13 @@ logger = logging.getLogger(__name__)
 
 
 class BambuFTP(FTP_TLS):
-    """Implicit FTPS client for Bambu Lab printers (port 990, TLS session reuse)."""
+    """Implicit FTPS client for Bambu Lab printers (port 990, TLS session reuse).
+
+    Sicherheitshinweis: Bambu-Drucker nutzen ein selbstsigniertes Zertifikat ohne passenden
+    Hostnamen, deshalb wird das Zertifikat nicht geprüft (CERT_NONE). Die Verbindung ist
+    verschlüsselt, aber nicht gegen einen Angreifer im selben Netz (MITM) geschützt. Der Drucker
+    sollte daher in einem vertrauenswürdigen LAN/VLAN hängen. Siehe README, Abschnitt Sicherheit.
+    """
 
     def connect(self, host, port=990, timeout=10):
         self.host = host
@@ -43,6 +49,10 @@ class BambuFTP(FTP_TLS):
 
 def connect_to_printer(host, access_code):
     """Establish FTP connection to Bambu printer."""
+    from utils.security import UnsafeTarget, check_host
+    err = check_host(host)
+    if err:
+        raise UnsafeTarget(err)
     logger.debug("Connecting to printer at %s:990", host)
     ftp = BambuFTP()
     ftp.connect(host, port=990)

@@ -1,8 +1,71 @@
+import math
+import re
+
+
 def _float(val, default=0):
     try:
-        return float(val)
-    except (TypeError, ValueError):
+        f = float(val)
+    except (TypeError, ValueError, OverflowError):
         return default
+    # NaN/Unendlich würden Berechnung, Anzeige und PDF zerlegen
+    return f if math.isfinite(f) else default
+
+
+def _text(val, limit=200, default=''):
+    """Freitext aus Formular/JSON: nur Zeichenketten oder Zahlen, gekürzt."""
+    if val is None or isinstance(val, (bool, dict, list)):
+        return default
+    return str(val).strip()[:limit]
+
+
+_B64_RE = re.compile(r'^[A-Za-z0-9+/=\s]*$')
+
+
+def clean_images(images, limit=64):
+    """Vorschaubilder (Base64) – alles andere fällt weg."""
+    if not isinstance(images, list):
+        return []
+    return [i for i in images if isinstance(i, str) and i and _B64_RE.match(i)][:limit]
+
+
+def clean_image(image):
+    return image if isinstance(image, str) and image and _B64_RE.match(image) else None
+
+
+def clean_other_costs(items):
+    """Sonstige Kosten: [{name, cost}] mit Text und Zahl."""
+    if not isinstance(items, list):
+        return []
+    return [{'name': _text(i.get('name'), 200), 'cost': _float(i.get('cost'), 0)}
+            for i in items[:100] if isinstance(i, dict)]
+
+
+_FIL_NUMBERS = ('spool_price', 'spool_weight', 'grams_used', 'cost')
+
+
+def clean_filaments(items):
+    """Filamentzeilen: Zahlenfelder als Zahl, übrige Felder nur einfache Werte (Text gekürzt)."""
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items[:64]:
+        if not isinstance(item, dict):
+            continue
+        fil = {}
+        for key, value in list(item.items())[:40]:
+            key = _text(key, 40)
+            if not key:
+                continue
+            if key in _FIL_NUMBERS:
+                fil[key] = _float(value, 0)
+            elif isinstance(value, (bool, int)) or value is None:
+                fil[key] = value
+            elif isinstance(value, float):
+                fil[key] = _float(value, 0)
+            elif isinstance(value, str):
+                fil[key] = value.strip()[:200]
+        out.append(fil)
+    return out
 
 
 def _recalculate(calc):

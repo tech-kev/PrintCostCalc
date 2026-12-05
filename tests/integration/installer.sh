@@ -119,16 +119,22 @@ wait_services() {
 
 services_active() { cx systemctl is-active --quiet printcostcalc && cx systemctl is-active --quiet printsync; }
 
+csrf_token() {   # CSRF-Token der Sitzung (leer bei alten Versionen ohne CSRF-Schutz)
+    cx curl -s -L -b /root/jar -c /root/jar http://127.0.0.1:5002/login \
+        | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p' | head -1
+}
+
 curl_code() {   # curl_code <path> [args]  (Cookie-Jar im Container)
-    local p="$1"; shift
-    cx curl -s -o /dev/null -w '%{http_code}' -b /root/jar -c /root/jar "$@" "http://127.0.0.1:5002$p"
+    local p="$1" token; shift
+    token="$(csrf_token)"
+    cx curl -s -o /dev/null -w '%{http_code}' -b /root/jar -c /root/jar -H "X-CSRFToken: ${token}" "$@" "http://127.0.0.1:5002$p"
 }
 
 app_reachable() { [[ "$(curl_code /login)" == 200 || "$(curl_code /login)" == 302 ]]; }
 
 do_login() {
     cx rm -f /root/jar
-    [[ "$(curl_code /login -X POST -d username=admin -d password=test1234)" == 302 ]]
+    [[ "$(curl_code /login -X POST -d username=admin -d password=test1234-sicher)" == 302 ]]
 }
 
 update_via_ui() {   # Update-Knopf: POST /api/update → systemd-Path-Unit → update.sh als root → Status ok
@@ -174,7 +180,7 @@ one_worker() {
 }
 
 create_test_data() {
-    [[ "$(curl_code /setup -X POST -d username=admin -d password=test1234)" == 302 ]] || return 1
+    [[ "$(curl_code /setup -X POST -d username=admin -d password=test1234-sicher)" == 302 ]] || return 1
     [[ "$(curl_code /printers/new -X POST -d name='Testdrucker P1S' -d is_default=on -d purchase_price=799 \
         -d investment_return_years=2 -d daily_usage_hours=6 -d repair_cost_percent=5 -d power_consumption=120 \
         -d energy_cost_per_kwh=0.32)" == 302 ]] || return 1
@@ -249,8 +255,8 @@ scenario_new() {   # scenario_new <distro>
     fi
     check "Installierter Stand = Branch" bash -c "[[ \$(docker exec $C git -C /opt/printcostcalc -c safe.directory=/opt/printcostcalc rev-parse HEAD) == $FEATURE_SHA ]]"
     check "Services aktiv + App erreichbar" wait_services
-    check "Setup" bash -c "[[ \$(docker exec $C curl -s -o /dev/null -w '%{http_code}' -c /root/jar -X POST -d username=admin -d password=test1234 http://127.0.0.1:5002/setup) == 302 ]]"
-    check "Login + Seiten 200" bash -c "$(declare -f cx curl_code do_login pages_ok); C=$C; do_login && pages_ok $EXTRA_PAGES"
+    check "Setup" bash -c "$(declare -f cx csrf_token curl_code); C=$C; [[ \$(curl_code /setup -X POST -d username=admin -d password=test1234-sicher) == 302 ]]"
+    check "Login + Seiten 200" bash -c "$(declare -f cx csrf_token curl_code do_login pages_ok); C=$C; do_login && pages_ok $EXTRA_PAGES"
     sleep 2
     check "Genau ein Worker hält die Sperre" one_worker
     check "Datenbank-Schema aktuell" schema_latest
@@ -315,7 +321,7 @@ scenario_upgrade() {   # scenario_upgrade <distro> <base: v1.0.1|main> <old|new>
         check "update.sh-Backup (vor-update) vorhanden" backup_exists vor-update
         check "update.sh meldet aktive Services" grep -q "Service .*printsync.* ist aktiv" "$WORK/$d-$base-$which-update.log"
     fi
-    check "Login + Seiten 200" bash -c "$(declare -f cx curl_code do_login pages_ok); C=$C; do_login && pages_ok $EXTRA_PAGES"
+    check "Login + Seiten 200" bash -c "$(declare -f cx csrf_token curl_code do_login pages_ok); C=$C; do_login && pages_ok $EXTRA_PAGES"
     check "Genau ein Worker hält die Sperre" one_worker
     check "Unit-Dateien unverändert (kein Unit-Update nötig)" bash -c "docker exec $C grep -q 'ftp_worker.py' /etc/systemd/system/printsync.service"
     if [[ "$which" == new ]] && git -C "$ROOT" cat-file -e "${FEATURE_SHA}:utils/updater.py" 2>/dev/null; then

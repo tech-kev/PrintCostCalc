@@ -49,7 +49,7 @@
                         </a>
                         <form method="post" action="{{ url_for('calculation_delete', calc_id=calc.id) }}"
                               class="d-inline"
-                              onsubmit="return confirm('Kalkulation wirklich löschen?')">
+                              data-confirm="Kalkulation wirklich löschen?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-danger" title="Löschen">
                                 <i class="bi bi-trash"></i>
                             </button>

@@ -56,7 +56,10 @@ services:
     ports:
       - "5002:5002"
     environment:
-      - SECRET_KEY=change-me-to-a-random-secret
+      # Optional: ohne SECRET_KEY erzeugt die App einmalig einen zufälligen Schlüssel im Volume
+      - SECRET_KEY=${SECRET_KEY:-}
+      # Anzahl Reverse-Proxys vor der App (z. B. 2 für Cloudflare + Nginx Proxy Manager)
+      - PCC_TRUSTED_PROXIES=${PCC_TRUSTED_PROXIES:-0}
     volumes:
       - printcostcalc_data:/app/instance
     restart: unless-stopped
@@ -70,6 +73,8 @@ docker compose up -d
 ```
 
 > Danach erreichbar unter **http://localhost:5002**
+
+Der Container läuft als unprivilegierter Benutzer `app`. Volumes aus älteren Versionen (Dateien von root) übernimmt er beim Start automatisch.
 
 ### Option 2: Installer (Debian/Ubuntu/Fedora)
 
@@ -144,7 +149,7 @@ Beim ersten Aufruf erscheint automatisch der **Setup-Assistent** zur Erstellung 
 | **Einmalige Abwesenheiten** | Zusätzlich zum Wochenplan mit festem Von/Bis (z. B. ein Nachmittag unterwegs); abgelaufene verschwinden | — |
 | **Zeitzone** | Für Abwesenheiten und Start-/Endzeiten | Europe/Berlin |
 
-Alle Einstellungen (inkl. Druckplanung) sind im JSON-Export/-Import enthalten.
+Die Einstellungen (inkl. Druckplanung) sind im JSON-Export/-Import enthalten – nur für Admins und ohne den FTP-Zugriffscode, der als Geheimnis nie exportiert wird. Beim Import werden alle Werte auf Typ und Wertebereich geprüft; ungültige werden übersprungen und gemeldet. Normale Benutzer exportieren und importieren über ihr Benutzermenü nur ihre eigenen Kalkulationen.
 
 ### Darkmode
 
@@ -154,7 +159,8 @@ Oben rechts in der Navigation (auf Login/Setup oben rechts) lässt sich die Dars
 
 | Variable | Beschreibung | Standard |
 |---|---|---|
-| `SECRET_KEY` | Flask Secret Key (unbedingt ändern!) | `printcostcalc-geheim-aendern` |
+| `SECRET_KEY` | Schlüssel für Sitzungs-Cookies, mindestens 16 zufällige Zeichen (`openssl rand -hex 32`). Fehlt er, ist er zu kurz oder ein früherer Beispielwert, erzeugt die App einmalig einen zufälligen Schlüssel in `instance/secret_key`. | zufällig erzeugt |
+| `PCC_TRUSTED_PROXIES` | Anzahl Reverse-Proxys vor der App. Nur dann wird `X-Forwarded-For` als Client-IP genutzt (Login-Sperre pro IP, Logs). Hinter Cloudflare + Nginx Proxy Manager: `2` | `0` |
 | `DATABASE_URL` | Andere Datenbank als die SQLite-Datei in `instance/` | SQLite |
 | `PCC_WORKER_MODE` | `auto` (Standard), `off` = in diesem Prozess keinen Hintergrund-Worker starten | `auto` |
 
@@ -293,6 +299,21 @@ Passt nichts, erscheint der Druck unter „Nicht zuordenbare Drucke“ – mit *
 
 ---
 
+## Sicherheit
+
+PrintCostCalc ist für den Betrieb im Heimnetz gebaut, lässt sich aber auch hinter einem Reverse-Proxy (z. B. Cloudflare + Nginx Proxy Manager) im Internet betreiben.
+
+- **Anmeldung:** Passwörter brauchen mindestens 12 Zeichen. Nach 10 Fehlversuchen für einen Benutzernamen (bzw. 30 von einer IP) innerhalb von 15 Minuten wird die Anmeldung für den Rest des Zeitfensters gesperrt. Die IP-Sperre greift nur, wenn die Client-IP verlässlich ist: bei direkter Verbindung oder mit gesetztem `PCC_TRUSTED_PROXIES`.
+- **Sitzung:** Cookies sind `HttpOnly` und `SameSite=Lax`; bei HTTPS (auch per `X-Forwarded-Proto` vom Proxy) zusätzlich `Secure`. Abmelden geht nur per POST.
+- **CSRF:** Alle ändernden Anfragen (Formulare und API) brauchen ein CSRF-Token. Formulare enthalten es als verstecktes Feld, `fetch()`-Aufrufe der App senden es automatisch im Header `X-CSRFToken`.
+- **Header:** Content-Security-Policy mit Nonce für Skripte (keine Inline-Handler), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, bei HTTPS HSTS.
+- **Rechte:** Einstellungen, Druckerprofile (anlegen/ändern/löschen), Verbindungstests, Update und Benutzerverwaltung nur für Admins. Kalkulationen sind pro Benutzer getrennt; die Druckplanung ist bewusst gemeinsam.
+- **Ausgehende Verbindungen:** Spoolman-URL (nur `http`/`https`) und Drucker-Adresse dürfen im LAN und auf `localhost` liegen; gesperrt sind Link-Local (inkl. Cloud-Metadaten `169.254.169.254`), Multicast, `0.0.0.0` und reservierte Bereiche. Fehlermeldungen geben keine Antworttexte der Gegenseite weiter.
+- **Dateien:** Hochgeladene 3MF-/G-Code-Dateien werden mit Größengrenzen für entpackte Inhalte (ZIP-Bomben) und linear laufender Auswertung gelesen.
+- **Drucker-FTP:** Bambu-Drucker nutzen ein selbstsigniertes Zertifikat, das nicht geprüft werden kann. Die Verbindung ist verschlüsselt, aber nicht gegen einen Angreifer im selben Netz geschützt – den Drucker daher in ein vertrauenswürdiges LAN/VLAN hängen.
+
+**Hinter Cloudflare + Nginx Proxy Manager** zusätzlich empfohlen: In `.env` (Installer) bzw. im Compose-File `PCC_TRUSTED_PROXIES=2` setzen, in Cloudflare „Always Use HTTPS“ und SSL-Modus „Full (strict)“ aktivieren, im Nginx Proxy Manager „Force SSL“ einschalten.
+
 ## Tests
 
 Alle Tests laufen in Docker (benötigt nur Docker, git, curl und python3 auf dem Host):
@@ -316,9 +337,9 @@ Es liegen keine echten Druckdateien im Repository; die Parser-Tests erzeugen min
 
 ```bash
 # Docker
-docker compose exec printcostcalc python manage_users.py list
-docker compose exec printcostcalc python manage_users.py create <username>
-docker compose exec printcostcalc python manage_users.py reset-password <username>
+docker compose exec -u app printcostcalc python manage_users.py list
+docker compose exec -u app printcostcalc python manage_users.py create <username>
+docker compose exec -u app printcostcalc python manage_users.py reset-password <username>
 
 # Installer
 cd /opt/printcostcalc
