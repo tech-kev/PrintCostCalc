@@ -230,6 +230,10 @@ def _m013_plan_einfrieren(conn):
     add_column_if_missing(conn, 'plan_queue', 'plan_state', 'JSON')
 
 
+def _m014_nachfuell_puffer(conn):
+    add_column_if_missing(conn, 'settings', 'plan_refill_buffer_g', 'FLOAT DEFAULT 30.0')
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -244,6 +248,7 @@ MIGRATIONS = [
     (11, 'Druckplanung: abgehakte Spulen/Wechsel browserübergreifend', _m011_abhaken_gespeichert),
     (12, 'Druckplanung: AMS-Slots (MQTT) Spulen zuordnen, laufender Schritt bleibt sichtbar', _m012_ams_zuordnung_und_schritt),
     (13, 'Druckplanung: Plan beim Spulenwechsel einfrieren', _m013_plan_einfrieren),
+    (14, 'Druckplanung: Puffer für festgelegte Nachfüllspulen', _m014_nachfuell_puffer),
 ]
 
 

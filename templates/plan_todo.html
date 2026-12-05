@@ -119,8 +119,8 @@
     <div class="card shadow-sm mb-3">
         <div class="card-body py-2 d-flex flex-wrap align-items-center gap-3">
             <div class="small text-body-secondary">AMS jetzt</div>
-            <div class="plan-ams">{{ ams_now_slots(d, res, 24) }}</div>
-            <div class="ms-auto">{{ ams_now_hint(d) }}</div>
+            <div class="plan-ams" id="amsNowSlots">{{ ams_now_slots(d, res, 24) }}</div>
+            <div class="ms-auto" id="amsNowHint">{{ ams_now_hint(d) }}</div>
         </div>
     </div>
     {% endif %}
@@ -151,7 +151,7 @@
                         {% endif %}
                         {% if info.external %}<span class="badge bg-body-secondary text-body border" title="externe Spule, nicht im AMS">extern</span>{% endif %}
                         {% if not g.assigned %}<span class="badge text-bg-warning">nicht zugeordnet</span>{% endif %}</span>
-                    <span class="text-nowrap small text-end {{ 'text-danger fw-semibold' if g.ok == false }}">{{ '%.0f'|format(g.needed) }} g nötig{% if g.remaining is not none %}<br><span class="{{ '' if g.ok == false else 'text-body-secondary' }}">{{ '%.0f'|format(g.remaining) }} g da</span>{% endif %}</span>
+                    <span class="text-nowrap small text-end {{ 'text-danger fw-semibold' if g.ok == false }}">{% if g.reserve %}<span class="badge text-bg-info" title="Liegt vorsorglich als Nachfüllspule mit im AMS – die andere Spule wird knapp">Reserve</span>{% else %}{{ '%.0f'|format(g.needed) }} g nötig{% endif %}{% if g.remaining is not none %}<br><span class="{{ '' if g.ok == false else 'text-body-secondary' }}">{{ '%.0f'|format(g.remaining) }} g da</span>{% endif %}</span>
                 </label>
             </li>
             {% endfor %}

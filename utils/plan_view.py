@@ -475,8 +475,16 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         new_key = f'spool:{rep["id"]}'
         return new_key, store.resource_info(new_key, spool_by_id)
 
-    result = plan(items, resources, plan_keys, cfg,
-                  base_order=[e.id for e in open_entries], replacement_for=replacement_for)
+    refill_buffer = settings.plan_refill_buffer_g if settings.plan_refill_buffer_g is not None else 30.0
+
+    def buffer_for(key):
+        # Puffer nur mit festgelegter Nachfüllspule – "automatisch" plant wie bisher nach Waage
+        sp = (resources.get(key) or {}).get('spool')
+        fixed = spool_by_id.get(overrides.get(sp['id'])) if sp else None
+        return refill_buffer if fixed and not fixed.get('archived') else 0.0
+
+    result = plan(items, resources, plan_keys, cfg, base_order=[e.id for e in open_entries],
+                  replacement_for=replacement_for, buffer_for=buffer_for)
     if frozen:
         # Intern festgehaltene Reihenfolge ist keine Fixierung durch den Nutzer
         for st in result['steps']:

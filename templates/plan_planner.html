@@ -234,7 +234,7 @@
             {% for g in r.totals.grams %}
             <span class="badge {{ 'text-bg-danger' if g.ok == false else ('text-bg-warning' if not g.assigned else 'bg-body-secondary text-body border') }} d-inline-flex align-items-center gap-1" title="{{ g.label }}">
                 {{ color_dot([g.color] if g.color else [], 12) }} {{ res[g.resource].short if res.get(g.resource) else '?' }}:
-                {{ '%.0f'|format(g.needed) }} g{% if g.remaining is not none %} / {{ '%.0f'|format(g.remaining) }} g{% endif %}
+                {% if g.reserve %}Reserve{% else %}{{ '%.0f'|format(g.needed) }} g{% endif %}{% if g.remaining is not none %} / {{ '%.0f'|format(g.remaining) }} g{% endif %}
             </span>
             {% endfor %}
         </div></div></div></div>

@@ -511,3 +511,68 @@ def test_step_offset_shifts_numbers_and_texts():
              base_order=['A', 'C', 'B'])
     assert [s['n'] for s in r['steps']] == [2, 3, 4] and [s['pos'] for s in r['steps']] == [0, 1, 2]
     assert any('nach Schritt 2' in x for x in r['steps'][1]['reasons'])
+
+
+# ── Puffer für festgelegte Nachfüllspulen ────────────────────────────────
+
+def _gelb27(k, n):
+    return 'Gelb27', {'label': 'Ort 27 (Gelb)', 'name': 'Gelb', 'short': '27', 'location': '27', 'remaining': 1000}
+
+
+def test_buffer_puts_refill_into_ams_when_spool_gets_tight():
+    """Gelb hat 276 g, der Druck braucht 275 g: laut Waage reicht es, aber nur knapp → mit 30 g Puffer
+    liegt die festgelegte Nachfüllspule vorsorglich mit im AMS."""
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=276)
+    items = [it('A', 'Gelb', grams=275), it('B', 'Rot', grams=10)]
+    r = plan(items, res, [None] * 4, Config(now=NOW), base_order=['A', 'B'],
+             replacement_for=_gelb27, buffer_for=lambda k: 30)
+    w = r['warnings'][0]
+    assert w['type'] == 'spule_knapp' and w['joined'] and w['replacement'] == 'Gelb27'
+    assert 'wird in Schritt 1 knapp' in w['text'] and 'vorsorglich' in w['text']
+    a = r['steps'][0]
+    assert {'Gelb', 'Gelb27'} <= set(a['need'])
+    assert [(f['resource'], f['grams'], f['reserve']) for f in a['filaments']] == \
+        [('Gelb', 275, False), ('Gelb27', 0, True)]
+    rows = {g['resource']: g for g in r['totals']['grams']}
+    assert rows['Gelb']['needed'] == 275 and rows['Gelb27']['reserve'] and not rows['Gelb']['reserve']
+    assert any('vorsorglich als Nachfüllspule' in x for x in a['reasons'])
+
+
+def test_without_buffer_tight_spool_stays_alone():
+    """Automatisch (kein Puffer): wie bisher nur nach Waage – 275 von 276 g reichen."""
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=276)
+    r = plan([it('A', 'Gelb', grams=275)], res, [None] * 4, Config(now=NOW),
+             replacement_for=_gelb27, buffer_for=lambda k: 0)
+    assert not r['warnings'] and r['steps'][0]['need'] == ['Gelb']
+
+
+def test_buffer_keeps_both_until_old_spool_is_used_up():
+    """Gelb 25 g, Puffer 30 g, 4 × 10 g: ab Schritt 1 knapp → Gelb27 kommt dazu; Gelb wird bis Schritt 3
+    aufgebraucht (beide im AMS), danach nur noch Gelb27."""
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=25)
+    items = [it(f'G{i}', 'Gelb', grams=10) for i in range(1, 5)]
+    r = plan(items, res, [None] * 4, Config(now=NOW), base_order=[x.id for x in items],
+             replacement_for=_gelb27, buffer_for=lambda k: 30)
+    assert len(r['warnings']) == 1
+    w = r['warnings'][0]
+    assert w['step'] == 1 and 'in Schritt 3 wird sie aufgebraucht' in w['text']
+    s1, s2, s3, s4 = r['steps']
+    assert {'Gelb', 'Gelb27'} <= set(s1['need']) and {'Gelb', 'Gelb27'} <= set(s3['need'])
+    assert s4['need'] == ['Gelb27']
+    assert [(f['resource'], f['grams']) for f in s3['filaments']] == [('Gelb', 5), ('Gelb27', 5)]
+    grams = {g['resource']: g['needed'] for g in r['totals']['grams']}
+    assert grams == {'Gelb': 25, 'Gelb27': 15}
+
+
+def test_buffer_without_free_slot_keeps_old_spool_and_warns():
+    """Alle 4 Slots im Druck belegt: knapp, aber kein Platz für die Nachfüllspule → alte Spule bleibt."""
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=20)
+    items = [it('A', 'Gelb', 'Rot', 'Grün', 'Blau', grams=15)]
+    r = plan(items, res, [None] * 4, Config(now=NOW), replacement_for=_gelb27, buffer_for=lambda k: 30)
+    w = r['warnings'][0]
+    assert w['type'] == 'spule_knapp' and not w['joined'] and 'kein Slot frei' in w['text']
+    assert 'Gelb27' not in r['steps'][0]['need'] and 'Gelb' in r['steps'][0]['need']

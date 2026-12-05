@@ -51,6 +51,9 @@ class Settings(db.Model):
     # Zentral festgelegte Nachfüllspulen: {"<spool_id>": <nachfüll_spool_id>} – reicht die Spule nicht,
     # kommt die Nachfüllspule dazu ins AMS (Auto-Nachfüllen) und übernimmt danach
     plan_replacements = db.Column(db.JSON, default=dict)
+    # Puffer für festgelegte Nachfüllspulen (Wiegen ist ungenau): ist die Spule auf weniger als so viel
+    # Gramm knapp, kommt die Nachfüllspule vorsorglich dazu ins AMS
+    plan_refill_buffer_g = db.Column(db.Float, default=30.0)
     plan_timezone = db.Column(db.String(64), default='Europe/Berlin')
     plan_ams_source = db.Column(db.String(10), default='auto')   # 'auto' (MQTT, sonst manuell) | 'manuell'
 

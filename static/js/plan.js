@@ -243,7 +243,7 @@
                 openAms();
                 break;
             case 'ams-assign':
-                if (amsAssignModal) amsAssignModal.show();
+                if (amsAssignModal) Promise.resolve(amsStale ? refreshAms() : null).then(function () { amsAssignModal.show(); });
                 break;
             case 'ams-from-mqtt':
                 api('/api/plan/ams/from-mqtt', 'POST', {}).then(function () {
@@ -474,7 +474,8 @@
                 var rf = d.refill_for;
                 html += '<h6 class="mt-3 mb-1">Nachfüllspule für ' + esc(rf.label) + '</h6>' +
                     '<div class="form-text mt-0 mb-1">Gilt für alle Drucke mit dieser Spule: Reicht sie nicht, kommt die Nachfüllspule im ' +
-                    'betroffenen Druck mit ins AMS (Auto-Nachfüllen) – so wird die Spule aufgebraucht. Danach plant der Planer nur noch mit der neuen.</div>' +
+                    'betroffenen Druck mit ins AMS (Auto-Nachfüllen) – so wird die Spule aufgebraucht. Danach plant der Planer nur noch mit der neuen. ' +
+                    'Festgelegt kommt sie schon dazu, wenn es knapp wird (Puffer ' + (rf.buffer != null ? rf.buffer : 30) + ' g, Einstellungen) – „automatisch“ plant genau nach Waage.</div>' +
                     '<select class="form-select form-select-sm" id="refillSpool" data-spool-id="' + rf.spool_id + '">' +
                     '<option value="">automatisch (passende Spule suchen)</option>' +
                     rf.candidates.map(function (c) {
@@ -781,6 +782,26 @@
     adoptLocal('[data-spool-check]', 'spoolCheck', 'pcc-spool-ready-', 'spool');
     adoptLocal('[data-todo-check]', 'todoCheck', 'pcc-todo-', 'todo');
 
+    // Abgehakte Spulen stehen in der AMS-Zuordnung oben (und werden bei eindeutiger Farbe vermutet) –
+    // AMS-Anzeige und Zuordnungsdialog ohne Neuladen der Seite auffrischen
+    var amsStale = false;
+    function refreshAms() {
+        if (!amsAssignEl) return;
+        if (amsAssignEl.classList.contains('show')) { amsStale = true; return; }
+        amsStale = false;
+        return fetch(location.href, { credentials: 'same-origin' }).then(function (r) {
+            if (!r.ok) throw new Error(r.status);
+            return r.text();
+        }).then(function (html) {
+            var doc = new DOMParser().parseFromString(html, 'text/html');
+            ['#amsAssignModal .modal-body', '#amsNowSlots', '#amsNowHint'].forEach(function (sel) {
+                var cur = document.querySelector(sel), fresh = doc.querySelector(sel);
+                if (cur && fresh) cur.innerHTML = fresh.innerHTML;
+            });
+        }).catch(function () { amsStale = true; });
+    }
+    if (amsAssignEl) amsAssignEl.addEventListener('hidden.bs.modal', function () { if (amsStale) refreshAms(); });
+
     // Handy-Ansicht: vorbereitete Spulen abhaken (neue erscheinen unabgehakt)
     document.querySelectorAll('[data-spool-check]').forEach(function (c) {
         function mark() {
@@ -791,7 +812,7 @@
             if (badge) { badge.textContent = open ? open + ' offen' : 'alle vorbereitet'; badge.className = 'badge ' + (open ? 'text-bg-warning' : 'text-bg-success'); }
         }
         c.addEventListener('change', function () {
-            saveCheck('spool', [c.dataset.spoolCheck], c.checked, c).then(mark);
+            saveCheck('spool', [c.dataset.spoolCheck], c.checked, c).then(mark).then(refreshAms);
             mark();
         });
         mark();
