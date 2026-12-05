@@ -150,6 +150,16 @@
                         <div class="col-12 form-text">Abwägung im Modus „Abwesenheiten nutzen“: Ein zusätzlicher Spulenwechsel lohnt sich nur,
                             wenn er mindestens so viel Leerlauf (Drucker steht, weil niemand da ist) einspart.</div>
                     </div>
+                    <div class="row mb-3">
+                        <div class="col-6 col-md-4">
+                            <label for="plan_refill_buffer_g" class="form-label">Puffer Nachfüllspule (g)</label>
+                            <input type="number" class="form-control" id="plan_refill_buffer_g" name="plan_refill_buffer_g"
+                                   step="1" min="0" value="{{ '%.0f'|format(settings.plan_refill_buffer_g) if settings.plan_refill_buffer_g is not none else 30 }}">
+                        </div>
+                        <div class="col-12 form-text">Wiegen ist nie ganz genau: Ist für eine Spule eine Nachfüllspule festgelegt und bleiben nach einem Druck
+                            weniger als so viel Gramm übrig, kommt die Nachfüllspule vorsorglich mit ins AMS (füllt automatisch nach).
+                            Bei „automatisch“ plant der Planer weiter genau nach Waage. 0 = aus.</div>
+                    </div>
 
                     <label class="form-label mb-1">Abwesenheiten (Wochenplan)</label>
                     <div class="form-text mt-0 mb-2">Zeiten, in denen niemand einen Druck wechseln kann. <strong>Ab</strong> = spätester Druckstart

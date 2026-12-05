@@ -476,6 +476,30 @@ def test_central_refill_spool(setup_db, client):
     assert '+27' in html                                           # Chip zeigt die Nachfüllspule
 
 
+def test_fixed_refill_spool_joins_when_tight(setup_db, client):
+    """Ort 2 hat 40 g, der Druck braucht 25 g: automatisch reicht das, mit festgelegter Nachfüllspule
+    und 30 g Puffer kommt sie vorsorglich mit ins AMS (als Reserve in den benötigten Spulen)."""
+    from models import Settings, db
+    Settings.query.first().plan_replacements = {}           # aus vorherigen Tests
+    db.session.commit()
+    add_file('2_gelb-halter.gcode.3mf', [{'index': 1, 'prediction': 60, 'weight': 25,
+                                        'filaments': [fil(1, '#F4D03F', 25)]}])
+    login(client)
+    client.post('/api/plan/queue', json={'action': 'add_all'})
+    html = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'wird in Schritt' not in html and 'Reserve' not in html
+    client.post('/api/plan/replacement', json={'spool_id': 2, 'replacement_id': 9})
+    html = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'wird in Schritt 1 knapp (ca. 40 g da, 25 g nötig, Puffer 30 g)' in html and 'Reserve' in html
+    # Puffer 0 = wie automatisch
+    s = Settings.query.first()
+    s.plan_refill_buffer_g = 0
+    db.session.commit()
+    assert 'wird in Schritt' not in client.get('/plan/jetzt').get_data(as_text=True)
+    s.plan_refill_buffer_g, s.plan_replacements = 30.0, {}
+    db.session.commit()
+
+
 def test_unmatched_events_can_be_dismissed(setup_db, client):
     from models import PlanPrintEvent, db
     PlanPrintEvent.query.delete()            # Reste aus den MQTT-Tests

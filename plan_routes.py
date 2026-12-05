@@ -635,6 +635,7 @@ def filament_detail(fid):
         'refill_for': ({'spool_id': f.spoolman_spool_id,
                         'label': store.resource_info(f'spool:{f.spoolman_spool_id}', by_id)['label'],
                         'current': store.replacement_overrides().get(f.spoolman_spool_id),
+                        'buffer': s.plan_refill_buffer_g if s.plan_refill_buffer_g is not None else 30.0,
                         'candidates': view.replacement_candidates(live, spools, unsure)}
                        if live and not live.get('archived') else None),
         'spool_gone': bool(f.spoolman_spool_id and (live is None or live.get('archived'))),
