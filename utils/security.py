@@ -208,6 +208,9 @@ _HOST_RE = re.compile(r'^[A-Za-z0-9._\-]{1,253}$|^\[?[0-9A-Fa-f:.]+\]?$')
 def _blocked_ip(ip):
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
+    # ::1 liegt in ::/8 und gilt für Python als "reserved" – Loopback (z. B. localhost) ist aber erlaubt
+    if ip.is_loopback:
+        return False
     return ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved
 
 

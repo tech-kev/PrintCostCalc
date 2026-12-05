@@ -203,7 +203,7 @@ def test_forbidden_spoolman_targets(url):
 
 
 @pytest.mark.parametrize('url', ['http://192.168.0.10:7912', 'http://localhost:7912', 'https://spoolman.lan',
-                                 'http://10.0.0.3'])
+                                 'http://10.0.0.3', 'http://[::1]:7912', 'http://127.0.0.1:7912'])
 def test_lan_spoolman_targets_are_allowed(url):
     assert check_spoolman_url(url) is None
 
