@@ -4,7 +4,7 @@
 <div class="row justify-content-center">
     <div class="col-md-8 col-lg-6">
         <h3 class="mb-4">Einstellungen</h3>
-        <form method="post">
+        <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <!-- Spoolman -->
             <div class="card shadow-sm mb-4">
                 <div class="card-body">
@@ -283,7 +283,7 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/absence_week.js') }}"></script>
 {% if update and update.available %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 // ── Update aus der Weboberfläche ──
 (function () {
     var btn = document.getElementById('updateStart');
@@ -339,7 +339,7 @@
 })();
 </script>
 {% endif %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 // ── Abwesenheiten (Wochenplan) ──
 (function () {
     var list = document.getElementById('absenceList');
@@ -449,6 +449,14 @@
     });
 })();
 
+// Rückmeldung mit Text aus der Antwort – immer als Text, nie als HTML
+function showResult(el, cls, icon, text) {
+    var span = document.createElement('span');
+    span.className = cls;
+    if (icon) { var i = document.createElement('i'); i.className = 'bi ' + icon; span.appendChild(i); span.appendChild(document.createTextNode(' ')); }
+    span.appendChild(document.createTextNode(text));
+    el.replaceChildren(span);
+}
 document.getElementById('toggleFtpPw').addEventListener('click', function() {
     var inp = document.getElementById('ftp_access_code');
     inp.type = inp.type === 'password' ? 'text' : 'password';
@@ -466,9 +474,9 @@ document.getElementById('testFtp').addEventListener('click', function() {
         .then(function(r) { return r.json(); })
         .then(function(data) {
             if (data.status === 'ok') {
-                result.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> Verbunden! ' + data.file_count + ' Dateien gefunden.</span>';
+                showResult(result, 'text-success', 'bi-check-circle', 'Verbunden! ' + data.file_count + ' Dateien gefunden.');
             } else {
-                result.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> ' + (data.error || 'Fehler') + '</span>';
+                showResult(result, 'text-danger', 'bi-x-circle', data.error || 'Fehler');
             }
         })
         .catch(function() {
@@ -485,9 +493,9 @@ document.getElementById('syncNow').addEventListener('click', function() {
                 var msg = (data.new_files !== undefined)
                     ? data.new_files + ' neue Dateien, ' + data.total_files + ' gesamt.'
                     : 'Sync gestartet – läuft im Hintergrund.';
-                result.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> ' + msg + '</span>';
+                showResult(result, 'text-success', 'bi-check-circle', msg);
             } else {
-                result.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> ' + (data.message || 'Fehler') + '</span>';
+                showResult(result, 'text-danger', 'bi-x-circle', data.message || data.error || 'Fehler');
             }
         })
         .catch(function() {
@@ -507,9 +515,9 @@ document.getElementById('testSpoolman').addEventListener('click', function() {
         .then(function(r) { return r.json(); })
         .then(function(data) {
             if (data.status === 'ok') {
-                result.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> Verbindung erfolgreich! ' + data.count + ' Spulen gefunden.</span>';
+                showResult(result, 'text-success', 'bi-check-circle', 'Verbindung erfolgreich! ' + data.count + ' Spulen gefunden.');
             } else {
-                result.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> ' + (data.error || 'Fehler') + '</span>';
+                showResult(result, 'text-danger', 'bi-x-circle', data.error || 'Fehler');
             }
         })
         .catch(function() {

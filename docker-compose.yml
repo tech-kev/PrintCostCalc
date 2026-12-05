@@ -4,7 +4,11 @@ services:
     ports:
       - "5002:5002"
     environment:
-      - SECRET_KEY=change-me-to-a-random-secret
+      # Optional. Ohne SECRET_KEY erzeugt die App einmalig einen zufälligen Schlüssel im Datenvolume.
+      # Eigener Wert: mindestens 16 zufällige Zeichen, z. B. von `openssl rand -hex 32`.
+      - SECRET_KEY=${SECRET_KEY:-}
+      # Anzahl Reverse-Proxys vor der App (z. B. 2 für Cloudflare + Nginx Proxy Manager), sonst 0
+      - PCC_TRUSTED_PROXIES=${PCC_TRUSTED_PROXIES:-0}
     volumes:
       - printcostcalc_data:/app/instance
     restart: unless-stopped

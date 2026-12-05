@@ -47,7 +47,7 @@ def test_update_button_only_for_admins_and_triggers_request(app_ctx, client, mon
     client.post('/login', data={'username': 'gast', 'password': 'test1234'})
     assert 'updateCard' not in client.get('/settings').get_data(as_text=True)
     assert client.post('/api/update').status_code == 403
-    client.get('/logout')
+    client.post('/logout')
     client.post('/login', data={'username': 'admin', 'password': 'test1234'})
     assert 'Jetzt aktualisieren' in client.get('/settings').get_data(as_text=True)
     r = client.post('/api/update')

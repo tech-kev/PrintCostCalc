@@ -69,14 +69,18 @@
 <div class="text-center text-muted py-5">
     <i class="bi bi-folder2-open" style="font-size: 3rem;"></i>
     <p class="mt-3">Noch keine Drucker-Dateien synchronisiert.</p>
+    {% if current_user.is_admin %}
     <p>Richte die FTP-Verbindung in den <a href="{{ url_for('settings_page') }}">Einstellungen</a> ein
        und klicke auf "Synchronisieren".</p>
+    {% else %}
+    <p>Die FTP-Verbindung richtet ein Admin in den Einstellungen ein.</p>
+    {% endif %}
 </div>
 {% endif %}
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 // Search
 var search = document.getElementById('searchFiles');
 if (search) {
@@ -103,7 +107,10 @@ document.getElementById('syncBtn').addEventListener('click', function() {
                     '<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>';
                 setTimeout(function() { location.reload(); }, 5000);
             } else {
-                result.innerHTML = '<div class="alert alert-danger">' + (data.message || 'Fehler') + '</div>';
+                var box = document.createElement('div');
+                box.className = 'alert alert-danger';
+                box.textContent = data.message || data.error || 'Fehler';
+                result.replaceChildren(box);
             }
         })
         .catch(function() {

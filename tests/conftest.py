@@ -15,7 +15,7 @@ _TMP = tempfile.mkdtemp(prefix='pcc-test-')
 os.environ.setdefault('PCC_INSTANCE_DIR', os.path.join(_TMP, 'instance'))
 os.environ.setdefault('DATABASE_URL', 'sqlite:///' + os.path.join(_TMP, 'instance', 'test.db'))
 os.environ.setdefault('PCC_WORKER_MODE', 'off')
-os.environ.setdefault('SECRET_KEY', 'nur-fuer-tests')
+os.environ.setdefault('SECRET_KEY', 'nur-fuer-tests-0123456789')
 
 import pytest  # noqa: E402
 
@@ -26,6 +26,8 @@ FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 def flask_app():
     from app import app
     app.config['TESTING'] = True
+    # CSRF prüfen eigene Tests (test_security.py); die übrigen posten ohne Token
+    app.config['WTF_CSRF_ENABLED'] = False
     return app
 
 

@@ -11,6 +11,7 @@ from werkzeug.security import generate_password_hash
 
 from app import app
 from models import User, db
+from utils.security import MIN_PASSWORD_LENGTH
 
 
 def cmd_list():
@@ -33,8 +34,8 @@ def cmd_create(username):
             print(f'Fehler: Benutzer „{username}" existiert bereits.')
             sys.exit(1)
         password = getpass.getpass('Passwort: ')
-        if len(password) < 4:
-            print('Fehler: Passwort muss mindestens 4 Zeichen lang sein.')
+        if len(password) < MIN_PASSWORD_LENGTH:
+            print(f'Fehler: Passwort muss mindestens {MIN_PASSWORD_LENGTH} Zeichen lang sein.')
             sys.exit(1)
         confirm = getpass.getpass('Passwort bestätigen: ')
         if password != confirm:
@@ -54,8 +55,8 @@ def cmd_reset_password(username):
             print(f'Fehler: Benutzer „{username}" nicht gefunden.')
             sys.exit(1)
         password = getpass.getpass('Neues Passwort: ')
-        if len(password) < 4:
-            print('Fehler: Passwort muss mindestens 4 Zeichen lang sein.')
+        if len(password) < MIN_PASSWORD_LENGTH:
+            print(f'Fehler: Passwort muss mindestens {MIN_PASSWORD_LENGTH} Zeichen lang sein.')
             sys.exit(1)
         confirm = getpass.getpass('Passwort bestätigen: ')
         if password != confirm:

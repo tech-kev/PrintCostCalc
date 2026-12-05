@@ -53,18 +53,23 @@ start_container() {   # start_container <name> <image> <volume>  → setzt PORT
     return 1
 }
 
+csrf_token() {   # csrf_token <jar> → CSRF-Token der Sitzung (leer bei alten Versionen ohne CSRF-Schutz)
+    curl -s -L -b "$1" -c "$1" "$BASE/login" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p' | head -1
+}
+
 http_code() {   # http_code <jar> <path> [curl-args...]
-    local jar="$1" path="$2"; shift 2
-    curl -s -o /dev/null -w '%{http_code}' -b "$jar" -c "$jar" "$@" "$BASE$path"
+    local jar="$1" path="$2" token; shift 2
+    token="$(csrf_token "$jar")"
+    curl -s -o /dev/null -w '%{http_code}' -b "$jar" -c "$jar" -H "X-CSRFToken: ${token}" "$@" "$BASE$path"
 }
 
 do_setup() {   # do_setup <jar>
-    [[ "$(http_code "$1" /setup -X POST -d username=admin -d password=test1234)" == "302" ]]
+    [[ "$(http_code "$1" /setup -X POST -d username=admin -d password=test1234-sicher)" == "302" ]]
 }
 
 do_login() {
     rm -f "$1"
-    [[ "$(http_code "$1" /login -X POST -d username=admin -d password=test1234)" == "302" ]]
+    [[ "$(http_code "$1" /login -X POST -d username=admin -d password=test1234-sicher)" == "302" ]]
 }
 
 PAGES=(/calculation/new /calculations /printers /printers/new /printer-files /settings /import
@@ -192,7 +197,14 @@ have = {r[0] for r in sqlite3.connect('/app/instance/printcostcalc.db', timeout=
 missing = need - have
 print('fehlend:', missing) if missing else None
 sys.exit(1 if missing else 0)"
-    check "Migrations-Backup in instance/backups" bash -c "docker exec $name sh -c 'ls /app/instance/backups/printcostcalc_*_v[0-9]*.db' >/dev/null"
+    # Ein Migrations-Backup entsteht nur, wenn der getestete Stand neue Migrationen mitbringt
+    local backups=1
+    if git -C "$ROOT" show "${ref}:utils/migrations.py" 2>/dev/null | cmp -s - "$SRC/utils/migrations.py"; then
+        backups=0
+        pass "Keine neue Migration seit ${label} – kein Migrations-Backup nötig"
+    else
+        check "Migrations-Backup in instance/backups" bash -c "docker exec $name sh -c 'ls /app/instance/backups/printcostcalc_*_v[0-9]*.db' >/dev/null"
+    fi
     check "Login mit altem Konto" do_login "$jar"
     check "Alle Seiten liefern 200" all_pages_ok "$jar"
     check "Kalkulation mit Multi-Filament noch abrufbar" bash -c "curl -s -b $jar $BASE/api/calculations | python3 -c 'import json,sys; d=json.load(sys.stdin); assert any(len(c[\"filaments\"])==3 for c in d)'"
@@ -208,7 +220,7 @@ sys.exit(1 if missing else 0)"
         [[ -n "$port" ]] && curl -s -m 10 -o /dev/null "http://127.0.0.1:${port}/login" && break
         sleep 1
     done
-    check "Zweiter Start: genau ein Backup" bash -c "[[ \$(docker exec $name sh -c 'ls /app/instance/backups/*.db | wc -l') == 1 ]]"
+    check "Zweiter Start: kein weiteres Backup (${backups})" bash -c "[[ \$(docker exec $name sh -c 'ls /app/instance/backups/*.db 2>/dev/null | wc -l') == ${backups} ]]"
 
     local res=$([[ $FAILS == "$before_fails" ]] && echo OK || echo FEHLER)
     RESULTS+=("Docker Upgrade ${label}: $res")

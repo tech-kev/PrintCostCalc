@@ -207,7 +207,7 @@
     <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + Abwesenheiten nutzen' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
         · Start {{ d.now.strftime('%d.%m. %H:%M') }}
         · <a href="#" data-action="once-absence" class="text-nowrap"><i class="bi bi-calendar-plus"></i> Abwesenheit eintragen</a>
-        · <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>
+        {% if current_user.is_admin %}· <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>{% endif %}
         · <a href="{{ url_for('plan.todo') }}"><i class="bi bi-phone"></i> Handy-Ansicht</a></div>
 </div>
 {% if d.absences %}

@@ -36,7 +36,7 @@
                                     {% if user.id != current_user.id %}
                                     <form method="post" action="{{ url_for('admin_user_delete', user_id=user.id) }}"
                                           class="d-inline"
-                                          onsubmit="return confirm('Benutzer „{{ user.username }}" wirklich löschen?')">
+                                          data-confirm="Benutzer „{{ user.username }}“ wirklich löschen?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <button type="submit" class="btn btn-sm btn-outline-danger">
                                             <i class="bi bi-trash"></i>
                                         </button>
@@ -56,7 +56,7 @@
         <div class="card shadow-sm">
             <div class="card-body">
                 <h5 class="card-title mb-3">Neuen Benutzer erstellen</h5>
-                <form method="post">
+                <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="mb-3">
                         <label for="username" class="form-label">Benutzername</label>
                         <input type="text" class="form-control" id="username" name="username" required>
@@ -64,7 +64,7 @@
                     <div class="mb-3">
                         <label for="password" class="form-label">Passwort</label>
                         <input type="password" class="form-control" id="password" name="password"
-                               required minlength="4">
+                               required minlength="12">
                     </div>
                     <button type="submit" class="btn btn-primary">
                         <i class="bi bi-person-plus"></i> Erstellen

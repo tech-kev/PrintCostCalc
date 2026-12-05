@@ -3,6 +3,7 @@
 Es werden ausschließlich GET-Anfragen gestellt – PrintCostCalc schreibt nie in Spoolman.
 """
 import json
+import logging
 import threading
 import time
 from datetime import datetime, timezone
@@ -10,6 +11,8 @@ from datetime import datetime, timezone
 import requests
 
 from utils.colors import norm_hex
+
+logger = logging.getLogger(__name__)
 
 # Extra-Felder von SpoolDesk (https://github.com/tech-kev/spooldesk) – JSON-kodierte Strings
 REFILL_KEY = 'refill'
@@ -103,11 +106,18 @@ def _spool_to_dict(s):
 
 
 def get_spools(spoolman_url, include_archived=False):
+    from utils.security import UnsafeTarget, check_spoolman_url
+    err = check_spoolman_url(spoolman_url)
+    if err:
+        raise UnsafeTarget(err)
     url = spoolman_url.rstrip('/')
     params = {'allow_archived': 'true'} if include_archived else None
     resp = requests.get(f'{url}/api/v1/spool', params=params, timeout=10)
     resp.raise_for_status()
-    return [_spool_to_dict(s) for s in resp.json()]
+    data = resp.json()
+    if not isinstance(data, list) or not all(isinstance(s, dict) for s in data):
+        raise ValueError('Antwort ist keine Spulenliste')
+    return [_spool_to_dict(s) for s in data]
 
 
 def get_spools_cached(spoolman_url, max_age=CACHE_SECONDS):
@@ -131,8 +141,10 @@ def get_spools_cached(spoolman_url, max_age=CACHE_SECONDS):
         spools = get_spools(spoolman_url, include_archived=True)
         err = None
     except Exception as e:
+        from utils.security import describe_request_error
+        logger.warning("Spoolman-Abruf fehlgeschlagen: %s", e)
         spools = entry['spools'] if entry else []
-        err = f'Spoolman nicht erreichbar: {e}'
+        err = f'Spoolman nicht erreichbar: {describe_request_error(e)}'
     with _CACHE_LOCK:
         _CACHE[spoolman_url] = {'at': now, 'spools': spools, 'error': err}
     return spools, err
