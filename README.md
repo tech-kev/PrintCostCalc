@@ -253,6 +253,7 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - Reicht eine Spule nicht, ist die **Nachfüllspule** im Hinweis wählbar (sonst automatisch). Bleiben weniger als 2 g übrig oder ist kein Slot für beide frei, wird stattdessen vor dem Druck getauscht.
 - Alle auswählen / abwählen; „Hinzufügen“ und „Entfernen“ sind nur mit Auswahl aktiv. Projektzugehörigkeit steht an jedem Druck.
 - Ausgabe als Schrittliste: Vorschaubild, Dauer, voraussichtlicher Start/Ende, AMS-Aktion („Ort 4 (Orange PLA) raus, Ort 6 (Lila PLA) rein“), AMS-Belegung danach und eine Begründung pro Schritt. Reicht eine Spule nicht, plant der Planer den Wechsel auf die Ersatzspule ein.
+- **Plan eingefroren:** Ändert sich das AMS (z. B. mitten im Spulenwechsel), bleibt der Plan stehen – gleiche Reihenfolge, dieselben Wechsel in denselben Slots und dieselben Nachfüllspulen, auch wenn sich zwischendurch Restgewichte in Spoolman ändern. Neu gerechnet wird, wenn ein Druck startet/endet, der Plan geändert wird oder per „Neu berechnen“.
 - Startzustand des AMS kommt per MQTT vom Drucker oder wird manuell gesetzt (4 Slots: Spule – Material und Farbe kommen dann aus Spoolman – oder Material + Farbe).
 
 **Kalkulation aus einem Projekt**

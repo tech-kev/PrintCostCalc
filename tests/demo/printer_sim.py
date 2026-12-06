@@ -8,6 +8,9 @@ Bericht (laufender Druck + AMS-Belegung). Benötigt mosquitto, mosquitto_passwd 
 
 In PrintCostCalc dann: Drucker-IP 127.0.0.1, Zugriffscode demo1234, Seriennummer DEMO0001,
 "Druckerüberwachung aktiv". Mit --finish-after N wird der Druck nach N Sekunden beendet.
+
+Spulenwechsel nachstellen: --ams-file ams.json mit [["PLA", "C12E1FFF"], …] (4 Slots, null = leer).
+Ändert sich die Datei, meldet der Simulator das neue AMS sofort (wie der echte Drucker).
 """
 import argparse
 import json
@@ -34,6 +37,7 @@ def main():
     ap.add_argument('--job', default='1_rot-stern')
     ap.add_argument('--plate', type=int, default=1)
     ap.add_argument('--finish-after', type=float, default=0)
+    ap.add_argument('--ams-file', default='')
     args = ap.parse_args()
 
     d = tempfile.mkdtemp(prefix='bambu-sim-')
@@ -47,12 +51,22 @@ def main():
     broker = subprocess.Popen(['mosquitto', '-c', f'{d}/m.conf'])
     time.sleep(1)
 
+    def ams_report(slots):
+        bits = sum(1 << i for i, s in enumerate(slots) if s)
+        return {'tray_exist_bits': format(bits, 'x'), 'ams': [{'id': '0', 'tray': [
+            {'id': str(i), 'tray_type': s[0], 'tray_color': s[1], 'tray_info_idx': 'GFA00', 'cols': [s[1]]}
+            if s else {'id': str(i)} for i, s in enumerate(slots)]}]}
+
+    def read_ams():
+        if not args.ams_file:
+            return AMS
+        with open(args.ams_file, encoding='utf-8') as f:
+            return json.load(f)
+
     report = {'print': {
         'command': 'push_status', 'gcode_state': 'RUNNING', 'subtask_name': args.job,
         'gcode_file': f'/data/Metadata/plate_{args.plate}.gcode', 'mc_percent': 37, 'mc_remaining_time': 75,
-        'ams': {'tray_exist_bits': 'f', 'ams': [{'id': '0', 'tray': [
-            {'id': str(i), 'tray_type': m, 'tray_color': c, 'tray_info_idx': 'GFA00', 'cols': [c]}
-            for i, (m, c) in enumerate(AMS)]}]}}}
+        'ams': ams_report(read_ams())}}
 
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='bambu-sim')
     c.username_pw_set('bblp', args.code)
@@ -76,8 +90,14 @@ def main():
             time.sleep(args.finish_after)
             c.publish(f'device/{args.serial}/report', json.dumps({'print': {'gcode_state': 'FINISH', 'mc_percent': 100}}))
             print('FINISH gesendet', flush=True)
+        mtime = os.path.getmtime(args.ams_file) if args.ams_file else None
         while True:
             time.sleep(1)
+            if args.ams_file and os.path.getmtime(args.ams_file) != mtime:
+                mtime = os.path.getmtime(args.ams_file)
+                report['print']['ams'] = ams_report(read_ams())
+                c.publish(f'device/{args.serial}/report', json.dumps({'print': {'ams': report['print']['ams']}}))
+                print('AMS geändert:', read_ams(), flush=True)
     except KeyboardInterrupt:
         pass
     finally:

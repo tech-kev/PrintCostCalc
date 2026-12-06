@@ -1,0 +1,16 @@
+# PrintCostCalc
+
+## Jira
+
+Epic: **SOF-96** („Printcostcalc – Features und Bugs“). Nur Tickets unter diesem Epic bearbeiten.
+
+## Release
+
+Kein Portainer-Deploy: Kevin installiert per `install.sh` auf seinem Host und aktualisiert selbst mit `update.sh` (zieht `main`).
+Ablauf: Branch → Commit → Push → PR → nach `main` mergen (`gh pr merge <nr> -R tech-kev/printcostcalc --merge --delete-branch`).
+Bei Tickets ersetzt „gemergt, Kevin fährt `update.sh`“ den Deploy-Schritt.
+
+## Tests
+
+- Unit/Integration: `tests/run_unit.sh` (Docker, Python 3.10 + 3.13). Die Laufzeit-Tests „50 Plates unter 2 s“ dürfen auf der ausgelasteten VM knapp scheitern.
+- UI-Änderungen zusätzlich echt im Browser prüfen: Spoolman-Container + Drucker-Simulator (`tests/demo/printer_sim.py`, Spulenwechsel per `--ams-file`) + App im eigenen Docker-Netz, Demo-Daten aus `tests/demo/seed_*.py`. Testport aus 4000–4999, danach Container und Netz entfernen.

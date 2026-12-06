@@ -576,3 +576,28 @@ def test_buffer_without_free_slot_keeps_old_spool_and_warns():
     w = r['warnings'][0]
     assert w['type'] == 'spule_knapp' and not w['joined'] and 'kein Slot frei' in w['text']
     assert 'Gelb27' not in r['steps'][0]['need'] and 'Gelb' in r['steps'][0]['need']
+
+
+# ── Eingefrorener Plan: Slot-Belegung von damals ─────────────────────────
+
+def test_slot_hints_keep_the_slot_from_the_earlier_plan():
+    """Rot und Gelb werden beide nicht mehr gebraucht. Ohne Vorgabe fliegt Slot 1 (Rot) raus; hat der
+    gemerkte Plan Weiß in Slot 2 gelegt, bleibt es dabei (Gelb raus) – sonst springt der Wechsel um."""
+    items = [it('W', 'Weiß'), it('G', 'Grün'), it('O', 'Orange')]
+    initial = ['Rot', 'Gelb', 'Grün', 'Orange']
+    free = run(items, initial=initial)
+    assert outs_of(free['steps'][0]) == ['Rot']
+    r = plan(items, dict(RES), initial, Config(now=NOW), base_order=['W', 'G', 'O'],
+             slot_hints={'W': ['Rot', 'Weiß', 'Grün', 'Orange']})
+    s1 = r['steps'][0]
+    assert outs_of(s1) == ['Gelb'] and ins_of(s1) == ['Weiß']
+    assert [a['slot'] for a in s1['actions']] == [1, 1]
+    assert s1['ams_after'] == ['Rot', 'Weiß', 'Grün', 'Orange']
+
+
+def test_slot_hints_never_evict_a_spool_the_step_needs():
+    items = [it('WR', 'Weiß', 'Rot')]
+    r = plan(items, dict(RES), ['Rot', 'Gelb', 'Grün', 'Orange'], Config(now=NOW),
+             slot_hints={'WR': ['Weiß', 'Rot', 'Grün', 'Orange']})
+    assert 'Rot' in r['steps'][0]['ams_after'] and 'Weiß' in r['steps'][0]['ams_after']
+    assert 'Rot' not in outs_of(r['steps'][0])
