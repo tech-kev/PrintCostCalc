@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from models import PlanFile, PlanPlate, PlanProject, PrinterFile, db
 from utils import plan_store as store
 from utils.colors import color_name, delta_e, norm_hex
-from utils.plan_match import material_key
+from utils.plan_match import material_key, material_variant
 from utils.planner import Config, Item, fmt_duration, parse_hhmm, plan
 from utils.spoolman import reel_summary
 
@@ -140,7 +140,7 @@ def available_plates():
 
 def _guess_spool(tray, spools, taken, unsure, prepared=()):
     """Spule zu einem MQTT-Slot raten – nur wenn genau eine vorbereitete bzw. genau eine aktive Spule
-    zu Material + Farbe passt."""
+    zu Material + Farbe passt, oder unter mehreren genau eine zum gemeldeten Namen (z. B. "PLA Wood")."""
     mat = material_key(tray.get('material'))
     col = norm_hex(tray.get('color'))
     hits = []
@@ -154,7 +154,25 @@ def _guess_spool(tray, spools, taken, unsure, prepared=()):
     ready = [h for h in hits if f'spool:{h}' in prepared]
     if len(ready) == 1:
         return ready[0]
+    if len(hits) > 1:
+        # Mehrere passen: die eine, deren Name/Variante zur Meldung passt (z. B. "PLA Wood" → PLA+WOOD)
+        tokens = _name_tokens(tray)
+        by_id = {sp['id']: sp for sp in spools or []}
+        named = [h for h in hits if tokens and _name_hits(tokens, by_id[h])]
+        if len(named) == 1:
+            return named[0]
     return hits[0] if len(hits) == 1 else None
+
+
+def _spool_text(sp):
+    """Name, Filamentname, Hersteller und Material-Variante einer Spule als Suchtext."""
+    return ' '.join(str(sp.get(k) or '') for k in ('name', 'filament_name', 'vendor')).lower() + \
+        ' ' + material_variant(sp.get('material'))
+
+
+def _name_hits(tokens, sp):
+    text = _spool_text(sp)
+    return sum(1 for t in tokens if re.search(rf'\b{re.escape(t)}\b', text))
 
 
 def _name_tokens(tray):
@@ -191,13 +209,15 @@ def tray_label(tray, spools):
         if not fname or len(cols) > 1:
             continue
         d = delta_e(col, cols[0]) if cols else None
-        if d is None or d > 3:
-            continue
         words = [w for w in fname.split() if material_key(w) != mat]
+        # Produktlinie aus Filamentname und Material-Variante (PLA+WOOD → wood)
+        lines = ({w.lower() for w in words} | set(material_variant(sp.get('material')).split())) & FINISH_WORDS
+        # Farbe praktisch gleich; passt auch die Produktlinie (z. B. Wood), reicht "ähnlich"
+        if d is None or d > (10 if lines & tokens else 3):
+            continue
         color_words = [w for w in words if w.lower() not in FINISH_WORDS and w.lower() not in tokens]
         if not color_words:
             continue
-        lines = {w.lower() for w in words} & FINISH_WORDS
         is_bambu = 'bambu' in (sp.get('vendor') or '').lower()
         # gleiche Produktlinie wie vom AMS gemeldet (z. B. Matte) zuerst, dann Bambu bei Bambu-Filament-ID
         key = (len(lines - tokens), -len(lines & tokens), not (bambu and is_bambu), d)
@@ -225,9 +245,8 @@ def tray_candidates(tray, spools, unsure, prepared=()):
         d = min(ds) if ds else None
         same = material_key(sp.get('material')) == mat
         color_ok = d is not None and d <= unsure
-        text = ' '.join(str(sp.get(k) or '') for k in ('name', 'filament_name', 'vendor')).lower()
         # Name zählt nur, wenn auch Material und Farbe passen (eine rote "PLA Basic" ist nicht die schwarze)
-        name_hits = sum(1 for t in tokens if re.search(rf'\b{re.escape(t)}\b', text)) if same and color_ok else 0
+        name_hits = _name_hits(tokens, sp) if same and color_ok else 0
         is_prepared = f'spool:{sp["id"]}' in prepared
         out.append({'id': sp['id'], 'location': str(sp.get('location') or ''), 'name': sp.get('name') or '',
                     'material': sp.get('material') or '', 'color': cols[0] if cols else '',

@@ -116,6 +116,9 @@ _NAMED = [
     ('Türkis', '40E0D0'), ('Hellblau', '87CEEB'), ('Blau', '0050C8'), ('Dunkelblau', '00008B'),
     ('Lila', '8000A0'), ('Violett', 'A050E0'), ('Pink', 'FF69B4'), ('Magenta', 'E0008C'),
     ('Braun', '8B4513'), ('Beige', 'F5F5DC'), ('Hautfarbe', 'F0C8A0'),
+    # Holz- und Erdtöne (z. B. PLA Wood), sonst landen sie bei Grau
+    ('Dunkelbraun', '5C4033'), ('Hellbraun', 'A67B5B'), ('Graubraun', '8E8468'), ('Sand', 'C2B280'),
+    ('Oliv', '808000'),
 ]
 
 

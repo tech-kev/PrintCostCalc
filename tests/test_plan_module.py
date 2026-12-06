@@ -677,6 +677,27 @@ def test_tray_label_names_the_color_like_spoolman():
     assert tray_label(t('PLA Basic', 'FF00AA'), sp).startswith('PLA Basic · ≈ ')
 
 
+def test_pla_wood_tray_is_recognized():
+    """SOF-108: AMS meldet "PLA Wood" (Typ PLA), Spoolman führt die Spule als PLA+WOOD "Classic Birch" →
+    Klarname, ✓/★ in der Auswahl und Vermutung statt "≈ Grau"."""
+    from utils.plan_view import _guess_spool, tray_candidates, tray_label
+    birch = {'id': 64, 'location': '64', 'name': 'Bambu Lab Classic Birch', 'filament_name': 'Classic Birch',
+             'vendor': 'Bambu Lab', 'material': 'PLA+WOOD', 'colors': ['918669']}
+    latte = {'id': 53, 'location': '53', 'name': 'Bambu Lab Matte Latte Brown', 'filament_name': 'Matte Latte Brown',
+             'vendor': 'Bambu Lab', 'material': 'PLA', 'colors': ['8A7560']}
+    black = {'id': 29, 'location': '29', 'name': 'Bambu Lab Black', 'filament_name': 'Black', 'vendor': 'Bambu Lab',
+             'material': 'PLA', 'colors': ['000000']}
+    tray = {'slot': 0, 'name': 'PLA Wood', 'material': 'PLA', 'color': '8E8466', 'tray_info_idx': 'GFA16'}
+    spools = [black, latte, birch]
+    assert tray_label(tray, spools) == 'PLA Wood Classic Birch'
+    c = tray_candidates(tray, spools, 25)
+    assert c[0]['id'] == 64 and c[0]['match'] and c[0]['name_match']
+    # Latte Brown passt farblich auch – der Name ("Wood") entscheidet
+    assert _guess_spool(tray, spools, set(), 25) == 64
+    # Ohne passende Spule: grober Farbname eines Holztons statt "Grau"
+    assert tray_label(tray, [black]) == 'PLA Wood · ≈ Graubraun'
+
+
 def test_plate_snapshot_includes_fixed_refill_when_spool_runs_out(app_ctx):
     """Ohne gemerkten Schritt: reicht Ort 25 nicht, steht die festgelegte Nachfüllspule (Ort 29) mit Rest dabei."""
     from types import SimpleNamespace
