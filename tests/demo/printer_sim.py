@@ -9,7 +9,8 @@ Bericht (laufender Druck + AMS-Belegung). Benötigt mosquitto, mosquitto_passwd 
 In PrintCostCalc dann: Drucker-IP 127.0.0.1, Zugriffscode demo1234, Seriennummer DEMO0001,
 "Druckerüberwachung aktiv". Mit --finish-after N wird der Druck nach N Sekunden beendet.
 
-Spulenwechsel nachstellen: --ams-file ams.json mit [["PLA", "C12E1FFF"], …] (4 Slots, null = leer).
+Spulenwechsel nachstellen: --ams-file ams.json mit [["PLA", "C12E1FFF"], …] (4 Slots, null = leer;
+optional als drittes Element der vom AMS gemeldete Filamentname, z. B. ["PLA", "8E8466FF", "PLA Wood"]).
 Ändert sich die Datei, meldet der Simulator das neue AMS sofort (wie der echte Drucker).
 """
 import argparse
@@ -54,7 +55,8 @@ def main():
     def ams_report(slots):
         bits = sum(1 << i for i, s in enumerate(slots) if s)
         return {'tray_exist_bits': format(bits, 'x'), 'ams': [{'id': '0', 'tray': [
-            {'id': str(i), 'tray_type': s[0], 'tray_color': s[1], 'tray_info_idx': 'GFA00', 'cols': [s[1]]}
+            {'id': str(i), 'tray_type': s[0], 'tray_color': s[1], 'tray_info_idx': 'GFA00', 'cols': [s[1]],
+             'tray_sub_brands': s[2] if len(s) > 2 else ''}
             if s else {'id': str(i)} for i, s in enumerate(slots)]}]}
 
     def read_ams():

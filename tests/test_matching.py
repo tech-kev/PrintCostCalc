@@ -130,3 +130,14 @@ def test_replacement_prefers_same_filament(spools):
     schwarz = by_loc(spools, '49')
     rep2 = find_replacement(schwarz, 200, spools)
     assert rep2['location'] == '5'
+
+
+def test_material_variant_after_plus_counts_as_base_material():
+    """SOF-108: Spoolman "PLA+WOOD" = PLA (so melden AMS und Slicer PLA Wood); "PLA-CF" bleibt eigenes Material."""
+    from utils.plan_match import material_key, material_variant
+    assert material_key('PLA+WOOD') == material_key('PLA') == material_key('PLA+') == 'PLA'
+    assert material_key('PLA-CF') != material_key('PLA')
+    assert material_variant('PLA+WOOD') == 'wood' and material_variant('PLA') == ''
+    wood = [{'id': 64, 'location': '64', 'material': 'PLA+WOOD', 'colors': ['918669'], 'remaining_weight': 800}]
+    res = match_filaments([{'key': 'w', 'material': 'PLA', 'color': '918669'}], wood, ['64'], sure=10, unsure=25)
+    assert res['w']['state'] == 'auto_sicher' and res['w']['location'] == '64'

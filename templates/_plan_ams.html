@@ -74,7 +74,7 @@
                         {% if ready %}<optgroup label="Vorbereitet (Benötigte Spulen)">{% for c in ready %}{{ spool_option(c, t) }}{% endfor %}</optgroup>{% endif %}
                         <optgroup label="{{ 'Alle anderen Spulen' if ready else 'Spulen' }}">{% for c in t.candidates|rejectattr('prepared') %}{{ spool_option(c, t) }}{% endfor %}</optgroup>
                     </select>
-                    {% if t.guess %}<div class="form-text">Vermutet (einzige passende Spule) – bitte bestätigen.</div>{% endif %}
+                    {% if t.guess %}<div class="form-text">Vermutet (einzige passende bzw. vorbereitete Spule oder Name passt) – bitte bestätigen.</div>{% endif %}
                     {% endif %}
                 </div>
                 {% endfor %}

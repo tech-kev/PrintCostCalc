@@ -18,7 +18,17 @@ MISSING_COLOR_COST = 50.0
 
 
 def material_key(material):
-    return re.sub(r'[^A-Z0-9]', '', (material or '').upper())
+    """Vergleichsschlüssel fürs Material. Ein Zusatz nach "+" ist eine Variante des Grundmaterials:
+    "PLA+WOOD" (Spoolman) = "PLA" (so meldet das AMS bzw. der Slicer PLA Wood), "PLA+" = "PLA".
+    Mit Bindestrich bleibt es ein eigenes Material ("PLA-CF" braucht z. B. eine gehärtete Düse)."""
+    base = (material or '').split('+', 1)[0]
+    return re.sub(r'[^A-Z0-9]', '', base.upper())
+
+
+def material_variant(material):
+    """Zusatz nach "+" in Kleinbuchstaben ("PLA+WOOD" → "wood"), sonst ''."""
+    parts = (material or '').split('+', 1)
+    return re.sub(r'[^a-z0-9 ]', ' ', parts[1].lower()).strip() if len(parts) > 1 else ''
 
 
 def parse_locations(filename):
