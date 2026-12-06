@@ -234,11 +234,13 @@ class Problem:
     def cost(self, free_order):
         return self.simulate(self.expand(free_order))
 
-    def simulate(self, order, substitutions=None, record=False, retire=(), additions=None):
+    def simulate(self, order, substitutions=None, record=False, retire=(), additions=None, hints=None):
         """Kosten einer Reihenfolge (KTNS). Mit record=True zusätzlich die Schrittdetails.
 
         substitutions: {(position, alte_ressource): neue_ressource} für Ersatzspulen.
         additions:     {position: {ressource}} zusätzlich im AMS (Nachfüllspule).
+        hints:         je Position die Slot-Belegung eines früher berechneten Plans (oder None) – kommt
+                       eine Spule rein, geht sie möglichst in denselben Slot wie damals (eingefrorener Plan).
         """
         self.evals += 1
         all_needs = self.needs
@@ -312,10 +314,25 @@ class Problem:
                     s0 = self.ready_start(t_end, ch) - max(1, ch)
                     if self._zone_at(s0) is not None:
                         movable = lambda cur, r: self._movable(cur, r, pos, needs, before, starts, ins_counts)  # noqa: E731
+            hint = hints[pos] if hints and pos < len(hints) else None
             for r in need:
                 if r in slots:
                     continue
-                if None in slots:
+                # Eingefrorener Plan: derselbe Slot wie bei der Berechnung, sofern er jetzt nicht gebraucht wird
+                held = hint.index(r) if hint and r in hint and hint.index(r) < SLOTS else None
+                if held is not None and slots[held] is not None and slots[held] in need:
+                    held = None
+                if held is not None and slots[held] is not None:
+                    cur = slots[held]
+                    lst = positions.get(cur)
+                    k = bisect_right(lst, pos) if lst else 0
+                    target, best_nu = held, (lst[k] if lst and k < len(lst) else None)
+                    if record:
+                        actions.append({'type': 'out', 'slot': target, 'res': cur, 'next_use': best_nu})
+                    swaps += 1
+                elif held is not None:
+                    target = held
+                elif None in slots:
                     target = slots.index(None)
                 else:
                     best_key = None
@@ -699,13 +716,16 @@ def brute_force(problem):
 
 # ── Öffentliche Schnittstelle ────────────────────────────────────────────
 
-def plan(items, resources, initial_slots, config, base_order=None, replacement_for=None, buffer_for=None):
+def plan(items, resources, initial_slots, config, base_order=None, replacement_for=None, buffer_for=None,
+         slot_hints=None):
     """Plan berechnen.
 
     items:          [Item]
     resources:      {key: {'label', 'short', 'color', 'material', 'remaining', 'assigned'}}
     initial_slots:  4 Einträge: Ressourcen-Schlüssel, 'unknown:<n>' oder None (leer)
     replacement_for(key, needed_g) → (neuer_key, resource_info) | None
+    slot_hints:     {item_id: [4 Slot-Ressourcen]} – AMS je Schritt aus einer früheren Berechnung; neue
+                    Spulen kommen möglichst wieder in denselben Slot (eingefrorener Plan bleibt stabil)
     buffer_for(key) → Puffer in g (Wiegen ist ungenau): reicht der Rest nur knapp, kommt die
                       Nachfüllspule vorsorglich dazu ins AMS. 0/None = nur, wenn sie laut Waage nicht reicht.
     """
@@ -843,8 +863,9 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
                     substitutions[(p2, key)] = new_key
             break
 
+    hints = [slot_hints.get(plannable[idx].id) for idx in order] if slot_hints else None
     sim = problem.simulate(order, substitutions=substitutions or None, record=True, retire=retire,
-                           additions=additions or None)
+                           additions=additions or None, hints=hints)
     replaced = {w['replacement']: w['resource'] for w in warnings if w.get('replacement')}
     steps = _describe(problem, plannable, order, sim, res_info, config, retire, replaced, joined)
 

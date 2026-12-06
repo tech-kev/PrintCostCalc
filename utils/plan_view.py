@@ -458,6 +458,11 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     )
     unsure = settings.plan_color_unsure or 25.0
     overrides = store.replacement_overrides()
+    # Eingefroren: Nachfüllspulen und Slot-Belegung je Schritt wie bei der letzten Berechnung – sonst
+    # würfeln geänderte Restgewichte oder die Uhrzeit die Wechsel neu (andere Spule raus als angezeigt)
+    frozen_repl = {k: int(v.split(':')[1]) for k, v in (state.get('repl') or {}).items()
+                   if frozen and isinstance(v, str) and v.startswith('spool:')}
+    slot_hints = ({int(eid): ams for eid, ams in (state.get('after') or {}).items()} if frozen else None)
 
     def replacement_for(key, needed_g):
         info = resources.get(key) or {}
@@ -465,8 +470,11 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         if not sp:
             return None
         fixed = spool_by_id.get(overrides.get(sp['id']))
+        kept = spool_by_id.get(frozen_repl.get(key)) if frozen_repl.get(key) else None
         if fixed and not fixed.get('archived'):
             rep = fixed           # zentral festgelegte Nachfüllspule
+        elif kept and not kept.get('archived'):
+            rep = kept            # eingefrorener Plan: dieselbe automatisch gewählte Nachfüllspule wie damals
         else:
             from utils.plan_match import find_replacement
             rep = find_replacement(sp, needed_g, spools, unsure=unsure, exclude_ids=needed_spool_ids)
@@ -484,7 +492,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         return refill_buffer if fixed and not fixed.get('archived') else 0.0
 
     result = plan(items, resources, plan_keys, cfg, base_order=[e.id for e in open_entries],
-                  replacement_for=replacement_for, buffer_for=buffer_for)
+                  replacement_for=replacement_for, buffer_for=buffer_for, slot_hints=slot_hints)
     if frozen:
         # Intern festgehaltene Reihenfolge ist keine Fixierung durch den Nutzer
         for st in result['steps']:
@@ -510,7 +518,10 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     if save:
         if not frozen:
             q.plan_state = {'ams': init_keys, 'order': result['order'], 'entries': entries_sig,
-                            'printing': printing_sig}
+                            'printing': printing_sig,
+                            'after': {str(st['id']): list(st['ams_after']) for st in result['steps']},
+                            'repl': {w['resource']: w['replacement'] for w in result['warnings']
+                                     if w.get('replacement')}}
         # Berechnete Reihenfolge und Zeiten merken → stabiler Plan, Fertigstellung je Projekt
         if result['order'] != [e.id for e in open_entries][:len(result['order'])]:
             store.queue_set_order(result['order'])

@@ -820,6 +820,47 @@ def _build():
     return view.build_planner(settings(), get_state(), spools, None)
 
 
+def test_frozen_plan_keeps_the_shown_changes(setup_db, client, spool_list):
+    """SOF-104: Plan sagt "Rot (Slot 2) raus, Weiß rein". Nach dem Wechsel ist der Plan eingefroren – auch wenn
+    sich danach Restgewichte ändern (Ort 49 wird nicht mehr als Nachfüllspule gebraucht), darf der Plan nicht
+    plötzlich verlangen, Ort 49 aus Slot 1 zu nehmen."""
+    from models import PlanAmsSlot, db
+    from utils import plan_view as view
+    from utils.plan_store import assign_mqtt_slot, queue_add, settings
+    from utils.worker import get_state
+    login(client)
+    schwarz, rot = _tray(0, 'PLA', '1A1A1A', 'PLA Basic'), _tray(1, 'PLA', 'C12E1F', 'PLA Basic')
+    gruen, orange = _tray(2, 'PLA', '2E8B57', 'PLA Basic'), _tray(3, 'PLA', 'F28C28', 'PLA Basic')
+    _set_ams([schwarz, rot, gruen, orange])
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    for slot, sid, tray in ((0, 10, schwarz), (1, 1, rot), (2, 3, gruen), (3, 4, orange)):
+        assign_mqtt_slot(slot, sid, tray)
+    weiss = add_file('w_weiss.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#F5F5F5', 9)]}])
+    gross = add_file('s_schwarz.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 950,
+                                             'filaments': [fil(1, '#1A1A1A', 950)]}])
+    f = gross.plates[0].filaments[0]
+    f.spoolman_spool_id, f.match_state = 5, 'manuell'       # Ort 5 (900 g) – reicht nicht, Ort 49 füllt nach
+    queue_add([weiss.plates[0].id, gross.plates[0].id])
+    db.session.commit()
+    d = view.build_planner(settings(), get_state(), [dict(s) for s in spool_list], None)
+    s1 = d['result']['steps'][0]
+    assert s1['label'].startswith('w_weiss') and not d['frozen']
+    shown = [(a['type'], a['slot'], a['res']) for a in s1['actions']]
+    assert shown[0] == ('out', 1, 'spool:1')                 # Rot raus (Ort 49 wird noch gebraucht)
+    # Wechsel wie angezeigt: Slot 2 jetzt Weiß; Ort 5 hat inzwischen mehr Rest → Ort 49 nicht mehr nötig
+    weiss_tray = _tray(1, 'PLA', 'F5F5F5', 'PLA Basic')
+    _set_ams([schwarz, weiss_tray, gruen, orange])
+    assign_mqtt_slot(1, 7, weiss_tray)
+    db.session.commit()
+    spools = [dict(s, remaining_weight=2000) if s['id'] == 5 else dict(s) for s in spool_list]
+    d = view.build_planner(settings(), get_state(), spools, None)
+    assert d['frozen']
+    s1 = d['result']['steps'][0]
+    assert [(a['type'], a['slot'], a['res']) for a in s1['actions']] == shown
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    _set_ams([])
+
+
 def test_plan_freezes_while_spools_are_changed(setup_db, client):
     """Mitten im Spulenwechsel bleibt der Plan stehen; erst Druckstart (mit zugeordneten Slots) rechnet neu."""
     from models import PlanAmsSlot, PlanQueueEntry, db
