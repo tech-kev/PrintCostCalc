@@ -2,7 +2,7 @@
 Ersatzspule, Brute-Force-Vergleich und Laufzeit."""
 import random
 import time
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timedelta
 
 import pytest
 
@@ -377,7 +377,7 @@ def test_heuristic_matches_brute_force(seed):
         initial = rnd.sample(cols + [None, None, 'unknown:3'], 4)
         cfg = Config(now=datetime(2026, 12, 1, rnd.randint(0, 23), 0), mode=rnd.choice(['wechsel', 'nacht']),
                      absences=rnd.choice([[], [NIGHT], [NIGHT, WORK], [NIGHT, dict(WORK, no_change_before=True)]]),
-                     change_s=300)
+                     change_s=300, stability_margin=0)       # hier zählt nur die Suche, nicht die Hysterese
         if rnd.random() < 0.3:
             items[rnd.randrange(n)].pin = rnd.randrange(n)
         _, heur = optimize(Problem(items, initial, cfg), base_order=list(range(n)))
@@ -488,6 +488,29 @@ def test_tpu_plate_is_not_planned_until_pinned():
     assert r['order'] == ['A', 'B']
     assert [m['id'] for m in r['manual']] == ['T'] and 'externe Spule' in r['manual'][0]['reason']
     assert not r['unplannable']
+
+
+def test_external_spool_shortage_warns_and_switches_to_replacement():
+    """SOF-115: Auch eine externe Spule (TPU) kann leer werden – Warnung, Ersatz ab dem Schritt, in dem sie nicht
+    mehr reicht, kein Nachfüll-Join (die externe Halterung fasst nur eine Spule)."""
+    res = _res_tpu()
+    res['TPU'] = dict(res['TPU'], remaining=30)
+    tpu2 = {'label': 'Ort 24 (TPU)', 'name': 'TPU', 'short': '24', 'location': '24', 'external': True, 'remaining': 500}
+    items = [it('T1', 'TPU', 'Rot', grams=20), it('T2', 'TPU', 'Rot', grams=20)]
+    items[0].pin, items[1].pin = 0, 1
+    r = plan(items, res, ['Rot', None, None, None], Config(now=NOW), base_order=['T1', 'T2'],
+             replacement_for=lambda k, n: ('TPU2', tpu2))
+    w = r['warnings'][0]
+    assert w['resource'] == 'TPU' and w['replacement'] == 'TPU2' and not w['joined']
+    assert w['text'] == 'Ort 23 (TPU) reicht nur bis Schritt 1 → vor Schritt 2 Ort 24 (TPU) einlegen ' \
+                        '(externe Spule, kein automatisches Nachfüllen)'
+    t1, t2 = r['steps']
+    assert t1['external'] == ['TPU'] and t1['external_in'] == ['TPU']
+    assert t2['external'] == ['TPU2'] and t2['external_in'] == ['TPU2'] and 'TPU2' not in t2['ams_after']
+    assert 'Ort 24 (TPU) als externe Spule einlegen' in t2['action_text']
+    assert any('als Ersatz für' in x for x in t2['reasons'])
+    grams = {g['resource']: g['needed'] for g in r['totals']['grams']}
+    assert grams['TPU'] == 20 and grams['TPU2'] == 20
 
 
 def test_pinned_tpu_plate_uses_external_spool_not_an_ams_slot():
@@ -601,3 +624,67 @@ def test_slot_hints_never_evict_a_spool_the_step_needs():
              slot_hints={'WR': ['Weiß', 'Rot', 'Grün', 'Orange']})
     assert 'Rot' in r['steps'][0]['ams_after'] and 'Weiß' in r['steps'][0]['ams_after']
     assert 'Rot' not in outs_of(r['steps'][0])
+
+
+def test_stale_slot_hints_never_show_a_spool_twice():
+    """SOF-115: Veraltete Slot-Hinweise legen Grün in Slot 4 und werfen Lila raus, obwohl Slot 3 leer ist; Lila
+    kommt später in Slot 3 zurück. Diese Befüllung darf nicht nach Schritt 1 vorgezogen werden – sonst läge Lila
+    zwischendurch doppelt im AMS und "Lila raus" stünde bei einer Spule, die drin bleibt."""
+    items = [it('L1', 'Lila', 'Schwarz'), it('G', 'Grün'), it('L2', 'Lila', 'Schwarz')]
+    hints = {'L1': ['Schwarz', 'Gelb', None, 'Lila'], 'G': ['Schwarz', 'Gelb', None, 'Grün'],
+             'L2': ['Schwarz', 'Gelb', 'Lila', 'Grün']}
+    r = plan(items, dict(RES), ['Schwarz', 'Gelb', None, 'Blau'], Config(now=NOW), base_order=['L1', 'G', 'L2'],
+             slot_hints=hints)
+    for st in r['steps']:
+        real = [k for k in st['ams_after'] if k]
+        assert len(real) == len(set(real)), st['ams_after']
+    assert ins_of(r['steps'][0]) == ['Lila'] and ins_of(r['steps'][1]) == ['Grün'] and ins_of(r['steps'][2]) == ['Lila']
+
+
+# ── Harte Prioritäten hinter fixierten Plates, stabile Reihenfolge (SOF-115) ──
+
+def test_urgent_keeps_its_pull_behind_a_pinned_plate():
+    """Vorne ein fixiertes normales Plate: "dringend" muss trotzdem direkt dahinter stehen."""
+    items = [it('P', 'Rot'), it('R1', 'Rot'), it('R2', 'Rot'), it('R3', 'Rot'), it('D', 'Blau', prio='dringend')]
+    items[0].pin = 0
+    r = run(items, initial=['Rot', None, None, None])
+    assert r['order'][:2] == ['P', 'D']
+
+
+def test_lowest_keeps_its_push_behind_a_pinned_lowest_plate():
+    items = [it('P', 'Rot', prio='niedrigst'), it('L', 'Blau', prio='niedrigst'), it('R1', 'Rot'), it('R2', 'Rot')]
+    items[0].pin = 0
+    r = run(items, initial=['Rot', 'Blau', None, None])
+    assert r['order'][-1] == 'L'
+
+
+def test_saved_order_is_kept_when_alternatives_are_only_marginally_better():
+    """Modus "wechsel" mit Abwesenheiten: Jede Reihenfolge braucht 0 Wechsel, nur die Gesamtdauer wandert mit der
+    Uhrzeit – die gespeicherte Reihenfolge darf deshalb nicht bei jedem Aufruf kippen."""
+    base = ['A', 'B', 'C', 'D']
+    for minute in range(0, 6 * 60, 20):
+        now = datetime(2026, 12, 1, 17, 0) + timedelta(minutes=minute)
+        r = plan([it('A', 'Rot', h=3), it('B', 'Rot', h=7), it('C', 'Rot', h=1.5), it('D', 'Rot', h=5)], dict(RES),
+                 ['Rot', None, None, None], Config(now=now, absences=[NIGHT, WORK]), base_order=base)
+        assert r['order'] == base, now
+
+
+def test_saved_order_changes_for_a_clear_improvement():
+    """Spart eine andere Reihenfolge einen ganzen Spulenwechsel, wird sie trotzdem übernommen."""
+    items = [it('X', 'Rot', 'Gelb', 'Grün', 'Lila'), it('B', 'Blau'), it('X2', 'Rot', 'Gelb', 'Grün', 'Lila')]
+    r = run(items, initial=['Rot', 'Gelb', 'Grün', 'Lila'])
+    assert r['order'] == ['X', 'X2', 'B'] and r['totals']['insertions'] == 1
+
+
+def test_absences_still_apply_at_the_end_of_a_long_plan_with_much_idle():
+    """Der Horizont der Abwesenheiten muss auch Pläne mit viel Leerlauf abdecken: 130 Plates à 2 h (11 Tage
+    Druckzeit) laufen bei Nacht + Arbeit rund drei Wochen – früher endete der Horizont nach Druckzeit + 7 Tagen,
+    danach "gab es keine Nacht mehr" und Drucke starteten um 2 Uhr."""
+    items = [it(f'P{i}', 'Rot', h=2) for i in range(130)]
+    for i, x in enumerate(items):
+        x.pin = i
+    r = plan(items, dict(RES), ['Rot', None, None, None], Config(now=datetime(2026, 12, 1, 16, 0), absences=[NIGHT, WORK]))
+    assert r['steps'][-1]['start'] - datetime(2026, 12, 1, 16, 0) > timedelta(days=19)
+    for st in r['steps']:
+        t = st['start'].time()
+        assert not (dtime(0, 0) <= t < dtime(5, 0)) and t < dtime(23, 30), st['start']

@@ -925,3 +925,202 @@ def test_plan_freezes_while_spools_are_changed(setup_db, client):
     PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
     db.session.commit()
     _set_ams([])
+
+
+def test_same_spool_in_two_slots_counts_once(setup_db, client):
+    """SOF-115: Dieselbe Spule kann nicht in zwei Slots liegen – die zweite Zuordnung (manuell oder MQTT) gilt als
+    unbekannte Belegung und muss neu zugeordnet werden; der Planer legt sie nie doppelt ins AMS."""
+    from models import PlanAmsSlot, Settings, db
+    from utils.plan_store import assign_mqtt_slot
+    login(client)
+    client.post('/api/plan/ams', json={'source': 'manuell', 'slots': [
+        {'slot': 0, 'spool_id': 5}, {'slot': 1, 'spool_id': 7}, {'slot': 2, 'spool_id': 5}, {'slot': 3, 'state': 'leer'}]})
+    d = _build()
+    assert d['init_keys'] == ['spool:5', 'spool:7', 'unknown:2', None]
+    schwarz_a, schwarz_b = _tray(0, 'PLA', '1A1A1A', 'PLA Basic'), _tray(1, 'PLA', '1A1A1A', 'PLA Basic')
+    _set_ams([schwarz_a, schwarz_b, _tray(2, empty=True), _tray(3, empty=True)])
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    assign_mqtt_slot(0, 5, schwarz_a)
+    assign_mqtt_slot(1, 5, schwarz_b)
+    db.session.commit()
+    d = _build()
+    assert d['init_keys'] == ['spool:5', 'unknown:1', None, None]
+    assert d['trays'][1]['duplicate'] and not d['trays'][1]['assigned'] and not d['frozen_confirmed']
+    assert 'doppelt zugeordnet' in client.get('/plan/planner').get_data(as_text=True)
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    Settings.query.first().plan_ams_source = 'auto'
+    db.session.commit()
+    _set_ams([])
+
+
+# ── Eigenschaftstest auf DB-Ebene ────────────────────────────────────────
+
+def _check_build(d, label):
+    """Regeln aus test_planner_invariants.check auf ein build_planner-Ergebnis anwenden, plus DB-Konsistenz."""
+    from tests.test_planner_invariants import check
+    r = d['result']
+    open_ids = {e.id for e in d['open_entries']}
+    planned = {st['id'] for st in r['steps']} | {u['id'] for u in r['unplannable']} | {m['id'] for m in r['manual']}
+    assert planned == open_ids, f'{label}: Schritte {planned} ≠ offene Einträge {open_ids}'
+    items = ([st['item'] for st in r['steps']] + [u['item'] for u in r['unplannable']]
+             + [m['item'] for m in r['manual']])
+    sc = {'items': items, 'config': d['config'], 'resources': d['resources'], 'initial_slots': d['plan_keys']}
+    errs = check(r, sc, strict_pins=not d['frozen'])
+    if errs:
+        detail = '\n'.join(f"  {st['n']}. {st['id']} {st['start']:%a %H:%M} need={st['need']} actions={st['actions']} "
+                           f"warn={st['warnings']} ams={st['ams_after']}" for st in r['steps'])
+        cfg = d['config']
+        raise AssertionError(f"{label}: {' | '.join(errs)}\nnow={cfg.now} mode={cfg.mode} change_s={cfg.change_s} "
+                             f"frozen={d['frozen']} ams={d['plan_keys']}\nabsences={cfg.absences}\n{detail}")
+    for st in r['steps']:
+        # Abzeichen "fixiert" = Fixierung in der Datenbank (im eingefrorenen Plan hält der Planer intern alle fest)
+        assert st['pinned'] == (st['item'].meta['entry'].pin_position is not None), f"{label}: Abzeichen {st['id']}"
+    assert len(d['printing_steps']) == len(d['printing'])
+    by_step = {st['id']: st for st in r['steps']}
+    for e in d['open_entries']:
+        st = by_step.get(e.id)
+        if st is not None:
+            assert e.planned_start == st['start'] and e.planned_end == st['end'], f'{label}: Zeiten nicht gespeichert'
+            assert e.snapshot and e.snapshot['label'] == st['label'], f'{label}: Snapshot fehlt'
+    for e in d['skipped']:
+        assert e.planned_start is None and e.planned_end is None
+
+
+def test_random_plan_states_build_and_render(setup_db, client, spool_list):
+    """Eigenschaftstest auf DB-Ebene: zufällige Plan-Zustände durch build_planner und beide Seiten.
+
+    Dimensionen: Dateien mit 1–5 Filamenten (auch nicht zugeordnet, extern, mehr als 4 Spulen), mehrere Plates
+    je Datei, Exemplare und schon gedruckte, Status druckt/abgebrochen, Prioritäten über Datei und Projekt, Pins
+    (auch außerhalb), Überspringen, AMS manuell (Spule/Material/leer) oder per MQTT (zugeordnet, geraten, unbekannt,
+    leer), laufender Druck mit Restzeit, Einstellungen (Modus, Abwesenheiten mit Pause und "keine Wechsel davor",
+    einmalige Abwesenheit, Wechselzeit, Puffer, feste Nachfüllspulen), knappe Spulen – und nach einer AMS-Änderung
+    der eingefrorene Plan. Mehr Szenarien: PLANNER_DB_SEEDS=200."""
+    import random
+    from datetime import timedelta
+    from models import (PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament, PlanPrintEvent, PlanProject,
+                        PlanQueueEntry, Settings, db)
+    from utils import plan_view as view
+    from utils.plan_store import (assign_mqtt_slot, get_queue, plate_set_counts, queue_add, queue_set_pin,
+                                  queue_set_skipped, set_plate_status, settings)
+    from utils.worker import get_state
+
+    login(client)
+    pla = [s for s in spool_list if s.get('material') == 'PLA' and s.get('color_hex')]
+    night = {'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00'}
+    work = {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00', 'no_change_before': True}
+    for seed in range(int(os.environ.get('PLANNER_DB_SEED_FROM') or 0), int(os.environ.get('PLANNER_DB_SEEDS') or 20)):
+        rnd = random.Random(1000 + seed)
+        label = f'Seed {seed}'
+        for model in (PlanQueueEntry, PlanPlateFilament, PlanPlate, PlanFile, PlanProject, PlanPrintEvent, PlanAmsSlot):
+            model.query.delete()
+        q = get_queue()
+        q.plan_state, q.checks = None, None
+        get_state().printer_state = {}
+        s = Settings.query.first()
+        now = view.local_now(s)
+        paused_night = dict(night, pause_from=(now - timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M'),
+                            pause_until=(now + timedelta(hours=20)).strftime('%Y-%m-%dT%H:%M'))
+        s.plan_mode = rnd.choice(['wechsel', 'nacht'])
+        s.plan_absences = rnd.choice([[], [night], [night, work], [paused_night, work]])
+        s.plan_absences_once = rnd.choice([[], [{'id': 'einmal', 'name': 'Weg', 'no_change_before': rnd.random() < 0.5,
+                                                 'from': (now + timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),
+                                                 'until': (now + timedelta(hours=6)).strftime('%Y-%m-%dT%H:%M')}]])
+        s.plan_change_minutes = rnd.choice([0, 5, 10])
+        s.plan_refill_buffer_g = rnd.choice([0, 30])
+        s.plan_replacements = rnd.choice([{}, {'2': 9}, {'5': 10}, {'1': 5, '5': 1}])
+        s.plan_ams_source = 'auto'
+        db.session.commit()
+        projects = [PlanProject(name=f'Projekt {seed}-{i}',
+                                priority=rnd.choice(['normal', 'hoch', 'dringend', 'niedrig', 'niedrigst']))
+                    for i in range(rnd.randint(0, 2))]
+        db.session.add_all(projects)
+        db.session.commit()
+        plates = []
+        for i in range(rnd.randint(1, 5)):
+            chosen = rnd.sample(pla, min(rnd.choice([1, 1, 2, 2, 3, 4, 5]), len(pla)))
+            fils = [fil(j + 1, '#' + sp['color_hex'], rnd.choice([0, 2, 10, 50, 300])) for j, sp in enumerate(chosen)]
+            if rnd.random() < 0.2:
+                fils.append(fil(len(fils) + 1, '#123456', 5))            # keine passende Spule → nicht zugeordnet
+            if rnd.random() < 0.15:
+                fils.append(fil(len(fils) + 1, '#101010', 5, 'TPU'))     # externe Spule (nicht zugeordnet)
+            plist = [{'index': p + 1, 'prediction': rnd.choice([600, 1800, 3600, 4 * 3600, 9 * 3600, 14 * 3600]),
+                      'weight': 10, 'filaments': fils} for p in range(rnd.choice([1, 1, 2]))]
+            pf = add_file(f'{"+".join(str(sp["location"]) for sp in chosen)}_s{seed}f{i}.gcode.3mf', plist)
+            pf.priority = rnd.choice([None, None, 'hoch', 'dringend', 'niedrig', 'niedrigst'])
+            if projects and rnd.random() < 0.6:
+                pf.project = rnd.choice(projects)
+            for plate in pf.plates:
+                plate_set_counts(plate, quantity=rnd.choice([1, 1, 2, 3]), printed=rnd.choice([0, 0, 0, 1]))
+                plates.append(plate)
+        db.session.commit()
+        printing = None
+        if rnd.random() < 0.4:
+            printing = rnd.choice(plates)
+            set_plate_status(printing, 'druckt')
+        for plate in plates:
+            if plate is not printing and rnd.random() < 0.15:
+                set_plate_status(plate, 'abgebrochen')
+        db.session.commit()
+        queue_add([p.id for p in plates if rnd.random() < 0.8] + ([printing.id] if printing else []))
+        entries = list(get_queue().entries)
+        for e in entries:
+            roll = rnd.random()
+            if roll < 0.2:
+                queue_set_pin(e.id, rnd.randint(1, len(entries) + 1))
+            elif roll < 0.35:
+                queue_set_skipped(e.id, True)
+        trays = None
+        if rnd.random() < 0.5:
+            slots = []
+            for i in range(4):
+                kind = rnd.choice(['spool', 'spool', 'material', 'leer'])
+                if kind == 'spool':
+                    slots.append({'slot': i, 'spool_id': rnd.choice(pla)['id']})
+                elif kind == 'material':
+                    slots.append({'slot': i, 'state': 'belegt', 'material': 'PLA', 'color': '#1A1A1A'})
+                else:
+                    slots.append({'slot': i, 'state': 'leer'})
+            assert client.post('/api/plan/ams', json={'source': 'manuell', 'slots': slots}).status_code == 200
+        else:
+            trays = []
+            for i in range(4):
+                if rnd.random() < 0.25:
+                    trays.append(_tray(i, empty=True))
+                else:
+                    trays.append(_tray(i, 'PLA', rnd.choice(pla)['color_hex'], 'PLA Basic'))
+            _set_ams(trays)
+            for t in trays:
+                if not t['empty'] and rnd.random() < 0.6:
+                    assign_mqtt_slot(t['slot'], rnd.choice([sp for sp in pla if sp['color_hex'] == t['color']])['id'], t)
+            db.session.commit()
+        if printing is not None and rnd.random() < 0.7:
+            st = get_state()
+            st.printer_state = dict(st.printer_state or {}, job={
+                'gcode_state': 'RUNNING', 'mc_remaining_time': rnd.choice([5, 60, 300]), 'mc_percent': 40,
+                'subtask_name': 'x', 'gcode_file': ''})
+            db.session.commit()
+        spools = [dict(sp) for sp in spool_list]
+        for sp in spools:
+            if rnd.random() < 0.3:
+                sp['remaining_weight'] = rnd.choice([0, 3, 15, 40])
+        for round_no in range(2):
+            d = view.build_planner(settings(), get_state(), spools, None)
+            _check_build(d, f'{label} Runde {round_no}')
+            for url in ('/plan/planner', '/plan/jetzt'):
+                assert client.get(url).status_code == 200, f'{label}: {url}'
+            if round_no == 0:
+                # AMS ändert sich (z. B. mitten im Spulenwechsel) → eingefrorener Plan
+                if trays is not None:
+                    trays[0] = (_tray(0, 'PLA', rnd.choice(pla)['color_hex'], 'PLA Basic') if rnd.random() < 0.7
+                                else _tray(0, empty=True))
+                    st = get_state()
+                    st.printer_state = dict(st.printer_state or {}, ams_slots=list(trays))
+                    db.session.commit()
+                else:
+                    client.post('/api/plan/ams', json={'slots': [{'slot': 0, 'spool_id': rnd.choice(pla)['id']}]})
+    for model in (PlanQueueEntry, PlanPlateFilament, PlanPlate, PlanFile, PlanProject, PlanPrintEvent, PlanAmsSlot):
+        model.query.delete()
+    get_queue().plan_state = None
+    get_state().printer_state = {}
+    Settings.query.first().plan_absences = []
+    db.session.commit()
