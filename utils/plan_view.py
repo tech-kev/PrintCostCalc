@@ -308,6 +308,12 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
             keys.append(None)
         elif t.get('spool_id'):
             key = f'spool:{t["spool_id"]}'
+            if key in keys:
+                # Dieselbe Spule kann nicht in zwei Slots liegen: die zweite Zuordnung ist falsch → unbekannt,
+                # der Slot muss neu zugeordnet werden
+                t['spool_id'], t['assigned'], t['guess'], t['duplicate'] = None, False, False, True
+                keys.append(f'unknown:{i}')
+                continue
             if key not in resources:
                 resources[key] = store.resource_info(key, spool_by_id)
             keys.append(key)
@@ -447,7 +453,9 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         plan_keys = [k if k is None or k.startswith('unknown:') else res(k) for k in state['ams']]
         saved = [eid for eid in state.get('order') or [] if any(e.id == eid for e in open_entries)]
         for it in items:
-            it.pin = saved.index(it.id) if it.id in saved else None
+            # Gemerkte Reihenfolge festhalten; Einträge, die noch nicht im gemerkten Plan stehen, behalten
+            # eine echte Fixierung und kommen sonst hinten dran
+            it.pin = saved.index(it.id) if it.id in saved else it.pin
 
     now = local_now(settings)
     # Läuft gerade ein Druck, beginnt der Plan erst nach dessen Ende
@@ -607,6 +615,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'printing_steps': printing_steps,
         'recent': recent,
         'init_keys': init_keys,
+        'plan_keys': plan_keys,
         'frozen': frozen,
         'frozen_confirmed': confirmed,
         'trays': trays,

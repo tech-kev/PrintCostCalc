@@ -241,7 +241,8 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 **Planer**
 - Links „Verfügbar“ (offene Plates nach Projekt), rechts „Im Plan“ – per Knöpfen, Checkboxen oder Drag & Drop; auf dem Handy als zwei Reiter. Der Plan wird gespeichert, gedruckte Plates erscheinen als erledigt.
 - Ressourcen sind einzelne Spulen; 1 AMS mit 4 Slots, keine externe Spule. Plates mit mehr als 4 Spulen werden als „nicht planbar“ markiert.
-- Wechselstrategie KTNS (die Spule, die am spätesten oder nie wieder gebraucht wird, fliegt raus), Reihenfolge per Greedy + lokaler Suche (deterministisch, < 2 s für 50 Plates). „Dringend“ steht immer vorne, „hoch“ weit vorne.
+- Wechselstrategie KTNS (die Spule, die am spätesten oder nie wieder gebraucht wird, fliegt raus), Reihenfolge per Greedy + lokaler Suche (deterministisch, < 2 s für 50 Plates). „Dringend“ steht immer vorne, „hoch“ weit vorne – auch hinter fixierten Plates.
+- **Stabile Reihenfolge:** Die gespeicherte Reihenfolge bleibt, solange eine andere nicht deutlich besser ist (mindestens ein halber Spulenwechsel bzw. 30 Minuten Leerlauf). Sonst würde der Plan bei jedem Aufruf kippen, weil sich mit der Uhrzeit die Gesamtdauer jeder Reihenfolge minimal verschiebt.
 - **Abwesenheiten** (Wochenplan, z. B. Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr): Ein Druck startet nur, wenn jemand da ist (Spulenwechsel inklusive). Endet er während einer Abwesenheit, steht der Drucker bis zu deren Ende – der Ablauf zeigt diesen Leerlauf. Im Modus „Abwesenheiten nutzen“ minimiert der Planer Spulenwechsel und Leerlauf gemeinsam; lange Drucke landen so von selbst in der Nacht bzw. während der Arbeit, kurze passen davor.
 - **Einmalige Abwesenheit** (z. B. Samstag 13–18 Uhr unterwegs): im Planer bzw. in der Handy-Ansicht über „Abwesenheit eintragen“/„Weg“ – Name, Von/Bis, Schnellknöpfe +1 h … +8 h – oder in den Einstellungen. Gilt zusätzlich zum Wochenplan und verschwindet nach Ablauf von selbst.
 
@@ -250,7 +251,7 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 - **Keine Wechsel vor einer Abwesenheit** (Option je Abwesenheit, z. B. morgens vor der Arbeit): Der Planer legt die Spule schon vorher ein (z. B. am Vorabend, wenn der Slot frei ist) oder wählt eine andere Reihenfolge. Geht das nicht sinnvoll, wechselt er trotzdem – mit Hinweis.
 - **Fixieren:** Per Pin-Knopf (in der Liste oder im Ablauf) bleibt ein Druck fest an seiner Position (mit ↑/↓ verschiebbar); der Planer sortiert nur den Rest.
 - Plates mit Anzahl > 1 stehen einmal pro offenem Exemplar im Plan (1/10, 2/10 …) und lassen sich einzeln fixieren oder entfernen.
-- Reicht eine Spule nicht, ist die **Nachfüllspule** im Hinweis wählbar (sonst automatisch). Bleiben weniger als 2 g übrig oder ist kein Slot für beide frei, wird stattdessen vor dem Druck getauscht.
+- Reicht eine Spule nicht, ist die **Nachfüllspule** im Hinweis wählbar (sonst automatisch). Bleiben weniger als 2 g übrig oder ist kein Slot für beide frei, wird stattdessen vor dem Druck getauscht. Das gilt auch für externe Spulen (TPU) und für Nachfüllspulen, die selbst im Plan gebraucht werden oder ihrerseits leer werden.
 - Alle auswählen / abwählen; „Hinzufügen“ und „Entfernen“ sind nur mit Auswahl aktiv. Projektzugehörigkeit steht an jedem Druck.
 - Ausgabe als Schrittliste: Vorschaubild, Dauer, voraussichtlicher Start/Ende, AMS-Aktion („Ort 4 (Orange PLA) raus, Ort 6 (Lila PLA) rein“), AMS-Belegung danach und eine Begründung pro Schritt. Reicht eine Spule nicht, plant der Planer den Wechsel auf die Ersatzspule ein.
 - **Plan eingefroren:** Ändert sich das AMS (z. B. mitten im Spulenwechsel), bleibt der Plan stehen – gleiche Reihenfolge, dieselben Wechsel in denselben Slots und dieselben Nachfüllspulen, auch wenn sich zwischendurch Restgewichte in Spoolman ändern. Neu gerechnet wird, wenn ein Druck startet/endet, der Plan geändert wird oder per „Neu berechnen“.
@@ -331,6 +332,8 @@ tests/integration/docker.sh
 tests/integration/installer.sh            # alles
 tests/integration/installer.sh debian12 new
 ```
+
+Der Planer hat zusätzlich **Eigenschaftstests**: `tests/test_planner_invariants.py` würfelt einige hundert Konstellationen aus allen Dimensionen (Zeitpunkt, AMS, Plates, Spulenreste, Prioritäten, Pins, Abwesenheiten, Modus, eingefrorener Plan) und prüft Regeln, die ein Plan nie verletzen darf; `test_random_plan_states_build_and_render` in `tests/test_plan_module.py` macht dasselbe auf Datenbank-Ebene inklusive Seitenaufruf. Mehr Durchläufe: `PLANNER_FUZZ_SEEDS=5000` bzw. `PLANNER_DB_SEEDS=200`; ein gemeldeter Seed lässt sich mit `scenario(seed)` exakt nachstellen.
 
 Es liegen keine echten Druckdateien im Repository; die Parser-Tests erzeugen minimal nachgebaute 3MF-Dateien. Eigene echte Dateien (`*.gcode.3mf`) in `tests/fixtures/` werden zusätzlich geprüft (sie sind per `.gitignore` ausgeschlossen). Testdaten für Spoolman stammen aus einer lokalen Spoolman-0.22.1-Testinstanz (`tests/demo/seed_spoolman.py`).
 

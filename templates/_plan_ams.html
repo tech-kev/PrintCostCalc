@@ -19,7 +19,7 @@
 <span class="plan-ams-slot" title="Slot {{ loop.index }}: leer">{{ color_dot([], size) }}<span class="plan-ams-label">leer</span></span>
 {%- else -%}
 <button type="button" class="plan-ams-slot plan-ams-assign {{ 'is-guess' if t.guess }} {{ 'is-unknown' if not t.spool_id }}" data-action="ams-assign"
-        title="Slot {{ loop.index }} – AMS meldet: {{ tray_text(t) }} → {{ tray_spool_text(t, res, key) }}">
+        title="Slot {{ loop.index }} – AMS meldet: {{ tray_text(t) }} → {{ tray_spool_text(t, res, key) }}{% if t.duplicate %} (Spule war doppelt zugeordnet – bitte neu zuordnen){% endif %}">
     {{- color_dot(t.colors if t.colors|length > 1 else ([t.color] if t.color else []), size) -}}
     <span class="plan-ams-label">{% if t.spool_id %}{{ (res.get(key) or {}).get('short') or '#' ~ t.spool_id }}{{ '?' if t.guess }}{% else %}?{% endif %}</span>
 </button>
