@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button with context %}
-{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint with context %}
+{% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint, present_button with context %}
 {% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
 {% block content %}
@@ -206,6 +206,7 @@
     <h4 class="mb-0">Ablauf</h4>
     <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + Abwesenheiten nutzen' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
         · Start {{ d.now.strftime('%d.%m. %H:%M') }}
+        {% if d.current_absences %}· {{ present_button(d, 'py-0 px-2') }}{% endif %}
         · <a href="#" data-action="once-absence" class="text-nowrap"><i class="bi bi-calendar-plus"></i> Abwesenheit eintragen</a>
         {% if current_user.is_admin %}· <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>{% endif %}
         · <a href="{{ url_for('plan.todo') }}"><i class="bi bi-phone"></i> Handy-Ansicht</a></div>

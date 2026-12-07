@@ -747,7 +747,8 @@ def test_unsure_filter_only_counts_open_plates(setup_db):
 
 
 def test_active_once_absence_can_be_ended_from_phone(setup_db, client):
-    """Laufende einmalige Abwesenheit: "Bin da" in der Handy-Ansicht, beendet sie sofort."""
+    """Laufende einmalige Abwesenheit: „Bin da“ in der Handy-Ansicht löscht sie sofort (SOF-117: gemeinsame Route
+    für Wochenplan und einmalige Abwesenheiten)."""
     from datetime import timedelta
     from models import Settings, db
     from utils.plan_view import local_now
@@ -755,6 +756,7 @@ def test_active_once_absence_can_be_ended_from_phone(setup_db, client):
     s = Settings.query.first()
     now = local_now(s)
     fmt = '%Y-%m-%dT%H:%M'
+    s.plan_absences = []
     s.plan_absences_once = [
         {'id': 'jetzt', 'name': 'Therme', 'from': (now - timedelta(hours=1)).strftime(fmt),
          'until': (now + timedelta(hours=1)).strftime(fmt), 'no_change_before': False},
@@ -762,10 +764,10 @@ def test_active_once_absence_can_be_ended_from_phone(setup_db, client):
          'until': (now + timedelta(days=1, hours=2)).strftime(fmt), 'no_change_before': False}]
     db.session.commit()
     page = client.get('/plan/jetzt').get_data(as_text=True)
-    assert 'data-action="once-end" data-id="jetzt"' in page and 'data-id="spaeter"' not in page
-    client.delete('/api/plan/absences/once/jetzt')
+    assert 'data-action="present-now"' in page and 'Abwesenheit ‚Therme‘ jetzt beenden' in page
+    assert client.post('/api/plan/absences/present').get_json() == {'status': 'ok', 'ended': ['Therme']}
     page = client.get('/plan/jetzt').get_data(as_text=True)
-    assert 'Therme' not in page and 'Essen' in page and 'once-end' not in page
+    assert 'Therme' not in page and 'Essen' in page and 'present-now' not in page
     s.plan_absences_once = []
     db.session.commit()
 
@@ -1123,4 +1125,128 @@ def test_random_plan_states_build_and_render(setup_db, client, spool_list):
     get_queue().plan_state = None
     get_state().printer_state = {}
     Settings.query.first().plan_absences = []
+    db.session.commit()
+
+
+# ── SOF-117: Ergebnis-Cache und „Bin da“ ─────────────────────────────────
+
+def test_plan_result_is_cached_until_inputs_change(setup_db, client, monkeypatch, spool_list):
+    """plan() läuft nur, wenn sich etwas am Eingang ändert: gleiche Seite zweimal → ein Aufruf (Treffer mit frischen
+    DB-Objekten, Seiten rendern); geänderter Spulenrest, neuer Eintrag, AMS-Änderung (eingefroren) und "Neu
+    berechnen" rechnen neu."""
+    from models import Settings, db
+    from utils import plan_view as view
+    from utils.plan_store import get_queue, queue_add, settings
+    from utils.worker import get_state
+    calls = []
+    real_plan = view.plan
+    monkeypatch.setattr(view, 'plan', lambda *a, **kw: calls.append(1) or real_plan(*a, **kw))
+    monkeypatch.setattr(view, 'local_now', lambda s: datetime(2026, 12, 7, 12, 0))   # kein Minutenwechsel im Test
+    view.clear_plan_cache()
+    login(client)
+    s = Settings.query.first()
+    s.plan_absences, s.plan_absences_once = [], []
+    get_queue().plan_state = None
+    db.session.commit()
+    # Rot und Gelb liegen schon im AMS → keine Wechsel, die Reihenfolge bleibt wie eingetragen
+    client.post('/api/plan/ams', json={'source': 'manuell', 'slots': [
+        {'slot': 0, 'spool_id': 1}, {'slot': 1, 'spool_id': 2}, {'slot': 2, 'state': 'leer'}, {'slot': 3, 'state': 'leer'}]})
+    rot = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    gelb = add_file('2_gelb.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#F4D03F', 9)]}])
+    queue_add([rot.plates[0].id, gelb.plates[0].id])
+    db.session.commit()
+    d = _build()
+    assert len(calls) == 1 and [st['label'] for st in d['result']['steps']] == ['1_rot', '2_gelb']
+    d = _build()
+    assert len(calls) == 1, 'unveränderter Plan: kein zweiter plan()-Aufruf'
+    assert [st['label'] for st in d['result']['steps']] == ['1_rot', '2_gelb']
+    assert d['result']['steps'][0]['item'].meta['entry'].plate_id == rot.plates[0].id   # frische DB-Objekte
+    html = client.get('/plan/planner').get_data(as_text=True)
+    assert '1_rot' in html and 'Ablauf' in html and len(calls) == 1
+    assert '1_rot' in client.get('/plan/jetzt').get_data(as_text=True) and len(calls) == 1
+    # Spulenrest einer im Plan genutzten Spule ändert sich → neu rechnen (Rot reicht nicht mehr)
+    spools = [dict(x, remaining_weight=5) if x['id'] == 1 else dict(x) for x in spool_list]
+    d = view.build_planner(settings(), get_state(), spools, None)
+    assert len(calls) == 2 and d['result']['warnings']
+    # Neuer Eintrag → neu rechnen
+    gruen = add_file('3_gruen.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#2E8B57', 9)]}])
+    queue_add([gruen.plates[0].id])
+    db.session.commit()
+    d = _build()
+    assert len(calls) == 3 and len(d['result']['steps']) == 3
+    _build()                                   # nach einer Umsortierung höchstens ein weiterer Aufruf
+    n = len(calls)
+    _build()
+    assert len(calls) == n
+    # AMS ändert sich → Plan eingefroren (einmal neu gerechnet, dann wieder Treffer); "Neu berechnen" verwirft ihn
+    client.post('/api/plan/ams', json={'slots': [{'slot': 2, 'spool_id': 3}]})
+    d = _build()
+    assert d['frozen'] and len(calls) == n + 1
+    _build()
+    assert len(calls) == n + 1
+    assert client.post('/api/plan/recalc').status_code == 200
+    d = _build()
+    assert not d['frozen'] and len(calls) == n + 2
+    Settings.query.first().plan_ams_source = 'auto'
+    get_queue().plan_state = None
+    db.session.commit()
+    _set_ams([])
+
+
+def test_end_current_absences_covers_the_whole_appointment():
+    """„Bin da“ um 00:30 in der Nacht (23:30–05:00): Pause bis 05:00 – auch wenn innerhalb des Termins schon eine
+    spätere Pause eingetragen war; eine laufende einmalige Abwesenheit fällt weg, spätere bleiben."""
+    from types import SimpleNamespace
+    from utils.plan_view import absences_config, current_absences, end_current_absences
+    now = datetime(2026, 12, 7, 0, 30)                                   # Montag
+    s = SimpleNamespace(
+        plan_absences=[{'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00',
+                        'pause_from': '2026-12-07T02:00', 'pause_until': '2026-12-07T04:00'},
+                       {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00'}],
+        plan_absences_once=[{'id': 'a', 'name': 'Kino', 'from': '2026-12-06T23:00', 'until': '2026-12-07T01:00'},
+                            {'id': 'b', 'name': 'Essen', 'from': '2026-12-07T19:00', 'until': '2026-12-07T21:00'}])
+    assert current_absences(absences_config(s), now) == ['Nacht', 'Kino']
+    assert end_current_absences(s, now) == ['Nacht', 'Kino']
+    nacht, arbeit = s.plan_absences
+    assert (nacht['pause_from'], nacht['pause_until']) == ('2026-12-07T00:30', '2026-12-07T05:00')
+    assert 'pause_until' not in arbeit
+    assert [a['id'] for a in s.plan_absences_once] == ['b']
+    assert current_absences(absences_config(s), now) == []
+    assert end_current_absences(s, now) == []
+
+
+def test_present_now_ends_running_weekly_absence(setup_db, client, monkeypatch):
+    """Planer um 00:30 bei laufender Abwesenheit „Nacht“: „Bin da“ im Planer und auf dem Handy pausiert den Termin
+    bis 05:00, danach rechnet der Plan mit Anwesenheit; ohne laufende Abwesenheit gibt es den Knopf nicht."""
+    from models import Settings, db
+    from utils import plan_view as view
+    from utils.plan_store import queue_add
+    monkeypatch.setattr(view, 'local_now', lambda s: datetime(2026, 12, 7, 0, 30))   # Montag, 00:30
+    login(client)
+    s = Settings.query.first()
+    s.plan_absences = [{'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00'},
+                       {'name': 'Sport', 'days': [0], 'start': '18:00', 'end': '20:00'}]
+    s.plan_absences_once = []
+    db.session.commit()
+    pf = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    queue_add([pf.plates[0].id])
+    db.session.commit()
+    d = _build()
+    assert d['current_absences'] == ['Nacht'] and d['result']['steps'][0]['start'] == datetime(2026, 12, 7, 5, 0)
+    planner = client.get('/plan/planner').get_data(as_text=True)
+    assert 'data-action="present-now"' in planner
+    assert 'title="Abwesenheit ‚Nacht‘ jetzt beenden – der Plan rechnet ab sofort mit Anwesenheit"' in planner
+    assert 'data-action="present-now"' in client.get('/plan/jetzt').get_data(as_text=True)
+    r = client.post('/api/plan/absences/present')
+    assert r.status_code == 200 and r.get_json() == {'status': 'ok', 'ended': ['Nacht']}
+    db.session.refresh(s)
+    nacht, sport = s.plan_absences
+    assert (nacht['pause_from'], nacht['pause_until']) == ('2026-12-07T00:30', '2026-12-07T05:00')
+    assert 'pause_until' not in sport
+    d = _build()
+    assert d['current_absences'] == [] and d['result']['steps'][0]['start'] < datetime(2026, 12, 7, 5, 0)
+    for url in ('/plan/planner', '/plan/jetzt'):
+        assert 'present-now' not in client.get(url).get_data(as_text=True), url
+    assert client.post('/api/plan/absences/present').get_json() == {'status': 'ok', 'ended': []}
+    s.plan_absences = []
     db.session.commit()

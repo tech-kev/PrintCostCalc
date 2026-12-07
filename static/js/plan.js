@@ -209,9 +209,10 @@
                 e.preventDefault();
                 openOnceAbsence();
                 break;
-            case 'once-end':
+            case 'present-now':
+                // „Bin da“: laufende Abwesenheiten beenden, der Plan rechnet ab sofort mit Anwesenheit
                 el.disabled = true;
-                api('/api/plan/absences/once/' + encodeURIComponent(d.id), 'DELETE').then(reload).catch(function (err) {
+                api('/api/plan/absences/present', 'POST', {}).then(reload).catch(function (err) {
                     el.disabled = false; fail(err);
                 });
                 break;
