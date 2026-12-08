@@ -131,7 +131,7 @@ document.addEventListener('DOMContentLoaded', function () {
             html += '<div class="col-auto d-flex align-items-end"><span class="badge bg-secondary mb-1">Ort ' + escAttr(data.location) + '</span></div>';
         }
         if (data.unassigned) {
-            html += '<div class="col-auto d-flex align-items-end"><span class="badge text-bg-warning mb-1 fil-unassigned" title="Im Projekt keiner Spule zugeordnet – Preis prüfen">ohne Spule</span></div>';
+            html += '<div class="col-auto d-flex align-items-end"><span class="badge text-bg-warning mb-1 fil-unassigned" title="Keiner Spule zugeordnet – Preis prüfen">ohne Spule</span></div>';
         }
         html +=
             '<div class="col">' +
@@ -275,7 +275,27 @@ document.addEventListener('DOMContentLoaded', function () {
         activeFilamentRow = null;
     };
 
-    // ── Auto-match filaments from filename locations ────────────────
+    // ── Filamente aus der hochgeladenen Datei ────────────────────────
+    // Der Server liefert den Verbrauch pro Spule (Orte aus dem Dateinamen per Farbe zugeordnet).
+    // Eine einfarbige Datei ohne Orte ersetzt eine von Hand gewählte Spule nicht, nur ihr Gewicht.
+    function applyFileFilaments(filename, filaments, totalWeight) {
+        var rows = filamentsList.querySelectorAll('.filament-row');
+        var hasLocations = /^\d+(\+\d+)*_/.test(filename.replace(/^.*[\\/]/, ''));
+        if (filaments.length === 1 && !hasLocations && rows.length === 1) {
+            rows[0].querySelector('.fil-grams').value = num(totalWeight, 0) || filaments[0].grams_used;
+        } else {
+            filamentsList.innerHTML = '';
+            filaments.forEach(function (f) {
+                f = Object.assign({}, f);
+                delete f.plan_key;
+                addFilamentRow(f);
+            });
+        }
+        updateFilamentsJson();
+        calculate();
+    }
+
+    // ── Fallback (G-Code): Gewicht gleichmäßig auf die Orte im Dateinamen ──
     function matchFilamentsFromFilename(filename, totalWeight) {
         // Parse pattern: "7+53_name.gcode.3mf" -> locations ["7", "53"]
         var basename = filename.replace(/\.(gcode\.3mf|3mf|gcode|gco)$/i, '');
@@ -464,9 +484,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
                 var jobName = document.getElementById('jobName');
                 if (!jobName.value) jobName.value = file.name.replace(/\.(3mf|gcode|gco)$/i, '');
-                // Match filaments from filename locations
+                // Filamente: aus der 3MF pro Filament, sonst nach Orten im Dateinamen
                 try {
-                    matchFilamentsFromFilename(file.name, data.filament_weight_grams || val(filamentWeight));
+                    if (Array.isArray(data.filaments) && data.filaments.length > 0) {
+                        applyFileFilaments(file.name, data.filaments, data.filament_weight_grams);
+                    } else {
+                        matchFilamentsFromFilename(file.name, data.filament_weight_grams || val(filamentWeight));
+                    }
                 } catch (e) {
                     console.error('Filament matching error:', e);
                 }

@@ -1,4 +1,4 @@
-var CACHE_NAME = 'printcostcalc-v4';
+var CACHE_NAME = 'printcostcalc-v5';
 var STATIC_ASSETS = [
     '/',
     '/static/css/style.css',
