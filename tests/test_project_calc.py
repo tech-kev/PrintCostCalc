@@ -65,6 +65,41 @@ def test_merge_keeps_manual_values(project, spool_list):
     assert merged[0] == new[0]
 
 
+UPLOAD_PLATES = [
+    {'index': 1, 'prediction': 3600, 'weight': 35,
+     'filaments': [fil(1, '#FFFFFF', 20), fil(2, '#1A1A1A', 10), fil(3, '#C12E1F', 5)]},
+    {'index': 2, 'prediction': 600, 'weight': 4, 'filaments': [fil(2, '#1A1A1A', 4)]},
+]
+
+
+def test_upload_filaments_by_location(spool_list):
+    """SOF-125: Gewicht pro Filament statt Gesamtgewicht gleichmäßig auf die Orte verteilt."""
+    from tests.fixtures.make_3mf import make_3mf
+    from utils.parser import _parse_3mf
+    from utils.project_calc import upload_calc_filaments
+    plates = _parse_3mf(make_3mf(UPLOAD_PLATES))['plates']
+    fils = upload_calc_filaments(plates, '11+5+1+2_panda.gcode.3mf', spool_list)
+    assert [(f['location'], f['grams_used']) for f in fils] == [('11', 20), ('5', 14), ('1', 5)]
+    assert fils[0]['spool_price'] == 19.99 and not any(f.get('unassigned') for f in fils)
+
+    # Ohne Orte: richtige Gewichte, aber ohne Spule
+    fils = upload_calc_filaments(plates, 'panda.gcode.3mf', spool_list)
+    assert [f['grams_used'] for f in fils] == [20, 14, 5]
+    assert all(f['unassigned'] and f['spool_price'] == 0 for f in fils)
+
+
+def test_parse_file_returns_filaments(setup_db, client):
+    from io import BytesIO
+
+    from tests.fixtures.make_3mf import make_3mf
+    login(client)
+    r = client.post('/api/parse-file', data={'file': (BytesIO(make_3mf(UPLOAD_PLATES)), '11+5+1_panda.3mf')},
+                    content_type='multipart/form-data')
+    data = r.get_json()
+    assert data['filament_weight_grams'] == 39
+    assert [(f['location'], f['grams_used']) for f in data['filaments']] == [('11', 20), ('5', 14), ('1', 5)]
+
+
 def test_create_link_refresh_and_unlink(project, client):
     from models import Calculation, PlanPlate, db
     login(client)

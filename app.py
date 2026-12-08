@@ -1028,6 +1028,13 @@ def api_parse_file():
     try:
         result = parse_file(f)
         app.logger.info("Parsed uploaded file '%s'", log_safe(f.filename, 200))
+        if any(p.get('filaments') for p in result.get('plates') or []):
+            from utils.project_calc import upload_calc_filaments
+            s = get_settings()
+            spools, _ = get_spools_cached(s.spoolman_url) if s.spoolman_url else ([], None)
+            result['filaments'] = upload_calc_filaments(
+                result['plates'], f.filename, spools,
+                sure=s.plan_color_sure or 10.0, unsure=s.plan_color_unsure or 25.0)
         return jsonify(result)
     except Exception as e:
         app.logger.error("Failed to parse uploaded file '%s': %s", log_safe(f.filename, 200), e)
