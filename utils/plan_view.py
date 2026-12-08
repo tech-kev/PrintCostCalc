@@ -457,7 +457,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
             # eine echte Fixierung und kommen sonst hinten dran
             it.pin = saved.index(it.id) if it.id in saved else it.pin
 
-    now = local_now(settings)
+    now0 = now = local_now(settings)
     # Läuft gerade ein Druck, beginnt der Plan erst nach dessen Ende
     ps = (worker_state.printer_state or {}) if worker_state else {}
     job = ps.get('job') or {}
@@ -472,8 +472,21 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
             if p.started_at:
                 end = to_local(p.started_at, settings) + timedelta(seconds=p.print_seconds or 0)
                 now = max(now, end)
+    # Laufender Druck als "Schritt 0": Spulen, die er nutzt, bleiben drin; andere Slots können währenddessen
+    # schon umgerüstet werden. Ist unklar, welche Slots er nutzt (unzugeordnetes Filament, Druck ohne
+    # bekannte Plate), gilt das ganze AMS als belegt.
+    running_s = max(0, int((now - now0).total_seconds()))
+    running_needs = set()
+    if running_s:
+        for p in printing_plates:
+            running_needs |= {store.filament_resource_key(f) for f in p.filaments}
+        loaded = {k for k in plan_keys if k}
+        if not printing_plates or not running_needs <= loaded:
+            running_needs = loaded
 
     cfg = Config(
+        running_s=running_s,
+        running_needs=frozenset(running_needs),
         mode='nacht' if settings.plan_mode == 'nacht' else 'wechsel',
         now=now,
         absences=absences_config(settings),
@@ -638,7 +651,8 @@ def step_snapshot(st, resources):
     return {
         'label': st['label'],
         'duration_s': st['duration_s'],
-        'actions': [{'type': a['type'], 'slot': a['slot'], 'res': a['res']} for a in st['actions']],
+        'actions': [{'type': a['type'], 'slot': a['slot'], 'res': a['res'], 'now': bool(a.get('now'))}
+                    for a in st['actions']],
         'external_in': list(st.get('external_in') or []),
         'ams_after': list(st['ams_after']),
         'filaments': [dict(f) for f in st.get('filaments') or []],
