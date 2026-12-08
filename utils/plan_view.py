@@ -567,10 +567,23 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
             if p.started_at:
                 end = to_local(p.started_at, settings) + timedelta(seconds=p.print_seconds or 0)
                 now = max(now, end)
+    # Laufender Druck als "Schritt 0": Spulen, die er nutzt, bleiben drin; andere Slots können währenddessen
+    # schon umgerüstet werden. Ist unklar, welche Slots er nutzt (unzugeordnetes Filament, Druck ohne
+    # bekannte Plate), gilt das ganze AMS als belegt.
+    running_s = max(0, int((now - wall_now).total_seconds()))
+    running_needs = set()
+    if running_s:
+        for p in printing_plates:
+            running_needs |= {store.filament_resource_key(f) for f in p.filaments}
+        loaded = {k for k in plan_keys if k}
+        if not printing_plates or not running_needs <= loaded:
+            running_needs = loaded
     # Auf die Minute: gleiche Minute → gleicher Plan (Ergebnis-Cache; geplante Zeiten ohne Sekunden)
     now = now.replace(second=0, microsecond=0)
 
     cfg = Config(
+        running_s=running_s,
+        running_needs=frozenset(running_needs),
         mode='nacht' if settings.plan_mode == 'nacht' else 'wechsel',
         now=now,
         absences=absences_config(settings),
@@ -622,6 +635,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'entries': entries_sig, 'printing': printing_sig, 'ams': plan_keys, 'frozen': frozen,
         'now': now.strftime(ABSENCE_DT),
         'config': [cfg.mode, cfg.change_s, cfg.change_value_s, cfg.step_offset, cfg.absences],
+        'running': [cfg.running_s // 60, sorted(cfg.running_needs)],
         'unsure': unsure, 'refill_buffer': refill_buffer, 'needed': sorted(needed_spool_ids),
         'overrides': {str(k): v for k, v in overrides.items()}, 'frozen_repl': frozen_repl,
         'slot_hints': {str(k): v for k, v in slot_hints.items()} if slot_hints else None,
@@ -760,7 +774,8 @@ def step_snapshot(st, resources):
     return {
         'label': st['label'],
         'duration_s': st['duration_s'],
-        'actions': [{'type': a['type'], 'slot': a['slot'], 'res': a['res']} for a in st['actions']],
+        'actions': [{'type': a['type'], 'slot': a['slot'], 'res': a['res'], 'now': bool(a.get('now'))}
+                    for a in st['actions']],
         'external_in': list(st.get('external_in') or []),
         'ams_after': list(st['ams_after']),
         'filaments': [dict(f) for f in st.get('filaments') or []],

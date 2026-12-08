@@ -210,6 +210,7 @@
                     <li class="list-group-item">
                         <label class="d-flex align-items-center gap-2 mb-0">
                             <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-{{ a.type }}-{{ a.slot }}" {{ 'checked' if (p.id ~ '-' ~ a.type ~ '-' ~ a.slot) in checks.todo }}>
+                            {% if a.now %}<span class="badge text-bg-info" title="Schon während des laufenden Drucks möglich – der Slot wird dabei nicht gebraucht">jetzt</span>{% endif %}
                             <span class="badge {{ 'text-bg-danger' if a.type == 'out' else 'text-bg-success' }}">Slot {{ a.slot + 1 }} {{ 'raus' if a.type == 'out' else 'rein' }}</span>
                             <span class="min-w-0">{{ res_line(a.res, res) }}</span>
                         </label>

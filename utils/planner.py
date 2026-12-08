@@ -13,9 +13,11 @@ Wechselstrategie bei fester Reihenfolge: KTNS (Keep Tool Needed Soonest, Tang &
 Denardo 1988) – muss ein Slot frei werden, fliegt die Spule, die am spätesten oder
 nie wieder gebraucht wird. Für eine feste Reihenfolge ist das optimal.
 
-Reihenfolge: Greedy (größte Überschneidung mit dem AMS-Inhalt) mit mehreren Starts,
-danach lokale Suche (Insert, Swap, 2-opt, Or-opt) mit festem Bewertungsbudget –
-deterministisch, unabhängig von der Rechnergeschwindigkeit.
+Reihenfolge: Greedy (größte Überschneidung mit dem AMS-Inhalt) mit mehreren Starts, im Modus
+"nacht" zusätzlich ein zeitbewusster Start (füllt die Lücke bis zur nächsten Abwesenheit bzw.
+überbrückt sie mit wenig Leerlauf), danach lokale Suche (Insert, Swap, 2-opt, Or-opt) mit festem
+Bewertungsbudget – deterministisch, unabhängig von der Rechnergeschwindigkeit. Kopien derselben
+Plate sind austauschbar: gleiche Klassenfolge = gleiche Kosten, nur einmal bewertet.
 
 Zeitachse
   * Abwesenheiten (Wochenplan, z. B. Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr):
@@ -29,10 +31,10 @@ Kosten
       Modus "nacht" ("Abwesenheiten nutzen"): ein Spulenwechsel ist `change_value_s`
       Leerlauf wert – lange Drucke wandern dadurch von selbst in Nacht und Arbeitszeit.
       Modus "wechsel": nur als Gleichstandsregel.
-  * Priorität "dringend" steht hart vorne, "hoch" bekommt eine starke Positionsstrafe.
-    "niedrig" bekommt eine Strafe, je weiter vorne es steht; "niedrigst" steht hart am Ende.
-    Prioritäten übersteuern den Modus. Die harten Regeln zählen je Plate, das falsch davor bzw.
-    dahinter steht – so wirken sie auch hinter einem fixierten Plate noch.
+  * Priorität "dringend" steht hart vorne, "niedrigst" hart am Ende. "hoch" zieht nach vorne,
+    "niedrig" nach hinten – weich: eine Position ist einen halben bzw. einen viertel Spulenwechsel
+    wert, Wechsel werden dafür also nicht in Serie erkauft. Die harten Regeln zählen je Plate, das
+    falsch davor bzw. dahinter steht – so wirken sie auch hinter einem fixierten Plate noch.
   * Fixierte Plates (Item.pin) stehen fest an ihrer Position; optimiert wird nur der Rest.
   * Stabilität: Die gespeicherte Reihenfolge bleibt, solange eine andere nicht deutlich besser ist
     (STABILITY_MARGIN). Sonst springt der Plan bei jedem Aufruf, weil sich mit der Uhrzeit die
@@ -45,8 +47,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 
 SLOTS = 4
-HIGH_POSITION_WEIGHT = 2.0
-LOW_POSITION_WEIGHT = 1.0
+# "hoch"/"niedrig": Kosten je Position (1.0 = ein Spulenwechsel bzw. change_value_s Leerlauf)
+HIGH_POSITION_WEIGHT = 0.5
+LOW_POSITION_WEIGHT = 0.25
 URGENT_VIOLATION = 1e6
 # Modus "wechsel": Gesamtdauer nur als Gleichstandsregel (100 h ≈ 0,04 Einlagen)
 TIME_TIEBREAK_PER_S = 1e-7
@@ -92,6 +95,10 @@ class Config:
     step_offset: int = 0                # angezeigte Schrittnummern verschieben (1 = laufender Druck ist Schritt 1)
     eval_budget: int = None             # None = EVAL_WORK / Anzahl Plates
     stability_margin: float = STABILITY_MARGIN   # gespeicherte Reihenfolge nur bei klarer Verbesserung verlassen
+    # Laufender Druck: `now` ist sein Ende, er läuft seit `running_s` Sekunden davor. Slots, deren Spule er
+    # nicht nutzt (running_needs), können währenddessen schon umgerüstet werden ("jetzt schon rein").
+    running_s: int = 0
+    running_needs: frozenset = frozenset()
 
 
 def parse_hhmm(value, default):
@@ -194,12 +201,33 @@ def nochange_zones(now, absences, days=14):
 # ── Simulation (KTNS) ────────────────────────────────────────────────────
 
 class Problem:
-    def __init__(self, items, initial_slots, config):
+    def __init__(self, items, initial_slots, config, resources=None, replacement_for=None, buffer_for=None):
         self.items = items
         self.config = config
         self.initial = list(initial_slots or [])[:SLOTS]
         self.initial += [None] * (SLOTS - len(self.initial))
         self.needs = [tuple(sorted(set(it.resources))) for it in items]
+        # Nachfüllspulen in der Optimierung: Kann eine Spule knapp werden, rechnet jede Bewertung die Ersetzungen
+        # mit (Extra-Einlage, freier Slot für beide). Die Ersatzspule je Spule wird nur einmal gesucht.
+        self.resources = resources or {}
+        self.buffer_for = buffer_for
+        self._repl_raw, self._repl_cache = replacement_for, {}
+        self.refill = False
+        if resources:
+            total = {}
+            for it in items:
+                for k, g in (it.grams or {}).items():
+                    total[k] = total.get(k, 0.0) + (g or 0.0)
+            for k, g in total.items():
+                rem = (resources.get(k) or {}).get('remaining')
+                buf = max(0.0, float(buffer_for(k) or 0.0)) if buffer_for else 0.0
+                if rem is not None and g > rem - buf + 1e-6:
+                    self.refill = True
+                    break
+        # Laufender Druck (Fenster [-running_s, 0) vor `now`): belegte und unbekannte Slots dürfen nicht raus
+        self.running_s = max(0, int(config.running_s or 0))
+        self.running_block = set(config.running_needs or ()) | {
+            k for k in self.initial if isinstance(k, str) and k.startswith('unknown:')}
         self.prio = [it.priority for it in items]
         self.urgent = [p == 'dringend' for p in self.prio]
         self.high = [p == 'hoch' for p in self.prio]
@@ -216,9 +244,18 @@ class Problem:
                       for a, b, _ in self.windows if b > self.now]
         self.win_names = [n for a, b, n in self.windows if b > self.now]
         self.win_starts = [a for a, _ in self.win_s]
+        all_zones = nochange_zones(self.now, config.absences, days=horizon)
         self.zones_s = [((a - self.now).total_seconds(), (b - self.now).total_seconds(), n)
-                        for a, b, n in nochange_zones(self.now, config.absences, days=horizon) if b > self.now]
+                        for a, b, n in all_zones if b > self.now]
         self.zone_starts = [z[0] for z in self.zones_s]
+        # Abwesenheiten/Zonen im Fenster des laufenden Drucks (liegt vor `now`, deshalb eigene Listen)
+        run0 = -self.running_s
+        self.run_win_s = [((a - self.now).total_seconds(), (b - self.now).total_seconds())
+                          for a, b, _ in self.windows if (b - self.now).total_seconds() > run0]
+        self.run_zones_s = [((a - self.now).total_seconds(), (b - self.now).total_seconds())
+                            for a, b, _ in all_zones if (b - self.now).total_seconds() > run0]
+        # Davor liegt nichts Bekanntes (Abwesenheiten werden ab dem Vortag berechnet)
+        self.run_known_s = (datetime.combine(self.now.date() - timedelta(days=1), time()) - self.now).total_seconds()
         if config.mode == 'nacht':
             self.time_weight = 1.0 / max(60, int(config.change_value_s or 3600))
         else:
@@ -233,6 +270,16 @@ class Problem:
             self.pinned[p] = i
         pinned_idx = set(self.pinned.values())
         self.free = [i for i in range(n) if i not in pinned_idx]
+        # Kosten-Cache nach Klassenfolge: Kopien derselben Plate (gleiche Spulen, Dauer, Priorität, Gramm) sind
+        # austauschbar – ihre Vertauschung ist dieselbe Reihenfolge und kostet keine neue Bewertung
+        classes = {}
+        self.cls = []
+        for i, it in enumerate(items):
+            key = (self.needs[i], self.durations[i], self.prio[i],
+                   tuple(sorted((k, round(float(v or 0), 3)) for k, v in (it.grams or {}).items())),
+                   tuple(sorted(it.external or [])))
+            self.cls.append(classes.setdefault(key, len(classes)))
+        self._cost_cache = {}
 
     def expand(self, free_order):
         """Reihenfolge der freien Plates → vollständige Reihenfolge mit den fixierten."""
@@ -242,8 +289,40 @@ class Problem:
         return [self.pinned[pos] if pos in self.pinned else next(it)
                 for pos in range(len(self.items))]
 
+    def replacement_for(self, key, needed_g):
+        """Ersatzspule je Spule – einmal gesucht, dann für alle Bewertungen und den Plan gleich."""
+        if key not in self._repl_cache:
+            self._repl_cache[key] = self._repl_raw(key, needed_g) if self._repl_raw else None
+        return self._repl_cache[key]
+
     def cost(self, free_order):
-        return self.simulate(self.expand(free_order))
+        full = self.expand(free_order)
+        key = tuple(self.cls[i] for i in full)
+        c = self._cost_cache.get(key)
+        if c is None:
+            if self.refill:
+                rf = refill_plan(full, self.items, self.resources, self.replacement_for, self.buffer_for)
+                c = self.simulate(full, substitutions=rf['substitutions'] or None, retire=rf['retire'],
+                                  additions=rf['additions'] or None)
+            else:
+                c = self.simulate(full)
+            self._cost_cache[key] = c
+        return c
+
+    def can_change_now(self, old, new):
+        """Lässt sich der Tausch old → new schon während des laufenden Drucks machen? Der Slot darf vom
+        laufenden Druck nicht gebraucht werden, die neue Spule nicht schon drin liegen, und im Fenster muss
+        jemand da sein, ohne dass eine "keine Wechsel"-Zone gilt."""
+        if not self.running_s or old in self.running_block or new in self.initial:
+            return False
+        a, b = max(-self.running_s, self.run_known_s), 0.0
+        if b <= a:
+            return False
+        cands = [a] + [e for s, e in self.run_win_s if a < e < b] + [e for s, e in self.run_zones_s if a < e < b]
+        for t in cands:
+            if not any(s <= t < e for s, e in self.run_win_s) and not any(s <= t + 0.5 and t < e for s, e in self.run_zones_s):
+                return True
+        return False
 
     def simulate(self, order, substitutions=None, record=False, retire=(), additions=None, hints=None):
         """Kosten einer Reihenfolge (KTNS). Mit record=True zusätzlich die Schrittdetails.
@@ -420,18 +499,24 @@ class Problem:
         cost += self.time_weight * makespan
         if not record:
             return cost
-        # Vorgezogene Wechsel in die Schrittdetails übernehmen
+        # Vorgezogene Wechsel in die Schrittdetails übernehmen (t = -1: schon während des laufenden Drucks)
+        now_actions = []
         for k, t, slot in moves:
             moved = [a for a in steps[k]['actions'] if a['slot'] == slot]
             steps[k]['actions'] = [a for a in steps[k]['actions'] if a['slot'] != slot]
             for a in moved:
                 a['moved_from'] = k
-            steps[t]['actions'].extend(moved)
+            if t < 0:
+                for a in moved:
+                    a['now'] = True
+                now_actions.extend(moved)
+            else:
+                steps[t]['actions'].extend(moved)
             new = next(a['res'] for a in moved if a['type'] == 'in')
-            for t2 in range(t, k):
+            for t2 in range(max(t, 0), k):
                 steps[t2]['ams_after'][slot] = new
         base = self.now
-        return {'cost': cost, 'insertions': insertions, 'swaps': swaps, 'steps': steps,
+        return {'cost': cost, 'insertions': insertions, 'swaps': swaps, 'steps': steps, 'now_actions': now_actions,
                 'timeline': [(base + timedelta(seconds=a), base + timedelta(seconds=b)) for a, b in timeline]}
 
     def _zone_at(self, t):
@@ -453,7 +538,8 @@ class Problem:
                 return False
             if self._zone_at(starts[t] - max(1, change_s * (ins_counts[t] + 1))) is None:
                 return True
-        return False
+        # Noch vor Schritt 1: während des laufenden Drucks
+        return self.can_change_now(cur, r)
 
     def _avoid_zone_changes(self, needs, before, ins_det, ins_counts, order, timeline):
         """Wechsel, die in eine "keine Wechsel"-Zone fallen, auf einen früheren Schritt vorziehen
@@ -481,11 +567,14 @@ class Problem:
                         target = t
                         break
                     t -= 1
+                if target is None and t < 0 and self.can_change_now(old, new):
+                    target = -1          # schon während des laufenden Drucks (kostet keine Wechselzeit)
                 if target is None:
                     continue
                 moves.append((k, target, slot))
                 ins_counts[k] -= 1
-                ins_counts[target] += 1
+                if target >= 0:
+                    ins_counts[target] += 1
                 for t2 in range(target + 1, k + 1):
                     before[t2][slot] = new
         penalty = 0.0
@@ -591,6 +680,62 @@ def _greedy(problem, first=None):
     return order
 
 
+def _greedy_time(problem, noise=None):
+    """Zeitbewusster Start (Modus "nacht"): Zeitachse mitführen und je Position die Plate wählen, die die Lücke
+    bis zur nächsten Abwesenheit füllt oder sie mit wenig Leerlauf überbrückt – fehlende Spulen zählen wie
+    Wechsel, Leerlauf wie in den Kosten. noise(i) → Zufallsanteil für Varianten (fester Seed)."""
+    remaining = list(problem.free)
+    order = []
+    loaded = [s for s in problem.initial if s is not None]
+    recent = {r: i for i, r in enumerate(loaded)}
+    tick = len(loaded)
+    t = 0.0
+    change_s = problem.config.change_s
+    tw = problem.time_weight
+    durations = problem.durations
+
+    def advance(i):
+        nonlocal t, tick
+        need = problem.needs[i]
+        missing = sum(1 for r in need if r not in loaded)
+        t = problem.ready_start(t, change_s * missing) + durations[i]
+        for r in need:
+            if r not in loaded:
+                if len(loaded) >= SLOTS:
+                    cand = [x for x in loaded if x not in need]
+                    loaded.remove(min(cand, key=lambda x: recent.get(x, -1)))
+                loaded.append(r)
+            recent[r] = tick
+            tick += 1
+
+    for pos in range(len(problem.items)):
+        if pos in problem.pinned:
+            advance(problem.pinned[pos])
+            continue
+        urgent_left = [i for i in remaining if problem.urgent[i]]
+        not_lowest = [i for i in remaining if not problem.lowest[i]]
+        pool = urgent_left or not_lowest or remaining
+        best = None
+        for i in pool:
+            need = problem.needs[i]
+            missing = sum(1 for r in need if r not in loaded)
+            start = problem.ready_start(t, change_s * missing)
+            end = start + durations[i]
+            idle = start - change_s * missing - t
+            k = problem._window_at(end)
+            if k is not None and len(remaining) > 1:
+                idle += problem.win_s[k][1] - end            # Drucker steht bis zum Ende der Abwesenheit
+            score = missing + tw * idle + (noise(i) if noise else 0.0)
+            key = (round(score, 6), 0 if problem.high[i] else (2 if problem.low[i] else 1), -durations[i], i)
+            if best is None or key < best[0]:
+                best = (key, i)
+        i = best[1]
+        remaining.remove(i)
+        order.append(i)
+        advance(i)
+    return order
+
+
 def _local_search(problem, order, budget):
     """Insert-, Swap-, 2-opt- und Or-opt-Nachbarschaften, first improvement (nur freie Plates)."""
     best_cost = problem.cost(order)
@@ -685,6 +830,15 @@ def optimize(problem, base_order=None):
         else:
             starts.append(base)
     starts.append(_greedy(problem))
+    # Zeitbewusste Starts (Modus "nacht" mit Abwesenheiten): einer ohne, bei überschaubaren Plänen zwei mit
+    # festem Zufallsanteil (große Pläne: Laufzeit)
+    time_start = None
+    if problem.config.mode == 'nacht' and problem.win_s:
+        time_start = _greedy_time(problem)
+        starts.append(time_start)
+        for v in range(2 if n <= 30 else 0):
+            rnd_v = random.Random(100 + v)
+            starts.append(_greedy_time(problem, noise=lambda i, r=rnd_v: r.random() * 0.8))
     # Mehrere Greedy-Starts (jede Plate einmal vorne), begrenzt für große Pläne
     first_candidates = list(problem.free) if n <= 30 else []
     for f in first_candidates:
@@ -703,12 +857,15 @@ def optimize(problem, base_order=None):
     best_order, best_cost = scored[0][2], scored[0][0]
     # Lokale Suche auf den besten Startlösungen; das Budget wird aufgeteilt. Die gespeicherte Reihenfolge
     # bekommt die Hälfte: Ist sie auskonvergiert, "kriecht" der Plan bei späteren Aufrufen nicht weiter.
+    # Der zeitbewusste Start ist immer dabei – als Startlösung oft schlechter, nach der lokalen Suche
+    # bei großen Plänen aber häufig die beste.
     tops = scored[:4]
-    if base is not None and not any(s is base for _, _, s in tops):
-        tops = tops[:3] + [next(t for t in scored if t[2] is base)]
-    for cost, _, s in sorted(tops, key=lambda t: t[2] is not base):
+    for must in (base, time_start):
+        if must is not None and not any(s == must for _, _, s in tops):
+            tops = tops[:-1] + [next(t for t in scored if t[2] == must)]
+    for cost, _, s in sorted(tops, key=lambda t: t[2] != base):
         rest = budget - problem.evals
-        share = max(1, rest // 2 if s is base else rest // max(1, len(tops) - 1))
+        share = max(1, rest // 2 if s == base else rest // max(1, len(tops) - 1))
         o, c = _local_search(problem, list(s), min(budget, problem.evals + share))
         if c < best_cost - 1e-9:
             best_order, best_cost = o, c
@@ -995,7 +1152,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
             it.external = external
             plannable.append(it)
 
-    problem = Problem(plannable, initial_slots, config)
+    problem = Problem(plannable, initial_slots, config, resources, replacement_for, buffer_for)
     base = None
     if base_order is not None:
         pos = {it.id: i for i, it in enumerate(plannable)}
@@ -1003,7 +1160,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         base += [i for i in range(len(plannable)) if i not in base]
     order, _ = optimize(problem, base)
 
-    rf = refill_plan(order, plannable, resources, replacement_for, buffer_for, config.step_offset or 0)
+    rf = refill_plan(order, plannable, resources, problem.replacement_for, buffer_for, config.step_offset or 0)
     pos_grams, substitutions, additions = rf['pos_grams'], rf['substitutions'], rf['additions']
     joined, warnings, retire, res_info = rf['joined'], rf['warnings'], rf['retire'], rf['res_info']
 
@@ -1061,6 +1218,8 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         'order': [plannable[i].id for i in order],
         'resources': res_info,
         'search_exhausted': problem.exhausted,
+        # Wechsel, die schon während des laufenden Drucks möglich sind (stehen auch in steps[0]['actions'])
+        'now_actions': list(sim.get('now_actions') or []),
     }
 
 
@@ -1102,9 +1261,10 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
     # die dazukommen (die alte bleibt drin); nur ein Austausch einer leeren Spule bleibt an seiner Stelle.
     # Nicht vorziehen, wenn die Spule vorher schon (in einem anderen Slot) im AMS lag – sonst stünde sie
     # zwischendurch doppelt drin (kommt bei veralteten Slot-Hinweisen eines eingefrorenen Plans vor).
-    initially_empty = {s for s in range(SLOTS) if problem.initial[s] is None}
+    now_actions = sim.get('now_actions') or []          # schon während des laufenden Drucks
+    initially_empty = {s for s in range(SLOTS) if problem.initial[s] is None} - {a['slot'] for a in now_actions}
     first_fill = {}
-    present = {k for k in problem.initial if k is not None}
+    present = {k for k in problem.initial if k is not None} | {a['res'] for a in now_actions if a['type'] == 'in'}
     for st in raw:
         for a in st['actions']:
             swap_in = a['type'] == 'in' and a['res'] in replaced and a['res'] not in joined
@@ -1130,6 +1290,8 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
     tl, tinfo = problem._timeline(order, shown_ins, detail=True)
     base = problem.now
     ams = list(problem.initial)
+    for a in now_actions:
+        ams[a['slot']] = a['res'] if a['type'] == 'in' else None
     ext_loaded = []          # zuletzt eingelegte externe Spule(n)
     for st in raw:
         pos, idx = st['pos'], st['idx']
@@ -1143,7 +1305,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
         fill = []
         if pos == 0:
             fill = [a for _, a in prefetch]
-            actions = list(actions) + fill
+            actions = list(now_actions) + list(actions) + fill
         for a in actions:
             if a['type'] == 'in':
                 ams[a['slot']] = a['res']
@@ -1152,13 +1314,18 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
         reasons = []
         outs = [a for a in actions if a['type'] == 'out']
         ins = [a for a in actions if a['type'] == 'in']
-        parts = []
+        parts, parts_now = [], []
         for a in outs:
-            parts.append(f'{_res_text(res_info, a["res"])} raus')
+            (parts_now if a.get('now') else parts).append(f'{_res_text(res_info, a["res"])} raus')
         for a in ins:
-            parts.append(f'{_res_text(res_info, a["res"])} rein (Slot {a["slot"] + 1})')
+            (parts_now if a.get('now') else parts).append(f'{_res_text(res_info, a["res"])} rein (Slot {a["slot"] + 1})')
         for r in ext_in:
             parts.append(f'{_res_text(res_info, r)} als externe Spule einlegen')
+        if parts_now:
+            text = 'Jetzt schon, während der laufende Druck läuft: ' + ', '.join(parts_now)
+            action_text = text + (' · vor dem Start: ' + ', '.join(parts) if parts else '')
+        else:
+            action_text = ', '.join(parts) if parts else 'keine AMS-Änderung'
         for a in outs:
             name = _res_name(res_info, a['res'])
             if a['res'] in retire:
@@ -1178,8 +1345,13 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
                     if z is not None:
                         break
                 zname = problem.zones_s[z][2] if z is not None else 'der Abwesenheit'
-                reasons.append(f'{_res_name(res_info, a["res"])} schon jetzt rein, damit vor {zname} '
-                               f'(Schritt {a["moved_from"] + 1 + off}) kein Wechsel nötig ist')
+                if a.get('now'):
+                    reasons.append(f'{_res_name(res_info, a["res"])} schon während des laufenden Drucks rein – '
+                                   f'Slot {a["slot"] + 1} wird dabei nicht gebraucht, und vor {zname} '
+                                   f'(Schritt {a["moved_from"] + 1 + off}) ist dann kein Wechsel nötig')
+                else:
+                    reasons.append(f'{_res_name(res_info, a["res"])} schon jetzt rein, damit vor {zname} '
+                                   f'(Schritt {a["moved_from"] + 1 + off}) kein Wechsel nötig ist')
             if a['res'] in joined:
                 old, jpos, sure = joined[a['res']]
                 if sure:
@@ -1258,7 +1430,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             'start': start,
             'end': end,
             'actions': actions,
-            'action_text': ', '.join(parts) if parts else 'keine AMS-Änderung',
+            'action_text': action_text,
             'ams_after': list(ams),
             'need': list(st['need']),
             'external': ext,
