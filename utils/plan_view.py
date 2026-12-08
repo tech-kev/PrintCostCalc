@@ -1,12 +1,15 @@
 """Aufbereitung der Druckplanung für die Oberfläche (Ordneransicht und Planer)."""
+import hashlib
+import json
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from models import PlanFile, PlanPlate, PlanProject, PrinterFile, db
 from utils import plan_store as store
 from utils.colors import color_name, delta_e, norm_hex
 from utils.plan_match import material_key, material_variant
-from utils.planner import Config, Item, fmt_duration, parse_hhmm, plan
+from utils.planner import Config, Item, absence_intervals, fmt_duration, parse_hhmm, plan
 from utils.spoolman import reel_summary
 
 try:
@@ -322,25 +325,76 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
     return keys, trays, source
 
 
+ABSENCE_DT = '%Y-%m-%dT%H:%M'      # Zeitpunkte in den Einstellungen (wie datetime-local)
+
+
+def _weekly_absence(a):
+    """Eine Wochenplan-Abwesenheit aus den Einstellungen (Strings) → Config-Eintrag (time-Objekte), None = ungültig."""
+    start = parse_hhmm(a.get('start'), None)
+    end = parse_hhmm(a.get('end'), None)
+    days = [int(d) for d in (a.get('days') or []) if str(d).isdigit() and 0 <= int(d) < 7]
+    if start is None or end is None or start == end or not days:
+        return None
+    return {'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days, 'start': start, 'end': end,
+            'no_change_before': bool(a.get('no_change_before')),
+            'pause_from': parse_local_dt(a.get('pause_from')),
+            'pause_until': parse_local_dt(a.get('pause_until'))}
+
+
+def _once_absence(a):
+    """Eine einmalige Abwesenheit aus den Einstellungen → Config-Eintrag (konkrete Zeitpunkte), None = ungültig."""
+    start, end = parse_local_dt(a.get('from')), parse_local_dt(a.get('until'))
+    if not start or not end or end <= start:
+        return None
+    return {'once': True, 'id': a.get('id'), 'name': (a.get('name') or 'Abwesend').strip()[:40],
+            'start': start, 'end': end, 'no_change_before': bool(a.get('no_change_before'))}
+
+
 def absences_config(settings):
     """Abwesenheiten aus den Einstellungen (Strings) → planner.Config.absences (time-Objekte)."""
-    out = []
-    for a in settings.plan_absences or []:
-        start = parse_hhmm(a.get('start'), None)
-        end = parse_hhmm(a.get('end'), None)
-        days = [int(d) for d in (a.get('days') or []) if str(d).isdigit() and 0 <= int(d) < 7]
-        if start is None or end is None or start == end or not days:
-            continue
-        out.append({'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days, 'start': start, 'end': end,
-                    'no_change_before': bool(a.get('no_change_before')),
-                    'pause_from': parse_local_dt(a.get('pause_from')),
-                    'pause_until': parse_local_dt(a.get('pause_until'))})
-    for a in settings.plan_absences_once or []:
-        start, end = parse_local_dt(a.get('from')), parse_local_dt(a.get('until'))
-        if start and end and end > start:
-            out.append({'once': True, 'id': a.get('id'), 'name': (a.get('name') or 'Abwesend').strip()[:40],
-                        'start': start, 'end': end, 'no_change_before': bool(a.get('no_change_before'))})
+    out = [x for x in (_weekly_absence(a) for a in settings.plan_absences or []) if x]
+    out += [x for x in (_once_absence(a) for a in settings.plan_absences_once or []) if x]
     return out
+
+
+def _running_interval(absence, now):
+    """(Beginn, Ende) des konkreten Termins einer Abwesenheit (Config-Eintrag), in dem `now` liegt – Pausen
+    berücksichtigt; None, wenn gerade keiner läuft."""
+    for ws, we, _ in absence_intervals(now, [absence], days=2):
+        if ws <= now < we:
+            return ws, we
+    return None
+
+
+def current_absences(absences, now):
+    """Namen der Abwesenheiten (Config-Einträge), in denen `now` gerade liegt – für den Knopf „Bin da“."""
+    return [a['name'] for a in absences if _running_interval(a, now)]
+
+
+def end_current_absences(settings, now):
+    """„Bin da“: alle Abwesenheiten beenden, in denen `now` liegt. Der laufende Termin einer Wochenplan-Abwesenheit
+    wird bis zu seinem Ende pausiert (danach gilt sie wieder; eine schon eingetragene Pause wird ersetzt, es gibt
+    nur eine je Abwesenheit), eine laufende einmalige Abwesenheit wird gelöscht. Liefert die Namen der beendeten."""
+    ended, weekly, once = [], [], []
+    for a in settings.plan_absences or []:
+        cfg = _weekly_absence(a)
+        running = _running_interval(cfg, now) if cfg else None
+        if running:
+            # Ende des ganzen Termins (ohne Pause) – sonst endete die Pause schon dort, wo eine spätere begann
+            full = _running_interval(dict(cfg, pause_from=None, pause_until=None), now) or running
+            a = dict(a, pause_from=now.strftime(ABSENCE_DT), pause_until=full[1].strftime(ABSENCE_DT))
+            ended.append(cfg['name'])
+        weekly.append(a)
+    for a in settings.plan_absences_once or []:
+        cfg = _once_absence(a)
+        if cfg and cfg['start'] <= now < cfg['end']:
+            ended.append(cfg['name'])
+            continue
+        once.append(a)
+    if ended:
+        settings.plan_absences = weekly
+        settings.plan_absences_once = clean_once_absences(once, now)
+    return ended
 
 
 def clean_once_absences(entries, now):
@@ -388,6 +442,47 @@ def _copy_label(plate, copy_no):
     label = plate_label(plate)
     qty = plate.quantity or 1
     return f'{label} ({copy_no}/{qty})' if qty > 1 else label
+
+
+# ── Ergebnis-Cache der Planberechnung ────────────────────────────────────
+# plan() dauert bei 12–40 Plates 1–2,5 s und lief bisher bei jedem Seitenaufruf (Planer, Handy-Ansicht,
+# automatische Aktualisierung). Prozesslokal bleibt genau das letzte Ergebnis liegen, zusammen mit einem
+# Fingerabdruck über alles, was es beeinflusst (Einträge mit Reihenfolge und Pins, AMS-Ausgangsstand, Einfrieren,
+# Uhrzeit auf die Minute, Einstellungen, Nachfüllspulen, Spulendaten). Gleicher Fingerabdruck → plan() entfällt.
+#
+# Gecacht wird das rohe plan()-Ergebnis, bevor build_planner es anreichert (Fixier-Abzeichen, Exemplar-Nummern,
+# Nachfüll-Kandidaten); die Anreicherung läuft bei Treffer wie Fehltreffer gleich auf einer flachen Kopie. Items
+# im Cache tragen kein meta: Plate, Eintrag und Projekt gehören zur DB-Session des jeweiligen Requests und werden
+# bei jeder Verwendung frisch gesetzt. Sortiert eine Berechnung den Plan um (queue_set_order), folgt genau ein
+# weiterer Fehltreffer, weil die Eintragsreihenfolge Teil des Fingerabdrucks ist.
+_PLAN_CACHE = {}
+
+# Spulenfelder, die in Ressourcen-Infos, Beschriftungen oder die Suche nach Nachfüllspulen einfließen
+_SPOOL_KEY_FIELDS = ('id', 'remaining_weight', 'archived', 'location', 'filament_id', 'material', 'colors',
+                     'color_hex', 'name', 'filament_name', 'vendor', 'refill', 'verpackt', 'reel_type', 'leerspule')
+
+
+def clear_plan_cache():
+    _PLAN_CACHE.clear()
+
+
+def _plan_cache_key(parts):
+    text = json.dumps(parts, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha1(text.encode('utf-8')).hexdigest()
+
+
+def _plan_result_copy(raw, meta_by_id):
+    """Flache Kopie eines plan()-Ergebnisses: neue Schritt-, Warnungs- und Item-Objekte, meta der Items aus
+    meta_by_id (leer für den Cache). Listen darin (Aktionen, Ressourcen, Gramm) werden geteilt und nirgends
+    verändert."""
+    def fresh(it):
+        return replace(it, meta=dict(meta_by_id.get(it.id) or {}))
+    out = dict(raw)
+    out['steps'] = [dict(st, item=fresh(st['item'])) for st in raw['steps']]
+    out['unplannable'] = [dict(u, item=fresh(u['item'])) for u in raw['unplannable']]
+    out['manual'] = [dict(u, item=fresh(u['item'])) for u in raw['manual']]
+    out['warnings'] = [dict(w) for w in raw['warnings']]
+    return out
 
 
 def build_planner(settings, worker_state, spools, spool_err, save=True):
@@ -457,7 +552,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
             # eine echte Fixierung und kommen sonst hinten dran
             it.pin = saved.index(it.id) if it.id in saved else it.pin
 
-    now0 = now = local_now(settings)
+    now = wall_now = local_now(settings)
     # Läuft gerade ein Druck, beginnt der Plan erst nach dessen Ende
     ps = (worker_state.printer_state or {}) if worker_state else {}
     job = ps.get('job') or {}
@@ -475,7 +570,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
     # Laufender Druck als "Schritt 0": Spulen, die er nutzt, bleiben drin; andere Slots können währenddessen
     # schon umgerüstet werden. Ist unklar, welche Slots er nutzt (unzugeordnetes Filament, Druck ohne
     # bekannte Plate), gilt das ganze AMS als belegt.
-    running_s = max(0, int((now - now0).total_seconds()))
+    running_s = max(0, int((now - wall_now).total_seconds()))
     running_needs = set()
     if running_s:
         for p in printing_plates:
@@ -483,6 +578,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         loaded = {k for k in plan_keys if k}
         if not printing_plates or not running_needs <= loaded:
             running_needs = loaded
+    # Auf die Minute: gleiche Minute → gleicher Plan (Ergebnis-Cache; geplante Zeiten ohne Sekunden)
+    now = now.replace(second=0, microsecond=0)
 
     cfg = Config(
         running_s=running_s,
@@ -531,8 +628,32 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         fixed = spool_by_id.get(overrides.get(sp['id'])) if sp else None
         return refill_buffer if fixed and not fixed.get('archived') else 0.0
 
-    result = plan(items, resources, plan_keys, cfg, base_order=[e.id for e in open_entries],
-                  replacement_for=replacement_for, buffer_for=buffer_for, slot_hints=slot_hints)
+    # Fingerabdruck über alles, was plan() beeinflusst (siehe _PLAN_CACHE)
+    cache_key = _plan_cache_key({
+        'items': [[it.id, e.pin_position, it.pin, it.label, it.duration_s, it.resources, it.grams, it.priority]
+                  for it, e in zip(items, open_entries)],
+        'entries': entries_sig, 'printing': printing_sig, 'ams': plan_keys, 'frozen': frozen,
+        'now': now.strftime(ABSENCE_DT),
+        'config': [cfg.mode, cfg.change_s, cfg.change_value_s, cfg.step_offset, cfg.absences],
+        'running': [cfg.running_s // 60, sorted(cfg.running_needs)],
+        'unsure': unsure, 'refill_buffer': refill_buffer, 'needed': sorted(needed_spool_ids),
+        'overrides': {str(k): v for k, v in overrides.items()}, 'frozen_repl': frozen_repl,
+        'slot_hints': {str(k): v for k, v in slot_hints.items()} if slot_hints else None,
+        'spools': [[sp.get(f) for f in _SPOOL_KEY_FIELDS] for sp in spools or []],
+    })
+    cached = _PLAN_CACHE.get('last')
+    if cached and cached[0] == cache_key:
+        raw = cached[1]
+    else:
+        raw = plan(items, resources, plan_keys, cfg, base_order=[e.id for e in open_entries],
+                   replacement_for=replacement_for, buffer_for=buffer_for, slot_hints=slot_hints)
+        raw = _plan_result_copy(raw, {})          # ohne DB-Objekte in den Cache
+        _PLAN_CACHE['last'] = (cache_key, raw)
+    result = _plan_result_copy(raw, {e.id: {'plate': e.plate, 'entry': e, 'project': e.plate.file.project}
+                                     for e in open_entries})
+    # Ressourcen-Infos dieses Requests dazu: im eingefrorenen Plan stehen frisch zugeordnete AMS-Slots nicht im
+    # Fingerabdruck, die Oberfläche braucht aber ihre Beschriftung (gleiche Schlüssel haben denselben Inhalt)
+    result['resources'] = {**result['resources'], **resources}
     if frozen:
         # Intern festgehaltene Reihenfolge ist keine Fixierung durch den Nutzer
         for st in result['steps']:
@@ -619,7 +740,9 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'resources': result['resources'],
         'reels': reels,
         'absences': cfg.absences,
-        'absence_rows': absence_week_rows(settings, local_now(settings)),
+        'absence_rows': absence_week_rows(settings, wall_now),
+        # Abwesenheiten, in denen es jetzt gerade ist (ohne Verschiebung durch einen laufenden Druck) → „Bin da“
+        'current_absences': current_absences(cfg.absences, wall_now),
         'groups': group_list,
         'available_count': sum(p.missing_copies for p in avail),
         'open_entries': open_entries,

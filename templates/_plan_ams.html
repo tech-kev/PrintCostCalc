@@ -104,3 +104,11 @@
 </div>
 {%- endif -%}
 {%- endmacro %}
+
+{# Knopf „Bin da“: läuft gerade eine Abwesenheit, beendet er sie – der Plan rechnet ab sofort mit Anwesenheit #}
+{% macro present_button(d, extra='') -%}
+{%- if d.current_absences -%}
+<button type="button" class="btn btn-sm btn-success {{ extra }}" data-action="present-now"
+        title="{{ 'Abwesenheiten' if d.current_absences|length > 1 else 'Abwesenheit' }} ‚{{ d.current_absences|join('‘, ‚') }}‘ jetzt beenden – der Plan rechnet ab sofort mit Anwesenheit"><i class="bi bi-house-check"></i> Bin da</button>
+{%- endif -%}
+{%- endmacro %}

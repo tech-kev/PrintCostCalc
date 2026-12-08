@@ -523,6 +523,19 @@ def once_absence_delete(entry_id):
     return jsonify({'status': 'ok', 'absences': s.plan_absences_once})
 
 
+@bp.route('/api/plan/absences/present', methods=['POST'])
+@login_required
+def absences_present():
+    """„Bin da“: alle gerade laufenden Abwesenheiten beenden – ein Wochenplan-Termin wird bis zu seinem Ende
+    pausiert, eine einmalige Abwesenheit gelöscht. Der Plan rechnet danach mit Anwesenheit."""
+    s = store.settings()
+    ended = view.end_current_absences(s, view.local_now(s))
+    if ended:
+        store.get_queue().updated_at = store.utcnow()
+        db.session.commit()
+    return jsonify({'status': 'ok', 'ended': ended})
+
+
 @bp.route('/api/plan/replacement', methods=['POST'])
 @login_required
 def replacement_set():
