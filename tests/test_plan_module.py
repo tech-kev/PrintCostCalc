@@ -927,6 +927,51 @@ def test_plan_freezes_while_spools_are_changed(setup_db, client):
     _set_ams([])
 
 
+def test_running_print_allows_changes_in_unused_slots(setup_db, client, spool_list, monkeypatch):
+    """SOF-116: Di 21:10 läuft ein Rot-Druck (Rest 8 h, endet Mi 05:10). Danach kommt Blau (PETG) – morgens vor
+    der Arbeit (keine Wechsel davor). Slot 2 (Gelb) nutzt der laufende Druck nicht → der Plan sagt, Blau jetzt
+    schon einzulegen; Handy-Ansicht zeigt das Abzeichen „jetzt“."""
+    from datetime import datetime as dt
+    from models import PlanAmsSlot, Settings, db
+    from utils import plan_view as view
+    from utils.plan_store import queue_add, set_plate_status, settings
+    from utils.worker import get_state
+    login(client)
+    monkeypatch.setattr(view, 'local_now', lambda s: dt(2026, 12, 1, 21, 10))
+    s = Settings.query.first()
+    s.plan_mode, s.plan_change_minutes, s.plan_ams_source = 'nacht', 5, 'manuell'
+    s.plan_absences = [{'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00'},
+                       {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00', 'no_change_before': True}]
+    db.session.commit()
+    rot = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 10 * 3600, 'weight': 50, 'filaments': [fil(1, '#C12E1F', 50)]}])
+    blau = add_file('12_blau.gcode.3mf', [{'index': 1, 'prediction': 9 * 3600, 'weight': 40,
+                                           'filaments': [fil(1, '#1F5FBF', 40, 'PETG')]}])
+    set_plate_status(rot.plates[0], 'druckt')
+    queue_add([rot.plates[0].id, blau.plates[0].id])
+    client.post('/api/plan/ams', json={'source': 'manuell', 'slots': [
+        {'slot': 0, 'spool_id': 1}, {'slot': 1, 'spool_id': 2}, {'slot': 2, 'spool_id': 3}, {'slot': 3, 'spool_id': 6}]})
+    st = get_state()
+    st.printer_state = {'job': {'gcode_state': 'RUNNING', 'mc_remaining_time': 480, 'mc_percent': 20, 'subtask_name': 'rot'}}
+    db.session.commit()
+    d = view.build_planner(settings(), get_state(), [dict(x) for x in spool_list], None)
+    assert d['config'].running_s == 8 * 3600 and d['config'].running_needs == frozenset({'spool:1'})
+    step = d['result']['steps'][0]
+    assert step['label'].startswith('12_blau') and step['start'] == dt(2026, 12, 2, 5, 10)
+    assert [(a['type'], a['res'], a.get('now')) for a in step['actions']] == [('out', 'spool:2', True), ('in', 'spool:8', True)]
+    assert step['action_text'].startswith('Jetzt schon, während der laufende Druck läuft') and not step['warnings']
+    assert '>jetzt<' in client.get('/plan/jetzt').get_data(as_text=True)
+    # Ohne bekannte Plate zum laufenden Druck gilt das ganze AMS als belegt → kein Vorziehen
+    rot.plates[0].status = 'offen'
+    db.session.commit()
+    d = view.build_planner(settings(), get_state(), [dict(x) for x in spool_list], None)
+    assert d['config'].running_needs == frozenset({'spool:1', 'spool:2', 'spool:3', 'spool:6'})
+    assert not d['result']['now_actions']
+    get_state().printer_state = {}
+    PlanAmsSlot.query.delete()
+    s.plan_absences, s.plan_ams_source = [], 'auto'
+    db.session.commit()
+
+
 def test_same_spool_in_two_slots_counts_once(setup_db, client):
     """SOF-115: Dieselbe Spule kann nicht in zwei Slots liegen – die zweite Zuordnung (manuell oder MQTT) gilt als
     unbekannte Belegung und muss neu zugeordnet werden; der Planer legt sie nie doppelt ins AMS."""

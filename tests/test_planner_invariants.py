@@ -110,9 +110,13 @@ def scenario(seed):
     res = _resources(rnd)
     items = _items(rnd, res)
     initial = _initial(rnd)
+    # Laufender Druck: endet bei `now`, läuft seit running_s; seine Spulen (Teilmenge des AMS) bleiben drin
+    running_s = rnd.choice([0, 0, 1800, 6 * 3600, 30 * 3600])
+    loaded = [k for k in initial if k]
+    running_needs = frozenset(rnd.sample(loaded, rnd.randint(0, len(loaded)))) if running_s else frozenset()
     cfg = Config(now=_now(rnd), mode=rnd.choice(['wechsel', 'nacht']), absences=_absences(rnd),
                  change_s=rnd.choice([0, 300, 600]), change_value_s=rnd.choice([600, 3600, 7200]),
-                 step_offset=rnd.choice([0, 1]),
+                 step_offset=rnd.choice([0, 1]), running_s=running_s, running_needs=running_needs,
                  # Hier zählen die Regeln, nicht die Suchqualität: kleines Budget hält den Test schnell
                  eval_budget=2500 if len(items) > 8 else None)
     repl_mode = rnd.choice(['none', 'auto', 'fixed', 'existing'])
@@ -197,8 +201,16 @@ def check(r, sc, strict_pins=True):
         # Zeiten
         if s['start'] < prev_end - timedelta(seconds=1):
             errs.append(f"{s['id']}: Start {s['start']} vor Ende des Vorgängers {prev_end}")
-        n_in = sum(1 for a in s['actions'] if a['type'] == 'in')
+        # Wechsel "jetzt schon" (während des laufenden Drucks) kosten keine Wechselzeit vor dem Start
+        n_in = sum(1 for a in s['actions'] if a['type'] == 'in' and not a.get('now'))
         ch_start = s['start'] - timedelta(seconds=cfg.change_s * n_in)
+        for a in s['actions']:
+            if a.get('now'):
+                was = sc['initial_slots'][a['slot']]
+                if was in cfg.running_needs or (isinstance(was, str) and was.startswith('unknown:')):
+                    errs.append(f"{s['id']}: 'jetzt schon' in Slot {a['slot'] + 1}, den der laufende Druck nutzt ({was})")
+                if s['pos'] != 0 or not cfg.running_s:
+                    errs.append(f"{s['id']}: 'jetzt schon' ohne laufenden Druck oder nicht in Schritt 1")
         for a, b in windows:
             if a < s['start'] < b:
                 errs.append(f"{s['id']}: Start {s['start']} liegt in Abwesenheit {a}–{b}")

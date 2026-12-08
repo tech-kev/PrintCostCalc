@@ -527,6 +527,71 @@ def test_pinned_tpu_plate_uses_external_spool_not_an_ams_slot():
     assert any(g['resource'] == 'TPU' for g in r['totals']['grams'])
 
 
+# ── Laufender Druck als Schritt 0 (SOF-116) ──────────────────────────────
+
+def test_change_during_running_print_when_its_slot_is_free():
+    """Laufender Druck (Rot) endet Mi 05:10, danach braucht der nächste Schritt Blau – morgens vor der Arbeit
+    (keine Wechsel davor). Slot 2 (Gelb) nutzt der laufende Druck nicht → Blau schon jetzt, während des Drucks,
+    einlegen: kein Wechsel in der Zone, keine Wechselzeit vor dem Start."""
+    work = dict(WORK, no_change_before=True)
+    cfg = Config(now=datetime(2026, 12, 2, 5, 10), mode='nacht', absences=[NIGHT, work], change_s=300,
+                 step_offset=1, running_s=8 * 3600, running_needs=frozenset({'Rot'}))
+    r = plan([it('tag', 'Blau', h=9)], dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg)
+    s = r['steps'][0]
+    assert [(a['type'], a['res'], a.get('now')) for a in s['actions']] == [('out', 'Gelb', True), ('in', 'Blau', True)]
+    assert s['action_text'] == 'Jetzt schon, während der laufende Druck läuft: Ort 2 (Gelb) raus, Ort 8 (Blau) rein (Slot 2)'
+    assert not s['warnings'] and s['start'] == datetime(2026, 12, 2, 5, 10)
+    assert any('schon während des laufenden Drucks rein – Slot 2 wird dabei nicht gebraucht, und vor Arbeit (Schritt 2)' in x
+               for x in s['reasons'])
+    assert len(r['now_actions']) == 2 and s['ams_after'] == ['Rot', 'Blau', 'Grün', 'Lila']
+
+
+def test_no_change_during_running_print_when_all_slots_are_in_use():
+    """Nutzt der laufende Druck alle Slots (oder ist unklar, welche), bleibt der Wechsel morgens – mit Hinweis."""
+    work = dict(WORK, no_change_before=True)
+    cfg = Config(now=datetime(2026, 12, 2, 5, 10), mode='nacht', absences=[NIGHT, work], change_s=300,
+                 step_offset=1, running_s=8 * 3600, running_needs=frozenset({'Rot', 'Gelb', 'Grün', 'Lila'}))
+    r = plan([it('tag', 'Blau', h=9)], dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg)
+    s = r['steps'][0]
+    assert not r['now_actions'] and ins_of(s) == ['Blau'] and not any(a.get('now') for a in s['actions'])
+    assert any('Spulenwechsel direkt vor Arbeit' in w for w in s['warnings'])
+    # Unbekannte Belegung gilt als benutzt; läuft der Druck erst seit 10 min (05:00 → nur Zone), auch kein Vorziehen
+    cfg2 = Config(now=datetime(2026, 12, 2, 5, 10), mode='nacht', absences=[NIGHT, work], change_s=300,
+                  step_offset=1, running_s=600, running_needs=frozenset({'Rot'}))
+    r2 = plan([it('tag', 'Blau', h=9)], dict(RES), ['Rot', 'unknown:1', 'Grün', 'Lila'], cfg2)
+    assert not r2['now_actions']
+
+
+# ── Nachfüllspulen in der Optimierung, weiche Prioritäten (SOF-116) ──────
+
+def test_order_accounts_for_refill_spool():
+    """Gelb (15 g) reicht für die Gelb-Plate (20 g) nicht → Nachfüllspule Gelb27 braucht einen Slot. Steht die
+    Gelb-Plate zuerst, fliegt dafür eine Spule raus, die gleich danach wieder gebraucht wird (2 Einlagen); am Ende
+    kostet es nur eine. Der Optimierer muss das sehen, obwohl die Basisreihenfolge Gelb zuerst hat."""
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=15)
+    items = [it('G', 'Gelb', grams=20), it('RGB', 'Rot', 'Grün', 'Blau'), it('RGB2', 'Rot', 'Grün', 'Blau')]
+    r = plan(items, res, ['Gelb', 'Rot', 'Grün', 'Blau'], Config(now=NOW), base_order=['G', 'RGB', 'RGB2'],
+             replacement_for=_gelb27)
+    assert r['order'][-1] == 'G' and r['totals']['insertions'] == 1
+    assert r['warnings'][0]['replacement'] == 'Gelb27' and r['warnings'][0]['joined']
+
+
+def test_high_priority_is_worth_half_a_change_per_position():
+    """"hoch" zieht weich nach vorne: eine Position ist einen halben Wechsel wert, "niedrig" ein Viertel."""
+    from utils.planner import HIGH_POSITION_WEIGHT, LOW_POSITION_WEIGHT
+    assert HIGH_POSITION_WEIGHT == 0.5 and LOW_POSITION_WEIGHT == 0.25
+    items = [it('N', 'Rot'), it('H', 'Rot', prio='hoch')]
+    p = Problem(items, ['Rot', None, None, None], Config(now=NOW))
+    assert p.simulate([0, 1]) - p.simulate([1, 0]) == pytest.approx(0.5, abs=1e-6)
+    # H vorne kostet einen Wechsel mehr (Rot fliegt raus und muss wieder rein). Für zwei Positionen lohnt das
+    # nicht (gespeicherte Reihenfolge bleibt), für vier schon.
+    rot = lambda n: [it(f'R{i}', 'Rot') for i in range(1, n + 1)]  # noqa: E731
+    hoch = it('H', 'Blau', 'Gelb', 'Grün', 'Lila', prio='hoch')
+    assert run(rot(2) + [hoch], initial=['Rot', None, None, None], change_s=0)['order'] == ['R1', 'R2', 'H']
+    assert run(rot(4) + [hoch], initial=['Rot', None, None, None], change_s=0)['order'][0] == 'H'
+
+
 def test_step_offset_shifts_numbers_and_texts():
     """Läuft ein Druck, ist er Schritt 1 – der Plan zählt ab 2, auch in den Begründungen."""
     items = [it('A', 'Rot'), it('B', 'Gelb'), it('C', 'Rot')]
