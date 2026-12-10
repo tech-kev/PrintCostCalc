@@ -61,7 +61,8 @@ STABILITY_MARGIN = 0.5
 NOCHANGE_PENALTY = 1.5
 NOCHANGE_LOOKBACK = timedelta(hours=2)
 # Reicht eine Spule mitten in einem Druck nicht mehr, kommt die Nachfüllspule dazu ins AMS
-# (Auto-Nachfüllen) – so wird die alte aufgebraucht. Darunter lohnt das nicht: gleich tauschen.
+# (Auto-Nachfüllen) – so wird die alte aufgebraucht. Darunter lohnt es nicht, die alte extra einzulegen:
+# gleich tauschen. Liegt sie schon im AMS, bleibt sie trotzdem drin und wird leer gedruckt (Waage ist ungenau).
 MIN_LEFTOVER_G = 2.0
 # Reicht auch die Nachfüllspule nicht, bekommt sie ihrerseits eine – höchstens so oft hintereinander
 MAX_REFILL_CHAIN = 3
@@ -301,7 +302,8 @@ class Problem:
         c = self._cost_cache.get(key)
         if c is None:
             if self.refill:
-                rf = refill_plan(full, self.items, self.resources, self.replacement_for, self.buffer_for)
+                rf = refill_plan(full, self.items, self.resources, self.replacement_for, self.buffer_for,
+                                 initial=self.initial)
                 c = self.simulate(full, substitutions=rf['substitutions'] or None, retire=rf['retire'],
                                   additions=rf['additions'] or None)
             else:
@@ -907,15 +909,16 @@ def brute_force(problem):
 
 # ── Nachfüll- und Ersatzspulen ───────────────────────────────────────────
 
-def refill_plan(order, items, resources, replacement_for=None, buffer_for=None, step_offset=0):
+def refill_plan(order, items, resources, replacement_for=None, buffer_for=None, step_offset=0, initial=None):
     """Nachfüll- und Ersatzspulen entlang der Reihenfolge (Vorwärtsdurchlauf über die Positionen).
 
     Je Position werden die Gramm aller Spulen vom Rest abgezogen. Reicht eine Spule nicht mehr (oder wird sie mit
     Puffer knapp), kommt die Nachfüllspule dazu ins AMS (Join: die alte wird im selben Druck aufgebraucht, danach
-    nur noch die neue) oder sie wird vor dem Druck getauscht (unter MIN_LEFTOVER_G Rest, kein Slot frei für
-    beide, externe Spule). Ersatzspulen werden selbst weiterverfolgt – auch wenn andere Plates sie brauchen oder
-    sie ihrerseits leer werden (Kette). Die Slot-Prüfung zählt die tatsächliche Belegung des Schritts nach allen
-    bis dahin entschiedenen Ersetzungen.
+    nur noch die neue) oder sie wird vor dem Druck getauscht (kein Slot frei für beide, externe Spule, oder unter
+    MIN_LEFTOVER_G Rest und die alte läge nicht ohnehin schon im AMS). Als „schon im AMS“ gilt eine Spule, die
+    im Druck davor gebraucht wurde bzw. vor dem ersten Druck in `initial` liegt. Ersatzspulen werden selbst
+    weiterverfolgt – auch wenn andere Plates sie brauchen oder sie ihrerseits leer werden (Kette). Die
+    Slot-Prüfung zählt die tatsächliche Belegung des Schritts nach allen bis dahin entschiedenen Ersetzungen.
 
     Rückgabe: pos_grams (je Position {Spule: g} nach Ersetzungen), substitutions {(pos, alt): neu},
     additions {pos: {neu}}, retire, joined {neu: (alt, pos, sicher leer)}, warnings, res_info (ergänzt)."""
@@ -941,7 +944,10 @@ def refill_plan(order, items, resources, replacement_for=None, buffer_for=None, 
     def info_of(key):
         return res_info.get(key) or {}
 
+    loaded = {k for k in initial or () if k is not None}    # liegt vor dem Druck sicher im AMS
     for pos, idx in enumerate(order):
+        if pos:
+            loaded = set(pos_grams[-1])
         it = items[idx]
         here = {}                                   # Gramm je (aktueller) Spule in diesem Druck
         for r, g in it.grams.items():
@@ -1010,7 +1016,10 @@ def refill_plan(order, items, resources, replacement_for=None, buffer_for=None, 
             new_label = info_of(new_key).get('label', new_key)
             ams_keys = {resolve(r, pos) for r in it.resources}
             slots_needed = ams_keys | additions.get(pos, set()) | {new_key}
-            join = left >= MIN_LEFTOVER_G and len(slots_needed) <= SLOTS and not is_ext
+            # Fast leer: nur dazulegen, wenn die alte ohnehin drin liegt – sie wird leer gedruckt, das AMS
+            # wechselt dann selbst. Müsste sie erst eingelegt werden, lohnt das nicht.
+            join = ((left >= MIN_LEFTOVER_G or (short and key in loaded))
+                    and len(slots_needed) <= SLOTS and not is_ext)
             warn = warn_of.get(key)
             if join:
                 retire.add(key)
@@ -1027,7 +1036,11 @@ def refill_plan(order, items, resources, replacement_for=None, buffer_for=None, 
                     warn['text'] += (f'; in Schritt {pos + 1 + off} wird sie aufgebraucht, '
                                      f'danach nur noch {new_label}')
                 if warn is None:
-                    if short:
+                    if short and left < MIN_LEFTOVER_G:
+                        text = (f'{label} ist laut Waage so gut wie leer (ca. {left:.0f} g) → bleibt in Schritt '
+                                f'{pos + 1 + off} drin und wird leer gedruckt, {new_label} kommt als Nachfüllspule '
+                                f'dazu ins AMS (füllt automatisch nach), danach nur noch {new_label}')
+                    elif short:
                         text = (f'{label} reicht in Schritt {pos + 1 + off} nur noch für ca. {left:.0f} g → '
                                 f'{new_label} kommt als Nachfüllspule dazu ins AMS (füllt automatisch nach), '
                                 f'danach nur noch {new_label}')
@@ -1160,7 +1173,8 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
         base += [i for i in range(len(plannable)) if i not in base]
     order, _ = optimize(problem, base)
 
-    rf = refill_plan(order, plannable, resources, problem.replacement_for, buffer_for, config.step_offset or 0)
+    rf = refill_plan(order, plannable, resources, problem.replacement_for, buffer_for, config.step_offset or 0,
+                     initial=problem.initial)
     pos_grams, substitutions, additions = rf['pos_grams'], rf['substitutions'], rf['additions']
     joined, warnings, retire, res_info = rf['joined'], rf['warnings'], rf['retire'], rf['res_info']
 
