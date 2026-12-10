@@ -345,14 +345,47 @@ def test_steps_list_needed_filaments_with_grams():
     assert [(f['resource'], f['grams']) for f in b['filaments']] == [('Gelb', 3)]
 
 
-def test_spool_almost_empty_is_swapped_not_joined():
+def test_spool_almost_empty_in_ams_is_used_up_with_refill_spool():
+    """Gelb hat vor Schritt 3 nur noch 1 g, liegt aber ohnehin im AMS → bleibt drin und wird leer gedruckt,
+    die Nachfüllspule kommt dazu (kein Tausch)."""
     res = dict(RES)
     res['Gelb'] = dict(res['Gelb'], remaining=21)
     items = [it('G1', 'Gelb', grams=10), it('G2', 'Gelb', grams=10), it('G3', 'Gelb', grams=10)]
     r = plan(items, res, [None] * 4, Config(now=NOW), base_order=['G1', 'G2', 'G3'],
              replacement_for=lambda k, n: ('Gelb27', {'label': 'Ort 27 (Gelb)', 'remaining': 1000}))
     w = r['warnings'][0]
-    assert not w['joined'] and w['text'] == 'Ort 2 (Gelb) reicht nur bis Schritt 2 → vor Schritt 3 Ort 27 (Gelb) einlegen'
+    assert w['joined'] and w['text'].startswith('Ort 2 (Gelb) ist laut Waage so gut wie leer (ca. 1 g) → bleibt in '
+                                                'Schritt 3 drin und wird leer gedruckt, Ort 27 (Gelb) kommt als '
+                                                'Nachfüllspule dazu ins AMS')
+    s3 = r['steps'][2]
+    assert {'Gelb', 'Gelb27'} <= set(s3['ams_after']) and not outs_of(s3)
+    assert [(f['resource'], f['grams']) for f in s3['filaments']] == [('Gelb', 1), ('Gelb27', 9)]
+
+
+def test_spool_almost_empty_in_ams_while_running_print_is_used_up():
+    """Laufender Druck (Schritt 1), Weiß liegt im AMS und hat laut Waage 0 g → nicht tauschen, sondern
+    Nachfüllspule dazu."""
+    res = dict(RES)
+    res['Weiß'] = dict(res['Weiß'], remaining=0)
+    initial = ['Rot', 'Weiß', 'Gelb', 'Schwarz']
+    cfg = Config(now=NOW, step_offset=1, running_s=3600, running_needs=frozenset(initial))
+    r = plan([it('W', 'Weiß', grams=163)], res, initial, cfg,
+             replacement_for=lambda k, n: ('Weiß2', {'label': 'Ort 9 (Weiß)', 'remaining': 1000}))
+    w = r['warnings'][0]
+    assert w['joined'] and 'Schritt 2 drin und wird leer gedruckt' in w['text']
+    s = r['steps'][0]
+    assert 'Weiß' in s['ams_after'] and 'Weiß2' in s['ams_after'] and 'Weiß' not in outs_of(s)
+
+
+def test_spool_almost_empty_not_in_ams_is_swapped_not_joined():
+    """Fast leere Spule, die erst eingelegt werden müsste → gleich die Nachfüllspule einlegen."""
+    res = dict(RES)
+    res['Gelb'] = dict(res['Gelb'], remaining=1)
+    r = plan([it('G', 'Gelb', grams=10)], res, [None] * 4, Config(now=NOW),
+             replacement_for=lambda k, n: ('Gelb27', {'label': 'Ort 27 (Gelb)', 'remaining': 1000}))
+    w = r['warnings'][0]
+    assert not w['joined'] and w['text'] == 'Ort 2 (Gelb) reicht nicht für Schritt 1 → vor Schritt 1 Ort 27 (Gelb) einlegen'
+    assert ins_of(r['steps'][0]) == ['Gelb27']
 
 
 def test_spool_runs_out_without_replacement_warns():
