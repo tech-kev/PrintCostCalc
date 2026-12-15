@@ -47,6 +47,9 @@ class Settings(db.Model):
     # Einmalig (z. B. ein Nachmittag unterwegs): [{'id', 'name', 'from': '2026-12-05T13:00', 'until': …,
     # 'no_change_before'}] – lokale Zeit; abgelaufene fallen beim Speichern weg
     plan_absences_once = db.Column(db.JSON, default=list)
+    # „Bin da“: kurzes Anwesenheitsfenster {'from': '2026-12-15T22:38', 'until': '2026-12-15T23:08'} – darin
+    # gelten keine Abwesenheiten (Spulen einlegen, Druck starten), danach wieder wie eingetragen
+    plan_present = db.Column(db.JSON, default=dict)
     plan_change_value_minutes = db.Column(db.Float, default=60.0)   # Leerlauf, den ein Spulenwechsel wert ist
     # Zentral festgelegte Nachfüllspulen: {"<spool_id>": <nachfüll_spool_id>} – reicht die Spule nicht,
     # kommt die Nachfüllspule dazu ins AMS (Auto-Nachfüllen) und übernimmt danach

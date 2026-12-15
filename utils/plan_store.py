@@ -674,12 +674,17 @@ def assign_mqtt_slot(slot, spool_id, tray):
 
 def assign_trays_from_keys(keys, trays, spool_by_id):
     """AMS-Slots (MQTT) den Spulen laut Plan zuordnen (Ressourcen-Schlüssel je Slot), sofern der Slot belegt ist
-    und das Material passt – der Nutzer hat ja nach Plan gewechselt ("Gestartet" bzw. Druckstart per MQTT)."""
+    und das Material passt – der Nutzer hat ja nach Plan gewechselt ("Gestartet" bzw. Druckstart per MQTT).
+    Eine Zuordnung, die noch gilt (der Drucker meldet im Slot dasselbe wie beim Zuordnen), bleibt fest: sie
+    fällt erst weg, wenn der Slot leer oder anders gemeldet wird (clear_stale_mqtt_assignments)."""
     from utils.plan_match import material_key
     by_slot = {t.get('slot'): t for t in trays or []}
+    slots = ams_manual_slots()
     for i, key in enumerate((keys or [])[:4]):
         tray = by_slot.get(i)
         if not tray or tray.get('empty') or not isinstance(key, str) or not key.startswith('spool:'):
+            continue
+        if slots[i].mqtt_spool_id and slots[i].mqtt_fp == tray_fingerprint(tray):
             continue
         sp = spool_by_id.get(int(key.split(':')[1]))
         if sp and material_key(sp.get('material')) == material_key(tray.get('material')):

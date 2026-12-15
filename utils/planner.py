@@ -145,15 +145,21 @@ def absence_intervals(now, absences, days=14):
 
     Einmalige Abwesenheiten ('once': True) haben konkrete Zeitpunkte als start/end.
     Über Mitternacht gehende Abwesenheiten zählen zum Wochentag ihres Beginns. Während einer
-    Pause (pause_from–pause_until) fällt die Abwesenheit weg, angeschnittene Termine werden gekürzt."""
+    Pause (pause_from–pause_until) fällt die Abwesenheit weg, angeschnittene Termine werden gekürzt.
+    Ebenso während eines kurzen Anwesenheitsfensters („Bin da“, present_from–present_until)."""
     raw = []
     base = now.date() - timedelta(days=1)
     horizon = (datetime.combine(base, time()), datetime.combine(base + timedelta(days=days + 2), time()))
+
+    def add(ws, we, a):
+        for ps, pe in without_pause(ws, we, a.get('present_from'), a.get('present_until')):
+            raw.append((ps, pe, a.get('name') or 'Abwesend'))
+
     for a in absences or []:
         # Einmalig: start/end sind konkrete Zeitpunkte (datetime)
         if a.get('once') and a.get('start') and a.get('end') and a['end'] > a['start'] \
                 and a['end'] > horizon[0] and a['start'] < horizon[1]:
-            raw.append((a['start'], a['end'], a.get('name') or 'Abwesend'))
+            add(a['start'], a['end'], a)
     for d in range(days + 2):
         day = base + timedelta(days=d)
         for a in absences or []:
@@ -169,7 +175,7 @@ def absence_intervals(now, absences, days=14):
             if we <= ws:
                 we += timedelta(days=1)
             for ps, pe in without_pause(ws, we, a.get('pause_from'), a.get('pause_until')):
-                raw.append((ps, pe, a.get('name') or 'Abwesend'))
+                add(ps, pe, a)
     raw.sort()
     out = []
     for ws, we, name in raw:
@@ -184,14 +190,19 @@ def absence_intervals(now, absences, days=14):
 
 def nochange_zones(now, absences, days=14):
     """Zeiträume direkt vor Abwesenheiten mit 'no_change_before' (z. B. morgens vor der Arbeit):
-    vom Ende der vorherigen Abwesenheit (höchstens 2 h zurück) bis zum Beginn. [(von, bis, name)]"""
+    vom Ende der vorherigen Abwesenheit (höchstens 2 h zurück) bis zum Beginn. [(von, bis, name)]
+    Geht eine Abwesenheit nach dem Anwesenheitsfenster von „Bin da“ weiter, ist das kein neuer Beginn –
+    sonst wäre gerade dann kein Wechsel erlaubt, wenn jemand dafür am Drucker steht."""
     flagged = [a for a in absences or [] if a.get('no_change_before')]
     if not flagged:
         return []
     every = absence_intervals(now, absences, days)
     starts = {iv for iv in absence_intervals(now, flagged, days)}
+    resumed = {a.get('present_until') for a in absences or []} - {None}
     out = []
     for ws, we, name in starts:
+        if ws in resumed:
+            continue
         prev_end = max([e for s0, e, _ in every if e <= ws] or [ws - NOCHANGE_LOOKBACK])
         zs = max(prev_end, ws - NOCHANGE_LOOKBACK)
         if zs < ws:

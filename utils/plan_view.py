@@ -350,10 +350,25 @@ def _once_absence(a):
             'start': start, 'end': end, 'no_change_before': bool(a.get('no_change_before'))}
 
 
+# „Bin da“: so lange gilt man ab dem Klick als anwesend (Spulen einlegen, nächsten Druck starten)
+PRESENT_MINUTES = 30
+
+
+def present_window(settings):
+    """Anwesenheitsfenster von „Bin da“ als (von, bis), None = keins eingetragen."""
+    p = getattr(settings, 'plan_present', None) or {}
+    start, end = parse_local_dt(p.get('from')), parse_local_dt(p.get('until'))
+    return (start, end) if start and end and end > start else None
+
+
 def absences_config(settings):
-    """Abwesenheiten aus den Einstellungen (Strings) → planner.Config.absences (time-Objekte)."""
+    """Abwesenheiten aus den Einstellungen (Strings) → planner.Config.absences (time-Objekte). Das
+    Anwesenheitsfenster von „Bin da“ bekommt jede Abwesenheit mit, es wird aus ihren Terminen ausgeschnitten."""
     out = [x for x in (_weekly_absence(a) for a in settings.plan_absences or []) if x]
     out += [x for x in (_once_absence(a) for a in settings.plan_absences_once or []) if x]
+    present = present_window(settings)
+    if present:
+        out = [dict(a, present_from=present[0], present_until=present[1]) for a in out]
     return out
 
 
@@ -371,30 +386,15 @@ def current_absences(absences, now):
     return [a['name'] for a in absences if _running_interval(a, now)]
 
 
-def end_current_absences(settings, now):
-    """„Bin da“: alle Abwesenheiten beenden, in denen `now` liegt. Der laufende Termin einer Wochenplan-Abwesenheit
-    wird bis zu seinem Ende pausiert (danach gilt sie wieder; eine schon eingetragene Pause wird ersetzt, es gibt
-    nur eine je Abwesenheit), eine laufende einmalige Abwesenheit wird gelöscht. Liefert die Namen der beendeten."""
-    ended, weekly, once = [], [], []
-    for a in settings.plan_absences or []:
-        cfg = _weekly_absence(a)
-        running = _running_interval(cfg, now) if cfg else None
-        if running:
-            # Ende des ganzen Termins (ohne Pause) – sonst endete die Pause schon dort, wo eine spätere begann
-            full = _running_interval(dict(cfg, pause_from=None, pause_until=None), now) or running
-            a = dict(a, pause_from=now.strftime(ABSENCE_DT), pause_until=full[1].strftime(ABSENCE_DT))
-            ended.append(cfg['name'])
-        weekly.append(a)
-    for a in settings.plan_absences_once or []:
-        cfg = _once_absence(a)
-        if cfg and cfg['start'] <= now < cfg['end']:
-            ended.append(cfg['name'])
-            continue
-        once.append(a)
-    if ended:
-        settings.plan_absences = weekly
-        settings.plan_absences_once = clean_once_absences(once, now)
-    return ended
+def mark_present(settings, now):
+    """„Bin da“: jemand steht jetzt am Drucker und kann Spulen einlegen oder den nächsten Druck starten. Die
+    laufenden Abwesenheiten setzen nur für PRESENT_MINUTES aus, danach gelten sie wie eingetragen weiter.
+    Liefert die Namen der Abwesenheiten, die gerade liefen (leer = nichts geändert)."""
+    names = current_absences(absences_config(settings), now)
+    if names:
+        settings.plan_present = {'from': now.strftime(ABSENCE_DT),
+                                 'until': (now + timedelta(minutes=PRESENT_MINUTES)).strftime(ABSENCE_DT)}
+    return names
 
 
 def clean_once_absences(entries, now):
@@ -743,6 +743,9 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'absence_rows': absence_week_rows(settings, wall_now),
         # Abwesenheiten, in denen es jetzt gerade ist (ohne Verschiebung durch einen laufenden Druck) → „Bin da“
         'current_absences': current_absences(cfg.absences, wall_now),
+        # „Bin da“ gilt gerade: Ende des Anwesenheitsfensters, sonst None
+        'present_minutes': PRESENT_MINUTES,
+        'present_until': next((w[1] for w in [present_window(settings)] if w and w[0] <= wall_now < w[1]), None),
         'groups': group_list,
         'available_count': sum(p.missing_copies for p in avail),
         'open_entries': open_entries,

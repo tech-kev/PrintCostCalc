@@ -746,32 +746,6 @@ def test_unsure_filter_only_counts_open_plates(setup_db):
     assert overview('alle', 'unsicher')['files'] == []
 
 
-def test_active_once_absence_can_be_ended_from_phone(setup_db, client):
-    """Laufende einmalige Abwesenheit: „Bin da“ in der Handy-Ansicht löscht sie sofort (SOF-117: gemeinsame Route
-    für Wochenplan und einmalige Abwesenheiten)."""
-    from datetime import timedelta
-    from models import Settings, db
-    from utils.plan_view import local_now
-    login(client)
-    s = Settings.query.first()
-    now = local_now(s)
-    fmt = '%Y-%m-%dT%H:%M'
-    s.plan_absences = []
-    s.plan_absences_once = [
-        {'id': 'jetzt', 'name': 'Therme', 'from': (now - timedelta(hours=1)).strftime(fmt),
-         'until': (now + timedelta(hours=1)).strftime(fmt), 'no_change_before': False},
-        {'id': 'spaeter', 'name': 'Essen', 'from': (now + timedelta(days=1)).strftime(fmt),
-         'until': (now + timedelta(days=1, hours=2)).strftime(fmt), 'no_change_before': False}]
-    db.session.commit()
-    page = client.get('/plan/jetzt').get_data(as_text=True)
-    assert 'data-action="present-now"' in page and 'Abwesenheit ‚Therme‘ jetzt beenden' in page
-    assert client.post('/api/plan/absences/present').get_json() == {'status': 'ok', 'ended': ['Therme']}
-    page = client.get('/plan/jetzt').get_data(as_text=True)
-    assert 'Therme' not in page and 'Essen' in page and 'present-now' not in page
-    s.plan_absences_once = []
-    db.session.commit()
-
-
 def test_running_print_can_be_moved_to_another_plate(setup_db, client):
     """"Andere Plate?": falsch erkannte Plate zurück (gedruckt bleibt gedruckt), richtige druckt, Name umgelernt."""
     from models import PlanPlate, PlanPrintEvent, db
@@ -1238,60 +1212,116 @@ def test_plan_result_is_cached_until_inputs_change(setup_db, client, monkeypatch
     _set_ams([])
 
 
-def test_end_current_absences_covers_the_whole_appointment():
-    """„Bin da“ um 00:30 in der Nacht (23:30–05:00): Pause bis 05:00 – auch wenn innerhalb des Termins schon eine
-    spätere Pause eingetragen war; eine laufende einmalige Abwesenheit fällt weg, spätere bleiben."""
+def test_mark_present_opens_short_window_and_keeps_absences():
+    """„Bin da“ um 00:30 in der Nacht (23:30–05:00) und während der einmaligen Abwesenheit „Kino“: beide setzen
+    nur 30 min aus, danach gelten sie wieder. Eingetragene Pausen und Termine bleiben unverändert."""
     from types import SimpleNamespace
-    from utils.plan_view import absences_config, current_absences, end_current_absences
+    from utils.planner import absence_intervals
+    from utils.plan_view import absences_config, current_absences, mark_present
     now = datetime(2026, 12, 7, 0, 30)                                   # Montag
-    s = SimpleNamespace(
-        plan_absences=[{'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00',
-                        'pause_from': '2026-12-07T02:00', 'pause_until': '2026-12-07T04:00'},
-                       {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00'}],
-        plan_absences_once=[{'id': 'a', 'name': 'Kino', 'from': '2026-12-06T23:00', 'until': '2026-12-07T01:00'},
-                            {'id': 'b', 'name': 'Essen', 'from': '2026-12-07T19:00', 'until': '2026-12-07T21:00'}])
+    weekly = [{'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00',
+               'pause_from': '2026-12-08T02:00', 'pause_until': '2026-12-08T04:00'},
+              {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00'}]
+    once = [{'id': 'a', 'name': 'Kino', 'from': '2026-12-06T23:00', 'until': '2026-12-07T01:30'},
+            {'id': 'b', 'name': 'Essen', 'from': '2026-12-07T19:00', 'until': '2026-12-07T21:00'}]
+    s = SimpleNamespace(plan_absences=[dict(a) for a in weekly], plan_absences_once=[dict(a) for a in once],
+                        plan_present={})
     assert current_absences(absences_config(s), now) == ['Nacht', 'Kino']
-    assert end_current_absences(s, now) == ['Nacht', 'Kino']
-    nacht, arbeit = s.plan_absences
-    assert (nacht['pause_from'], nacht['pause_until']) == ('2026-12-07T00:30', '2026-12-07T05:00')
-    assert 'pause_until' not in arbeit
-    assert [a['id'] for a in s.plan_absences_once] == ['b']
-    assert current_absences(absences_config(s), now) == []
-    assert end_current_absences(s, now) == []
+    assert mark_present(s, now) == ['Nacht', 'Kino']
+    assert s.plan_present == {'from': '2026-12-07T00:30', 'until': '2026-12-07T01:00'}
+    assert s.plan_absences == weekly and s.plan_absences_once == once
+    cfg = absences_config(s)
+    assert current_absences(cfg, now) == [] and current_absences(cfg, datetime(2026, 12, 7, 0, 59)) == []
+    assert current_absences(cfg, datetime(2026, 12, 7, 1, 0)) == ['Nacht', 'Kino']
+    assert current_absences(cfg, datetime(2026, 12, 7, 2, 0)) == ['Nacht']
+    iv = [(a, b) for a, b, _ in absence_intervals(now, cfg, days=1)]
+    assert (datetime(2026, 12, 6, 23, 0), datetime(2026, 12, 7, 0, 30)) in iv
+    assert (datetime(2026, 12, 7, 1, 0), datetime(2026, 12, 7, 5, 0)) in iv
+    assert mark_present(s, now) == []                                    # im Fenster: nichts zu tun
 
 
-def test_present_now_ends_running_weekly_absence(setup_db, client, monkeypatch):
-    """Planer um 00:30 bei laufender Abwesenheit „Nacht“: „Bin da“ im Planer und auf dem Handy pausiert den Termin
-    bis 05:00, danach rechnet der Plan mit Anwesenheit; ohne laufende Abwesenheit gibt es den Knopf nicht."""
+def test_present_window_is_no_change_zone_start():
+    """Abwesenheit mit „vorher keine Wechsel“: geht sie nach „Bin da“ weiter, entsteht davor keine Sperrzone –
+    gerade im Anwesenheitsfenster soll umgerüstet werden."""
+    from datetime import time
+    from utils.planner import nochange_zones
+    now = datetime(2026, 12, 7, 6, 30)                                   # Montag, mitten in der Arbeit
+    arbeit = {'name': 'Arbeit', 'days': [0], 'start': time(6, 0), 'end': time(14, 0), 'no_change_before': True}
+    assert [z[:2] for z in nochange_zones(now, [arbeit], days=1)] == [(datetime(2026, 12, 7, 4, 0), datetime(2026, 12, 7, 6, 0))]
+    present = dict(arbeit, present_from=now, present_until=datetime(2026, 12, 7, 7, 0))
+    assert [z[:2] for z in nochange_zones(now, [present], days=1)] == [(datetime(2026, 12, 7, 4, 0), datetime(2026, 12, 7, 6, 0))]
+
+
+def test_present_now_opens_short_window(setup_db, client, monkeypatch):
+    """Planer um 00:30 bei laufender Abwesenheit „Nacht“: „Bin da“ im Planer und auf dem Handy setzt sie 30 min
+    aus – ein kurzer Druck startet jetzt, der nächste wartet wieder bis 05:00. Im Fenster steht statt des Knopfs
+    „da bis …“; ohne laufende Abwesenheit gibt es keins von beiden."""
     from models import Settings, db
     from utils import plan_view as view
-    from utils.plan_store import queue_add
-    monkeypatch.setattr(view, 'local_now', lambda s: datetime(2026, 12, 7, 0, 30))   # Montag, 00:30
+    from utils.plan_store import queue_add, set_plate_status
+    clock = {'now': datetime(2026, 12, 7, 0, 30)}                                    # Montag, 00:30
+    monkeypatch.setattr(view, 'local_now', lambda s: clock['now'])
     login(client)
     s = Settings.query.first()
     s.plan_absences = [{'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00'},
                        {'name': 'Sport', 'days': [0], 'start': '18:00', 'end': '20:00'}]
-    s.plan_absences_once = []
+    s.plan_absences_once, s.plan_present = [], {}
     db.session.commit()
-    pf = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
-    queue_add([pf.plates[0].id])
+    rot = add_file('1_rot.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#C12E1F', 9)]}])
+    gelb = add_file('2_gelb.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#F4D03F', 9)]}])
+    queue_add([rot.plates[0].id, gelb.plates[0].id])
     db.session.commit()
     d = _build()
-    assert d['current_absences'] == ['Nacht'] and d['result']['steps'][0]['start'] == datetime(2026, 12, 7, 5, 0)
+    assert d['current_absences'] == ['Nacht'] and d['result']['steps'][0]['start'] >= datetime(2026, 12, 7, 5, 0)
     planner = client.get('/plan/planner').get_data(as_text=True)
-    assert 'data-action="present-now"' in planner
-    assert 'title="Abwesenheit ‚Nacht‘ jetzt beenden – der Plan rechnet ab sofort mit Anwesenheit"' in planner
+    assert 'data-action="present-now"' in planner and 'Abwesenheit ‚Nacht‘ für 30 min aussetzen' in planner
     assert 'data-action="present-now"' in client.get('/plan/jetzt').get_data(as_text=True)
     r = client.post('/api/plan/absences/present')
     assert r.status_code == 200 and r.get_json() == {'status': 'ok', 'ended': ['Nacht']}
     db.session.refresh(s)
-    nacht, sport = s.plan_absences
-    assert (nacht['pause_from'], nacht['pause_until']) == ('2026-12-07T00:30', '2026-12-07T05:00')
-    assert 'pause_until' not in sport
+    assert s.plan_present == {'from': '2026-12-07T00:30', 'until': '2026-12-07T01:00'}
+    assert 'pause_until' not in s.plan_absences[0]
     d = _build()
-    assert d['current_absences'] == [] and d['result']['steps'][0]['start'] < datetime(2026, 12, 7, 5, 0)
+    assert d['current_absences'] == [] and d['present_until'] == datetime(2026, 12, 7, 1, 0)
+    first, second = d['result']['steps']
+    assert first['start'] < datetime(2026, 12, 7, 1, 0)                 # jetzt starten
+    assert second['start'] >= datetime(2026, 12, 7, 5, 0)                # danach gilt die Nacht wieder
     for url in ('/plan/planner', '/plan/jetzt'):
-        assert 'present-now' not in client.get(url).get_data(as_text=True), url
+        page = client.get(url).get_data(as_text=True)
+        assert 'present-now' not in page and 'da bis 01:00' in page, url
     assert client.post('/api/plan/absences/present').get_json() == {'status': 'ok', 'ended': []}
-    s.plan_absences = []
+    # Fenster vorbei → Nacht läuft wieder, Knopf ist wieder da
+    clock['now'] = datetime(2026, 12, 7, 1, 5)
+    d = _build()
+    assert d['current_absences'] == ['Nacht'] and d['present_until'] is None
+    s.plan_absences, s.plan_present = [], {}
+    db.session.commit()
+    for pf in (rot, gelb):
+        set_plate_status(pf.plates[0], 'gedruckt')
+
+
+def test_present_now_during_once_absence_keeps_it(setup_db, client):
+    """Laufende einmalige Abwesenheit: „Bin da“ in der Handy-Ansicht setzt sie nur kurz aus, sie bleibt
+    eingetragen (SOF-117: gemeinsame Route für Wochenplan und einmalige Abwesenheiten)."""
+    from datetime import timedelta
+    from models import Settings, db
+    from utils.plan_view import local_now
+    login(client)
+    s = Settings.query.first()
+    now = local_now(s)
+    fmt = '%Y-%m-%dT%H:%M'
+    s.plan_absences, s.plan_present = [], {}
+    s.plan_absences_once = [
+        {'id': 'jetzt', 'name': 'Therme', 'from': (now - timedelta(hours=1)).strftime(fmt),
+         'until': (now + timedelta(hours=1)).strftime(fmt), 'no_change_before': False},
+        {'id': 'spaeter', 'name': 'Essen', 'from': (now + timedelta(days=1)).strftime(fmt),
+         'until': (now + timedelta(days=1, hours=2)).strftime(fmt), 'no_change_before': False}]
+    db.session.commit()
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'data-action="present-now"' in page and 'Abwesenheit ‚Therme‘ für 30 min aussetzen' in page
+    assert client.post('/api/plan/absences/present').get_json() == {'status': 'ok', 'ended': ['Therme']}
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'Therme' in page and 'Essen' in page and 'present-now' not in page and 'da bis' in page
+    assert [a['id'] for a in Settings.query.first().plan_absences_once] == ['jetzt', 'spaeter']
+    s.plan_absences_once, s.plan_present = [], {}
     db.session.commit()

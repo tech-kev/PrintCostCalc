@@ -786,3 +786,30 @@ def test_absences_still_apply_at_the_end_of_a_long_plan_with_much_idle():
     for st in r['steps']:
         t = st['start'].time()
         assert not (dtime(0, 0) <= t < dtime(5, 0)) and t < dtime(23, 30), st['start']
+
+
+# ── „Bin da“: kurzes Anwesenheitsfenster mitten in einer Abwesenheit ─────
+
+def test_present_window_allows_change_during_running_print_but_keeps_absence():
+    """Spätschicht 22:00–06:00, danach ab 06:30 Arbeit, vor beiden keine Wechsel. Druck mit Rot läuft seit 22:37
+    bis 03:25, der nächste Schritt braucht Blau. Ohne „Bin da“ ist während des Drucks niemand da → Wechsel erst
+    morgens in der Sperrzone vor der Arbeit. Mit „Bin da“ um 22:38 kommt Blau jetzt schon in einen freien Slot –
+    die Spätschicht geht danach weiter (keine neue Sperrzone), gestartet wird erst um 06:00."""
+    shift = {'name': 'Spätschicht', 'days': list(range(7)), 'start': dtime(22, 0), 'end': dtime(6, 0),
+             'no_change_before': True}
+    work = {'name': 'Arbeit', 'days': list(range(7)), 'start': dtime(6, 30), 'end': dtime(15, 0),
+            'no_change_before': True}
+    end, now = datetime(2026, 12, 2, 3, 25), datetime(2026, 12, 1, 22, 38)
+
+    def run(absences):
+        cfg = Config(now=end, mode='nacht', absences=absences, change_s=300, step_offset=1,
+                     running_s=int((end - now).total_seconds()), running_needs=frozenset({'Rot'}))
+        return plan([it('tag', 'Blau', h=2)], dict(RES), ['Rot', 'Gelb', 'Grün', 'Lila'], cfg)
+
+    r = run([shift, work])
+    assert not r['now_actions']
+    present = {'present_from': now, 'present_until': now + timedelta(minutes=30)}
+    r = run([dict(shift, **present), dict(work, **present)])
+    s = r['steps'][0]
+    assert [(a['type'], a['res'], a.get('now')) for a in s['actions']] == [('out', 'Gelb', True), ('in', 'Blau', True)]
+    assert s['start'] == datetime(2026, 12, 2, 6, 0) and not s['warnings']
