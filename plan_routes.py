@@ -526,10 +526,10 @@ def once_absence_delete(entry_id):
 @bp.route('/api/plan/absences/present', methods=['POST'])
 @login_required
 def absences_present():
-    """„Bin da“: alle gerade laufenden Abwesenheiten beenden – ein Wochenplan-Termin wird bis zu seinem Ende
-    pausiert, eine einmalige Abwesenheit gelöscht. Der Plan rechnet danach mit Anwesenheit."""
+    """„Bin da“: kurzes Anwesenheitsfenster ab jetzt – darin kann umgerüstet und gestartet werden, danach
+    gelten die laufenden Abwesenheiten wieder wie eingetragen."""
     s = store.settings()
-    ended = view.end_current_absences(s, view.local_now(s))
+    ended = view.mark_present(s, view.local_now(s))
     if ended:
         store.get_queue().updated_at = store.utcnow()
         db.session.commit()

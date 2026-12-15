@@ -105,10 +105,13 @@
 {%- endif -%}
 {%- endmacro %}
 
-{# Knopf „Bin da“: läuft gerade eine Abwesenheit, beendet er sie – der Plan rechnet ab sofort mit Anwesenheit #}
+{# Knopf „Bin da“: läuft gerade eine Abwesenheit, setzt er sie kurz aus (Spulen einlegen, Druck starten) – danach
+   gilt sie wieder. Solange das Anwesenheitsfenster läuft, steht statt des Knopfs sein Ende da. #}
 {% macro present_button(d, extra='') -%}
 {%- if d.current_absences -%}
 <button type="button" class="btn btn-sm btn-success {{ extra }}" data-action="present-now"
-        title="{{ 'Abwesenheiten' if d.current_absences|length > 1 else 'Abwesenheit' }} ‚{{ d.current_absences|join('‘, ‚') }}‘ jetzt beenden – der Plan rechnet ab sofort mit Anwesenheit"><i class="bi bi-house-check"></i> Bin da</button>
+        title="Ich bin jetzt am Drucker: {{ 'Abwesenheiten' if d.current_absences|length > 1 else 'Abwesenheit' }} ‚{{ d.current_absences|join('‘, ‚') }}‘ für {{ d.present_minutes }} min aussetzen – Spulen einlegen und starten geht jetzt, danach gilt sie wieder"><i class="bi bi-house-check"></i> Bin da</button>
+{%- elif d.present_until -%}
+<span class="badge text-bg-success {{ extra }}" title="Anwesenheit nach „Bin da“ – danach gelten die Abwesenheiten wieder"><i class="bi bi-house-check"></i> da bis {{ d.present_until.strftime('%H:%M') }}</span>
 {%- endif -%}
 {%- endmacro %}

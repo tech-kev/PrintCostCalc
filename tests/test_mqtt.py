@@ -459,3 +459,39 @@ def test_print_start_assigns_ams_slots_from_planned_step(plan_db, flask_app):
     PlanQueueEntry.query.delete()
     PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
     db.session.commit()
+
+
+def test_print_start_keeps_manual_ams_assignment(plan_db, flask_app):
+    """Slot von Hand Spule 8 zugeordnet, der gemerkte Schritt sagt Spule 7 (gleiches Material): beim Druckstart
+    bleibt 8 – die Zuordnung ist fest, bis der Drucker den Slot leer oder anders meldet."""
+    from models import PlanAmsSlot, PlanQueueEntry, WorkerState, db
+    from utils.bambu_mqtt import MqttService
+    from utils.plan_store import assign_mqtt_slot, clear_stale_mqtt_assignments, queue_add
+    tray = {'slot': 0, 'material': 'PLA', 'color': '#F5F5F5', 'tray_info_idx': 'GFA00'}
+    p2 = plan_db.plates[1]
+    queue_add([p2.id])
+    e = PlanQueueEntry.query.filter_by(plate_id=p2.id).first()
+    e.snapshot = {'ams_after': ['spool:7', None, None, None]}
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()
+    svc = MqttService(flask_app)
+    report = {'print': {'ams': {'tray_exist_bits': '1', 'ams': [{'id': '0', 'tray': [
+        {'id': '0', 'tray_type': 'PLA', 'tray_color': 'F5F5F5FF', 'tray_info_idx': 'GFA00'}]}]}}}
+    svc.handle_report(report)
+    tray = next(t for t in db.session.get(WorkerState, 1).printer_state['ams_slots'] if t.get('slot') == 0)
+    assign_mqtt_slot(0, 8, tray)
+    db.session.commit()
+    svc.handle_report({'print': {'gcode_state': 'RUNNING', 'subtask_name': '11+5+1_fuchs',
+                                 'gcode_file': '/data/Metadata/plate_2.gcode', 'mc_percent': 1, 'mc_remaining_time': 10,
+                                 **report['print']}})
+    db.session.refresh(p2)
+    assert p2.status == 'druckt'
+    assert PlanAmsSlot.query.filter_by(slot=0).first().mqtt_spool_id == 8
+    # Drucker meldet den Slot leer → Zuordnung fällt weg
+    clear_stale_mqtt_assignments([{'slot': 0, 'empty': True}])
+    assert PlanAmsSlot.query.filter_by(slot=0).first().mqtt_spool_id is None
+    db.session.get(WorkerState, 1).printer_state = {}
+    p2.status = 'offen'
+    PlanQueueEntry.query.delete()
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()

@@ -210,7 +210,7 @@
                 openOnceAbsence();
                 break;
             case 'present-now':
-                // „Bin da“: laufende Abwesenheiten beenden, der Plan rechnet ab sofort mit Anwesenheit
+                // „Bin da“: laufende Abwesenheiten kurz aussetzen (jetzt umrüsten/starten), danach gelten sie wieder
                 el.disabled = true;
                 api('/api/plan/absences/present', 'POST', {}).then(reload).catch(function (err) {
                     el.disabled = false; fail(err);

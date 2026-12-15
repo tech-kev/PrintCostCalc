@@ -234,6 +234,10 @@ def _m014_nachfuell_puffer(conn):
     add_column_if_missing(conn, 'settings', 'plan_refill_buffer_g', 'FLOAT DEFAULT 30.0')
 
 
+def _m015_bin_da_fenster(conn):
+    add_column_if_missing(conn, 'settings', 'plan_present', "JSON DEFAULT '{}'")
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -249,6 +253,7 @@ MIGRATIONS = [
     (12, 'Druckplanung: AMS-Slots (MQTT) Spulen zuordnen, laufender Schritt bleibt sichtbar', _m012_ams_zuordnung_und_schritt),
     (13, 'Druckplanung: Plan beim Spulenwechsel einfrieren', _m013_plan_einfrieren),
     (14, 'Druckplanung: Puffer für festgelegte Nachfüllspulen', _m014_nachfuell_puffer),
+    (15, 'Druckplanung: „Bin da“ als kurzes Anwesenheitsfenster', _m015_bin_da_fenster),
 ]
 
 
