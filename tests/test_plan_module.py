@@ -777,6 +777,59 @@ def test_running_print_can_be_moved_to_another_plate(setup_db, client):
     db.session.commit()
 
 
+def test_pages_embed_stamp_and_live_progress(setup_db, client):
+    """Tablet-Aktualisierung: Fingerabdruck steckt in der Seite und bleibt beim bloßen Anzeigen gleich
+    (sonst Neuladeschleife); Fortschritt ändert ihn nicht, sondern kommt als Live-Wert mit."""
+    import html as html_mod
+    import re
+    from models import db
+    from utils.plan_store import queue_add, set_plate_status
+    from utils.worker import get_state
+    pf = add_file('77_tablet.gcode.3mf', [{'index': 1, 'prediction': 7200, 'weight': 9, 'filaments': [fil(1, '#000000', 9)]},
+                                          {'index': 2, 'prediction': 3600, 'weight': 9, 'filaments': [fil(1, '#000000', 9)]}])
+    queue_add([pf.plates[1].id])
+    set_plate_status(pf.plates[0], 'druckt')
+    login(client)
+    st = get_state()
+    st.printer_state = {'job': {'gcode_state': 'RUNNING', 'subtask_name': '77_tablet', 'mc_percent': 40,
+                                'mc_remaining_time': 75, 'gcode_file': '/data/Metadata/plate_1.gcode'}}
+    st.mqtt_status = 'verbunden'
+    db.session.commit()
+
+    def page_stamp(url):
+        page = client.get(url).get_data(as_text=True)
+        assert 'Planungsstand:' in page and 'data-plan-offline' in page
+        return html_mod.unescape(re.search(r'data-plan-stamp="([^"]*)"', page).group(1)), page
+
+    for url in ('/plan', '/plan/planner', '/plan/jetzt'):
+        page_stamp(url)       # erster Aufruf legt ggf. einmalig die AMS-Slots an → höchstens ein Neuladen
+        stamp, page = page_stamp(url)
+        assert stamp and stamp == client.get('/api/plan/status').get_json()['stamp'], url
+        assert page_stamp(url)[0] == stamp, url
+    assert 'data-live="remaining"' in page and 'data-live-bar' in page and 'data-live="finish_wtag"' in page
+
+    # Fortschritt ändert sich → kein Neuladen, aber neue Live-Werte
+    st.printer_state = dict(st.printer_state, job=dict(st.printer_state['job'], mc_percent=41, mc_remaining_time=74))
+    db.session.commit()
+    s = client.get('/api/plan/status').get_json()
+    assert s['stamp'] == stamp
+    assert s['live']['percent'] == 41 and s['live']['remaining'] == '1h 14min'
+    assert re.fullmatch(r'\d\d:\d\d', s['live']['finish_hm']) and s['live']['finish_wtag'].endswith(s['live']['finish_hm'])
+
+    # Druckende und Verbindungsabbruch ändern den Fingerabdruck
+    st.printer_state = dict(st.printer_state, job=dict(st.printer_state['job'], gcode_state='FINISH'))
+    db.session.commit()
+    s = client.get('/api/plan/status').get_json()
+    assert s['stamp'] != stamp and s['live'] is None
+    stamp = s['stamp']
+    st.mqtt_status = 'getrennt'
+    db.session.commit()
+    assert client.get('/api/plan/status').get_json()['stamp'] != stamp
+    st.printer_state, st.mqtt_status = {}, None
+    pf.plates[0].status = 'offen'
+    db.session.commit()
+
+
 def test_spool_taken_out_of_manual_ams_is_no_longer_prepared(setup_db, client):
     from models import Settings, db
     from utils.plan_store import get_checks, set_checks
