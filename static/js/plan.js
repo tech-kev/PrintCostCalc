@@ -826,16 +826,75 @@
         });
     });
 
-    // Automatische Aktualisierung bei Planänderung, neuen AMS-Daten oder fertigem Druck
-    var stamp = null;
+    // ── Automatische Aktualisierung (auch für ein dauerhaft offenes Tablet) ──
+    // Der Fingerabdruck steckt in der Seite: Weicht er vom Server ab (Plan geändert, Druck gestartet/beendet,
+    // neue AMS-Daten, oder die Seite kam nach einem Aussetzer aus dem Cache), lädt die Seite neu.
+    // Fortschritt und Restzeit laufen ohne Neuladen mit. Weil die Zeiten im Plan an der Uhr hängen,
+    // lädt die Seite außerdem alle paar Minuten komplett neu, sobald niemand sie bedient.
+    var POLL_MS = 5000;             // Abfrageintervall
+    var MIN_AGE_MS = 10000;         // frühestens so lange nach dem Laden erneut laden (Schutz vor Schleifen)
+    var QUIET_MS = 5000;            // nach Antippen/Tippen so lange warten, bevor neu geladen wird
+    var FULL_RELOAD_MS = 5 * 60000; // spätestens dann komplett neu laden …
+    var IDLE_MS = 60000;            // … wenn so lange niemand die Seite bedient hat
+    var ABANDON_MS = 5 * 60000;     // offener Dialog/fokussiertes Feld gilt danach als verlassen
+    var OFFLINE_AFTER = 3;          // so viele Fehlschläge in Folge → Hinweis „Server nicht erreichbar“
     if (document.body.dataset.planAutorefresh) {
-        setInterval(function () {
-            if (document.querySelector('.modal.show') || document.hidden) return;
-            fetch('/api/plan/status').then(function (r) { return r.json(); }).then(function (s) {
-                if (stamp !== null && s.stamp !== stamp) reload();
-                stamp = s.stamp;
-            }).catch(function () {});
-        }, 20000);
-        fetch('/api/plan/status').then(function (r) { return r.json(); }).then(function (s) { stamp = s.stamp; }).catch(function () {});
+        var stamp = document.body.dataset.planStamp || null;
+        var loadedAt = Date.now(), lastInput = 0, failures = 0, polling = false;
+        ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) {
+            document.addEventListener(ev, function () { lastInput = Date.now(); }, { passive: true, capture: true });
+        });
+        var mayReload = function (now) {
+            var idle = now - lastInput;
+            var a = document.activeElement;
+            var editing = document.querySelector('.modal.show') || (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
+            return now - loadedAt >= MIN_AGE_MS && idle >= QUIET_MS && (!editing || idle >= ABANDON_MS);
+        };
+        var setOffline = function (off) {
+            document.querySelectorAll('[data-plan-offline]').forEach(function (el) { el.classList.toggle('d-none', !off); });
+        };
+        var applyLive = function (live) {
+            if (!live) return;
+            document.querySelectorAll('[data-live]').forEach(function (el) {
+                var v = live[el.dataset.live];
+                if (v !== null && v !== undefined && v !== '') el.textContent = v;
+            });
+            if (live.percent !== null && live.percent !== undefined) {
+                document.querySelectorAll('[data-live-bar]').forEach(function (el) { el.style.width = live.percent + '%'; });
+            }
+        };
+        var check = function () {
+            if (polling || document.hidden) return;
+            polling = true;
+            // Hängende Anfrage (WLAN weg) abbrechen, sonst blockiert sie alle weiteren Prüfungen
+            var ctrl = window.AbortController ? new AbortController() : null;
+            var abort = ctrl ? setTimeout(function () { ctrl.abort(); }, 15000) : null;
+            fetch('/api/plan/status', { cache: 'no-store', headers: { 'Accept': 'application/json' },
+                                        signal: ctrl ? ctrl.signal : undefined }).then(function (r) {
+                // Sitzung abgelaufen → Weiterleitung zum Login; neu laden zeigt die Anmeldung
+                if (r.redirected || r.status === 401) { reload(); return null; }
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            }).then(function (s) {
+                if (!s) return;
+                failures = 0;
+                setOffline(false);
+                applyLive(s.live);
+                if (stamp === null) stamp = s.stamp;
+                var now = Date.now();
+                if (!mayReload(now)) return;
+                if (s.stamp !== stamp || (now - loadedAt >= FULL_RELOAD_MS && now - lastInput >= IDLE_MS)) reload();
+            }).catch(function () {
+                failures += 1;
+                if (failures >= OFFLINE_AFTER) setOffline(true);
+            }).then(function () { clearTimeout(abort); polling = false; });
+        };
+        setInterval(check, POLL_MS);
+        // Tablet aufgeweckt, Tab wieder sichtbar oder Netz zurück → sofort prüfen statt aufs Intervall zu warten
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+        window.addEventListener('online', check);
+        window.addEventListener('focus', check);
+        window.addEventListener('pageshow', function (e) { if (e.persisted) check(); });
+        check();
     }
 })();

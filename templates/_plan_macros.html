@@ -1,5 +1,13 @@
 {# Makros der Druckplanung #}
 
+{# Zeitpunkt, zu dem die Seite berechnet wurde, plus Hinweis, wenn der Server nicht erreichbar ist (plan.js) #}
+{% macro stand_hint() -%}
+<span class="small text-body-secondary text-nowrap" title="Zu diesem Zeitpunkt wurde die Seite berechnet. Fortschritt und Restzeit des laufenden Drucks laufen live mit.">
+    <i class="bi bi-clock-history"></i> Planungsstand: {{ plan_stand.strftime('%H:%M') }}
+    <span class="badge text-bg-danger d-none" data-plan-offline><i class="bi bi-wifi-off"></i> Server nicht erreichbar</span>
+</span>
+{%- endmacro %}
+
 {% macro color_dot(colors, size=16, title='') -%}
 {%- set cols = colors if colors is not string else [colors] -%}
 {%- if cols and cols|length > 1 -%}

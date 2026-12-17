@@ -1,6 +1,6 @@
 """Routen des Moduls "Druckplanung" (Ordneransicht, Zuordnung, Planer)."""
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import Blueprint, abort, jsonify, render_template, request
 from flask_login import current_user, login_required
@@ -128,6 +128,7 @@ def _dname(filename):
 @login_required
 def overview():
     s = store.settings()
+    page = _page_state(s)
     project_sel = request.args.get('p', 'alle')
     flt = request.args.get('filter', 'offen')
     if flt not in view.FILTERS:
@@ -155,13 +156,14 @@ def overview():
                            spool_by_id=view.spool_map(spools), spool_err=spool_err, ws=ws,
                            events=events, stats_for=store.file_stats, forecast=forecast,
                            effective_priority=store.effective_priority,
-                           to_local=lambda d: view.to_local(d, s))
+                           to_local=lambda d: view.to_local(d, s), **page)
 
 
 @bp.route('/plan/planner')
 @login_required
 def planner():
     s = store.settings()
+    page = _page_state(s)
     spools, spool_err = _spools_fresh()
     ws = _worker_state()
     try:
@@ -173,7 +175,7 @@ def planner():
     return render_template('plan_planner.html', settings=s, d=data, ws=ws, spools=spools,
                            spool_by_id=view.spool_map(spools), spool_err=spool_err, events=events,
                            plate_label=view.plate_label, effective_priority=store.effective_priority,
-                           to_local=lambda dt: view.to_local(dt, s))
+                           to_local=lambda dt: view.to_local(dt, s), **page)
 
 
 @bp.route('/plan/jetzt')
@@ -181,6 +183,7 @@ def planner():
 def todo():
     """Handy-Ansicht: laufender Druck und die nächsten Schritte als Checkliste."""
     s = store.settings()
+    page = _page_state(s)
     spools, spool_err = _spools_fresh()
     ws = _worker_state()
     data = view.build_planner(s, ws, spools, spool_err)
@@ -190,7 +193,7 @@ def todo():
     return render_template('plan_todo.html', settings=s, d=data, ws=ws, spool_err=spool_err, events=events,
                            checks=store.get_checks(), now_local=view.local_now(s),
                            spool_by_id=view.spool_map(spools), plate_label=view.plate_label,
-                           to_local=lambda dt: view.to_local(dt, s))
+                           to_local=lambda dt: view.to_local(dt, s), **page)
 
 
 @bp.route('/plan/vorschau/<int:plate_id>.png')
@@ -831,24 +834,52 @@ def plan_recalc():
     return jsonify({'status': 'ok'})
 
 
-@bp.route('/api/plan/status')
-@login_required
-def status():
-    """Kleiner Status für die automatische Aktualisierung der Seiten."""
-    ws = _worker_state()
+def _plan_stamp(ws):
+    """Fingerabdruck der Planer-Seiten: ändert sich bei Planänderung, neuen AMS-Daten, Druckstart/-ende
+    oder Verbindungswechsel. Fortschritt und Restzeit gehören nicht dazu – die aktualisiert die Seite live."""
     q = store.get_queue()
     last_event = PlanPrintEvent.query.order_by(PlanPrintEvent.id.desc()).first()
     ps = ws.printer_state or {}
-    # Fingerabdruck: ändert sich bei Planänderung, neuen AMS-Daten oder Druckende
-    stamp = '|'.join(str(x) for x in [
+    return '|'.join(str(x) for x in [
         q.updated_at, last_event.id if last_event else 0,
         (ps.get('ams_slots_stamp') or ''), (ps.get('job') or {}).get('gcode_state'),
+        ws.mqtt_status == 'verbunden',
         db.session.query(db.func.max(PlanPlate.status_changed_at)).scalar(),
         db.session.query(db.func.max(PlanAmsSlot.updated_at)).scalar(),
         db.session.query(db.func.count(PlanFile.id)).scalar(),
         db.session.query(db.func.max(PlanFile.parsed_at)).scalar(),
     ])
-    return jsonify({'stamp': stamp, 'mqtt_status': ws.mqtt_status, 'job': ps.get('job')})
+
+
+def _live_job(job, settings):
+    """Fortschritt des laufenden Drucks, fertig formatiert für die Live-Anzeige."""
+    if job.get('gcode_state') not in ('RUNNING', 'PAUSE', 'PREPARE'):
+        return None
+    out = {'percent': job.get('mc_percent'), 'remaining': '', 'finish_hm': '', 'finish_wtag': ''}
+    try:
+        minutes = int(job.get('mc_remaining_time') or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    if minutes:
+        finish = view.local_now(settings) + timedelta(minutes=minutes)
+        out.update(remaining=_dauer(minutes * 60), finish_hm=finish.strftime('%H:%M'), finish_wtag=_wtag(finish))
+    return out
+
+
+def _page_state(s):
+    """Fingerabdruck und Planungsstand für eine Planer-Seite. Wird vor dem Aufbau der Seite ermittelt:
+    Ändert sich währenddessen etwas, weicht der Fingerabdruck ab und die Seite lädt sich neu."""
+    return {'plan_stamp': _plan_stamp(_worker_state()), 'plan_stand': view.local_now(s)}
+
+
+@bp.route('/api/plan/status')
+@login_required
+def status():
+    """Kleiner Status für die automatische Aktualisierung der Seiten."""
+    ws = _worker_state()
+    job = (ws.printer_state or {}).get('job')
+    return jsonify({'stamp': _plan_stamp(ws), 'mqtt_status': ws.mqtt_status, 'job': job,
+                    'live': _live_job(job or {}, store.settings())})
 
 
 def register(app):

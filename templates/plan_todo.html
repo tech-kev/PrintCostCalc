@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button with context %}
+{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button, stand_hint with context %}
 {% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint, present_button with context %}
 {% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
-{% block body_attrs %}data-plan-autorefresh="1"{% endblock %}
+{% block body_attrs %}data-plan-autorefresh="1" data-plan-stamp="{{ plan_stamp }}"{% endblock %}
 {% macro res_line(key, res) -%}
 {%- if key is none -%}leer
 {%- elif key.startswith('unknown:') -%}unbekannte Spule
@@ -15,7 +15,10 @@
 {% set res = d.resources %}
 <div class="plan-todo mx-auto">
     <div class="d-flex justify-content-between align-items-center mb-2">
-        <h4 class="mb-0"><i class="bi bi-list-check"></i> Nächste Schritte</h4>
+        <div>
+            <h4 class="mb-0"><i class="bi bi-list-check"></i> Nächste Schritte</h4>
+            {{ stand_hint() }}
+        </div>
         <div class="d-flex gap-1">
             {{ present_button(d) }}
             <button type="button" class="btn btn-sm btn-outline-secondary" data-action="once-absence" title="Einmalige Abwesenheit eintragen"><i class="bi bi-calendar-plus"></i> Weg</button>
@@ -42,7 +45,7 @@
                         {{ 'Pausiert' if job.gcode_state == 'PAUSE' else 'Druckt gerade' }}</div>
                     <div class="fw-semibold text-break">{{ snap.label or plate_label(p) ~ ((' (%d/%d)'|format((p.printed_count or 0) + 1, p.quantity)) if (p.quantity or 1) > 1 else '') }}</div>
                     <div class="small text-body-secondary"><i class="bi bi-clock"></i>
-                        {% if p.started_at %}gestartet {{ to_local(p.started_at)|wtag }} · {% endif %}fertig ca. {{ d.now|wtag }}{% if snap.duration_s %} · {{ snap.duration_s|dauer }}{% endif %}</div>
+                        {% if p.started_at %}gestartet {{ to_local(p.started_at)|wtag }} · {% endif %}fertig ca. <span data-live="finish_wtag">{{ d.now|wtag }}</span>{% if snap.duration_s %} · {{ snap.duration_s|dauer }}{% endif %}</div>
                     <div class="d-flex flex-wrap gap-1 mt-1">
                         {{ project_badge(p.file.project) }}
                         {% for name in snap.through or [] %}<span class="badge text-bg-dark"><i class="bi {{ 'bi-moon-stars' if 'acht' in name else 'bi-briefcase' }}"></i> {{ name }}</span>{% endfor %}
@@ -51,8 +54,8 @@
                 {{ plate_img(p, 'plan-thumb') }}
             </div>
             {% if running and job.mc_percent is not none %}
-            <div class="progress mt-2" style="height: 8px"><div class="progress-bar bg-accent" style="width: {{ job.mc_percent }}%"></div></div>
-            <div class="small text-body-secondary">{{ job.mc_percent }} %{% if job.mc_remaining_time %} · noch {{ (job.mc_remaining_time * 60)|dauer }}{% endif %}
+            <div class="progress mt-2" style="height: 8px"><div class="progress-bar bg-accent" data-live-bar style="width: {{ job.mc_percent }}%"></div></div>
+            <div class="small text-body-secondary"><span data-live="percent">{{ job.mc_percent }}</span> %{% if job.mc_remaining_time %} · noch <span data-live="remaining">{{ (job.mc_remaining_time * 60)|dauer }}</span>{% endif %}
                 {% if job.subtask_name %} · Drucker: {{ job.subtask_name }}{% if job.plate_index %} (Plate {{ job.plate_index }}){% endif %}{% endif %}</div>
             {% endif %}
             {% if snap.filaments %}<div class="plan-needs mt-2" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in snap.filaments %}{{ need_chip(f, sres) }}{% endfor %}</div>{% endif %}
@@ -97,8 +100,8 @@
                         {{ 'Pausiert' if job.gcode_state == 'PAUSE' else 'Druckt gerade' }} – keiner Plate im Plan zugeordnet</div>
                     <div class="fw-semibold">{{ job.subtask_name or 'unbekannt' }}{% if job.plate_index %} · Plate {{ job.plate_index }}{% endif %}</div>
                     {% if job.mc_percent is not none %}
-                    <div class="progress my-1" style="height: 8px"><div class="progress-bar bg-accent" style="width: {{ job.mc_percent }}%"></div></div>
-                    <div class="small text-body-secondary">{{ job.mc_percent }} %{% if job.mc_remaining_time %} · noch {{ (job.mc_remaining_time * 60)|dauer }} · fertig ca. {{ d.now.strftime('%H:%M') }}{% endif %}</div>
+                    <div class="progress my-1" style="height: 8px"><div class="progress-bar bg-accent" data-live-bar style="width: {{ job.mc_percent }}%"></div></div>
+                    <div class="small text-body-secondary"><span data-live="percent">{{ job.mc_percent }}</span> %{% if job.mc_remaining_time %} · noch <span data-live="remaining">{{ (job.mc_remaining_time * 60)|dauer }}</span> · fertig ca. <span data-live="finish_hm">{{ d.now.strftime('%H:%M') }}</span>{% endif %}</div>
                     {% endif %}
                     {% set um = events|selectattr('kind', 'equalto', 'unmatched')|first %}
                     {% if um %}
