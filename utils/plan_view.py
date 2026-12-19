@@ -660,8 +660,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         # Läuft ein Druck, ist er Schritt 1 – der Plan zählt ab 2
         step_offset=1 if printing_plates or job.get('gcode_state') in ('RUNNING', 'PAUSE', 'PREPARE') else 0,
         nozzle=nozzle,
-        nozzle_change_s=int(max(0.0, float(_setting(settings, 'plan_nozzle_change_minutes',
-                                                    NOZZLE_CHANGE_MINUTES))) * 60),
+        nozzle_change_s=int(round(max(0.0, float(_setting(settings, 'plan_nozzle_change_minutes',
+                                                          NOZZLE_CHANGE_MINUTES))) * 60)),
         nozzle_weight=max(0.0, float(_setting(settings, 'plan_nozzle_change_weight', NOZZLE_CHANGE_WEIGHT))),
     )
     unsure = settings.plan_color_unsure or 25.0

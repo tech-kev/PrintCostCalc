@@ -213,6 +213,9 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 <img src="screenshots/druckplanung-mobil-dunkel.png" width="300" alt="Druckplanung – Handy, Darkmode">
 <img src="screenshots/druckplanung-naechste-schritte.png" width="300" alt="Druckplanung – Nächste Schritte (Handy)">
 
+![Druckplanung – Düsenwechsel im Planer](screenshots/planer-duesenwechsel.png)
+<img src="screenshots/naechste-schritte-duesenwechsel.png" width="300" alt="Druckplanung – Düsenwechsel zum Abhaken (Handy)">
+
 > Die Screenshots zeigen Demo-Daten (synthetische Dateien, `tests/demo/seed_app.py`) mit einer lokalen Spoolman-Testinstanz und dem Drucker-Simulator `tests/demo/printer_sim.py`.
 
 **Ordneransicht**
