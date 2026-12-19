@@ -291,9 +291,6 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
         for t in trays:
             t['candidates'] = [] if t.get('empty') else tray_candidates(t, spools, unsure, prepared)
             t['label'] = '' if t.get('empty') else tray_label(t, spools)
-            # Zugeordnete Spule hat eine ganz andere Farbe als gemeldet → Zuordnung (oder Farbe am Drucker) prüfen
-            sp = spool_by_id.get(t['spool_id']) if t['spool_id'] else None
-            t['color_mismatch'] = bool(sp and store.tray_color_mismatch(t, sp, unsure))
     else:
         for s in store.ams_manual_slots():
             trays.append({'slot': s.slot, 'empty': s.state != 'belegt', 'material': s.material,

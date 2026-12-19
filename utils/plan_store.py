@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from models import (PLAN_PRIORITIES, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament, PlanPrintEvent,
                     PlanProject, PlanQueue, PlanQueueEntry, PrinterFile, Settings, db)
-from utils.colors import color_name, delta_e, norm_hex
+from utils.colors import color_name, norm_hex
 from utils.plan_match import find_replacement, match_filaments, parse_locations
 from utils.spoolman import get_spools_cached, spool_snapshot
 
@@ -670,23 +670,6 @@ def assign_mqtt_slot(slot, spool_id, tray):
     s.mqtt_spool_id = int(spool_id) if spool_id and fp else None
     s.mqtt_fp = fp if s.mqtt_spool_id else None
     s.updated_at = utcnow()
-
-
-def tray_color_distance(tray, spool):
-    """Kleinster Farbabstand (Delta E) zwischen dem, was ein AMS-Slot meldet, und einer Spule – None, wenn eine
-    Seite keine Farbe hat."""
-    tray_cols = [norm_hex(c) for c in (tray.get('colors') or [tray.get('color')]) if norm_hex(c)]
-    sp_cols = [norm_hex(c) for c in (spool.get('colors') or [spool.get('color_hex')]) if norm_hex(c)]
-    ds = [d for d in (delta_e(a, b) for a in tray_cols for b in sp_cols) if d is not None]
-    return min(ds) if ds else None
-
-
-def tray_color_mismatch(tray, spool, unsure=None):
-    """Meldet der Slot eine deutlich andere Farbe als die Spule hat? (Schwelle wie beim Raten: plan_color_unsure)"""
-    if unsure is None:
-        unsure = settings().plan_color_unsure or 25.0
-    d = tray_color_distance(tray, spool)
-    return d is not None and d > unsure
 
 
 def mqtt_ams_keys(trays):

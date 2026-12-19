@@ -10,7 +10,8 @@
 {%- else -%}keiner Spule zugeordnet{%- endif -%}
 {%- endmacro %}
 
-{# Slots von "AMS jetzt": bei MQTT die gemeldete Farbe, darunter die zugeordnete Spulennummer #}
+{# Slots von "AMS jetzt": zugeordnet → Farbe der Spule (die Zuordnung des Nutzers gilt, nicht was der Drucker
+   meldet), sonst die gemeldete Farbe; darunter die Spulennummer #}
 {% macro ams_now_slots(d, res, size=24) -%}
 {%- if d.ams_source == 'mqtt' -%}
 {%- for t in d.trays[:4] -%}
@@ -18,10 +19,12 @@
 {%- if t.empty -%}
 <span class="plan-ams-slot" title="Slot {{ loop.index }}: leer">{{ color_dot([], size) }}<span class="plan-ams-label">leer</span></span>
 {%- else -%}
-<button type="button" class="plan-ams-slot plan-ams-assign {{ 'is-guess' if t.guess }} {{ 'is-unknown' if not t.spool_id }} {{ 'is-mismatch' if t.color_mismatch }}" data-action="ams-assign"
-        title="Slot {{ loop.index }} – AMS meldet: {{ tray_text(t) }} → {{ tray_spool_text(t, res, key) }}{% if t.duplicate %} (Spule war doppelt zugeordnet – bitte neu zuordnen){% endif %}{% if t.color_mismatch %} – Farbe passt nicht zur Spule: Zuordnung oder Farbe am Drucker prüfen{% endif %}">
-    {{- color_dot(t.colors if t.colors|length > 1 else ([t.color] if t.color else []), size) -}}
-    <span class="plan-ams-label">{% if t.spool_id %}{{ (res.get(key) or {}).get('short') or '#' ~ t.spool_id }}{{ '?' if t.guess }}{% if t.color_mismatch %} <i class="bi bi-exclamation-triangle-fill"></i>{% endif %}{% else %}?{% endif %}</span>
+{%- set r = (res.get(key) or {}) if t.assigned else {} -%}
+<button type="button" class="plan-ams-slot plan-ams-assign {{ 'is-guess' if t.guess }} {{ 'is-unknown' if not t.spool_id }}" data-action="ams-assign"
+        title="Slot {{ loop.index }} – AMS meldet: {{ tray_text(t) }} → {{ tray_spool_text(t, res, key) }}{% if t.duplicate %} (Spule war doppelt zugeordnet – bitte neu zuordnen){% endif %}">
+    {%- if r.colors or r.color -%}{{ color_dot(r.colors or [r.color], size) }}
+    {%- else -%}{{ color_dot(t.colors if t.colors|length > 1 else ([t.color] if t.color else []), size) }}{%- endif -%}
+    <span class="plan-ams-label">{% if t.spool_id %}{{ (res.get(key) or {}).get('short') or '#' ~ t.spool_id }}{{ '?' if t.guess }}{% else %}?{% endif %}</span>
 </button>
 {%- endif -%}
 {%- endfor -%}
@@ -33,15 +36,9 @@
 {% macro ams_now_hint(d) -%}
 {%- if d.ams_source == 'mqtt' -%}
 {%- set open = d.trays[:4]|rejectattr('empty')|selectattr('assigned', 'false')|list -%}
-{%- set odd = d.trays[:4]|rejectattr('empty')|selectattr('color_mismatch')|list -%}
 {%- if open -%}
 <button type="button" class="btn btn-sm btn-outline-warning" data-action="ams-assign"><i class="bi bi-link-45deg"></i>
     {{ open|length }} Slot{{ 's' if open|length > 1 }} Spule zuordnen</button>
-{%- endif -%}
-{%- if odd -%}
-<button type="button" class="btn btn-sm btn-outline-warning {{ 'ms-1' if open }}" data-action="ams-assign"
-        title="Das AMS meldet in {{ 'diesen Slots' if odd|length > 1 else 'diesem Slot' }} eine andere Farbe als die zugeordnete Spule hat"><i class="bi bi-exclamation-triangle"></i>
-    Farbe passt nicht – Slot {% for t in odd %}{{ t.slot + 1 }}{{ ', ' if not loop.last }}{% endfor %} prüfen</button>
 {%- endif -%}
 {%- endif -%}
 {%- endmacro %}
