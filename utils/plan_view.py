@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from models import PlanFile, PlanPlate, PlanProject, PrinterFile, db
 from utils import plan_store as store
 from utils.colors import color_name, delta_e, norm_hex
+from utils.nozzle import as_key, compatible, nozzle_label, plate_nozzle_key
 from utils.plan_match import material_key, material_variant
 from utils.planner import Config, Item, absence_intervals, fmt_duration, parse_hhmm, plan
 from utils.spoolman import reel_summary
@@ -444,11 +445,73 @@ def _copy_label(plate, copy_no):
     return f'{label} ({copy_no}/{qty})' if qty > 1 else label
 
 
+# ── Düse ─────────────────────────────────────────────────────────────────
+
+NOZZLE_CHANGE_MINUTES = 10.0     # Standard: Zeit je Düsenwechsel
+NOZZLE_CHANGE_WEIGHT = 3.0       # Standard: 1 Düsenwechsel zählt wie so viele Spulenwechsel (0 = nicht bündeln)
+NOZZLE_LOOKBACK = 20             # so viele zuletzt gedruckte Plates nach einer Düsenangabe durchsehen
+
+
+def _setting(settings, name, default):
+    """Einstellung mit Standardwert – None (alte Zeile, Spalte noch leer) zählt wie „nicht gesetzt“."""
+    value = getattr(settings, name, None)
+    return default if value is None else value
+
+
+def installed_nozzle(settings, worker_state, printing_plates=()):
+    """Eingebaute Düse als (Schlüssel, Quelle).
+
+    'mqtt':  Der Drucker meldet sie (auch der letzte bekannte Wert, wenn die Verbindung gerade weg ist).
+    'druck': Ohne Meldung die Düse der gerade druckenden, sonst der zuletzt gedruckten Plate mit Düsenangabe.
+    None:    unbekannt – der Planer nimmt dann an, dass die Düse zum ersten Druck passt."""
+    ps = (worker_state.printer_state or {}) if worker_state else {}
+    if settings.mqtt_enabled:
+        key = as_key(ps.get('nozzle'))
+        if key is not None:
+            return key, 'mqtt'
+    # zuletzt gestartete zuerst
+    for p in sorted(printing_plates or (), key=lambda p: (p.started_at is not None, p.started_at or datetime.min, p.id),
+                    reverse=True):
+        key = plate_nozzle_key(p.nozzles)
+        if key is not None:
+            return key, 'druck'
+    recent = (PlanPlate.query.filter(PlanPlate.printed_at.isnot(None))
+              .order_by(PlanPlate.printed_at.desc(), PlanPlate.id.desc()).limit(NOZZLE_LOOKBACK).all())
+    for p in recent:
+        key = plate_nozzle_key(p.nozzles)
+        if key is not None:
+            return key, 'druck'
+    return None, None
+
+
+def nozzle_change_snapshot(change):
+    """Düsenwechsel eines Schritts JSON-tauglich (Schlüssel als Listen), sonst None."""
+    if not change:
+        return None
+    frm, to = as_key(change.get('from')), as_key(change.get('to'))
+    from_label = change.get('from_label') or (nozzle_label(frm, long=True) if frm else '')
+    to_label = change.get('to_label') or (nozzle_label(to, long=True) if to else '')
+    return {'from': list(frm) if frm else None, 'to': list(to) if to else None,
+            'from_label': from_label, 'to_label': to_label,
+            'text': change.get('text') or f'Düse wechseln: {from_label} → {to_label}',
+            'why': change.get('why') or ''}
+
+
+def nozzle_change_done(change, nozzle, source):
+    """Ist der Düsenwechsel des laufenden Schritts gemacht? True/False nur, wenn der Drucker die Düse meldet –
+    sonst None (die aus dem laufenden Druck abgeleitete Düse sagt darüber nichts)."""
+    to = as_key((change or {}).get('to'))
+    if to is None or nozzle is None or source != 'mqtt':
+        return None
+    return compatible(nozzle, to)
+
+
 # ── Ergebnis-Cache der Planberechnung ────────────────────────────────────
 # plan() dauert bei 12–40 Plates 1–2,5 s und lief bisher bei jedem Seitenaufruf (Planer, Handy-Ansicht,
 # automatische Aktualisierung). Prozesslokal bleibt genau das letzte Ergebnis liegen, zusammen mit einem
 # Fingerabdruck über alles, was es beeinflusst (Einträge mit Reihenfolge und Pins, AMS-Ausgangsstand, Einfrieren,
-# Uhrzeit auf die Minute, Einstellungen, Nachfüllspulen, Spulendaten). Gleicher Fingerabdruck → plan() entfällt.
+# Uhrzeit auf die Minute, Einstellungen, Nachfüllspulen, Spulendaten, Düse je Plate und eingebaute Düse). Gleicher
+# Fingerabdruck → plan() entfällt.
 #
 # Gecacht wird das rohe plan()-Ergebnis, bevor build_planner es anreichert (Fixier-Abzeichen, Exemplar-Nummern,
 # Nachfüll-Kandidaten); die Anreicherung läuft bei Treffer wie Fehltreffer gleich auf einer flachen Kopie. Items
@@ -528,7 +591,8 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         items.append(Item(id=e.id, label=_copy_label(plate, copy_no[plate.id]), duration_s=plate.print_seconds,
                           resources=res_keys, grams=grams, priority=store.effective_priority(plate.file),
                           meta={'plate': plate, 'entry': e, 'project': plate.file.project},
-                          pin=(e.pin_position - 1) if e.pin_position else None))
+                          pin=(e.pin_position - 1) if e.pin_position else None,
+                          nozzle=plate_nozzle_key(plate.nozzles)))
 
     # Spulen, die Plates im Plan brauchen (nur liegen im AMS zählt nicht) – nicht als Ersatz verwenden
     needed_spool_ids = {r.get('spool_id') for r in resources.values() if r.get('spool_id')}
@@ -580,6 +644,9 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
             running_needs = loaded
     # Auf die Minute: gleiche Minute → gleicher Plan (Ergebnis-Cache; geplante Zeiten ohne Sekunden)
     now = now.replace(second=0, microsecond=0)
+    # Eingebaute Düse: friert nicht mit ein – es gilt immer die aktuelle (der Wechsel ist gemacht, sobald der
+    # Drucker die neue Düse meldet)
+    nozzle, nozzle_source = installed_nozzle(settings, worker_state, printing_plates)
 
     cfg = Config(
         running_s=running_s,
@@ -592,6 +659,10 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
                             else 60) * 60),
         # Läuft ein Druck, ist er Schritt 1 – der Plan zählt ab 2
         step_offset=1 if printing_plates or job.get('gcode_state') in ('RUNNING', 'PAUSE', 'PREPARE') else 0,
+        nozzle=nozzle,
+        nozzle_change_s=int(max(0.0, float(_setting(settings, 'plan_nozzle_change_minutes',
+                                                    NOZZLE_CHANGE_MINUTES))) * 60),
+        nozzle_weight=max(0.0, float(_setting(settings, 'plan_nozzle_change_weight', NOZZLE_CHANGE_WEIGHT))),
     )
     unsure = settings.plan_color_unsure or 25.0
     overrides = store.replacement_overrides()
@@ -630,11 +701,13 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
 
     # Fingerabdruck über alles, was plan() beeinflusst (siehe _PLAN_CACHE)
     cache_key = _plan_cache_key({
-        'items': [[it.id, e.pin_position, it.pin, it.label, it.duration_s, it.resources, it.grams, it.priority]
+        'items': [[it.id, e.pin_position, it.pin, it.label, it.duration_s, it.resources, it.grams, it.priority,
+                   it.nozzle]
                   for it, e in zip(items, open_entries)],
         'entries': entries_sig, 'printing': printing_sig, 'ams': plan_keys, 'frozen': frozen,
         'now': now.strftime(ABSENCE_DT),
         'config': [cfg.mode, cfg.change_s, cfg.change_value_s, cfg.step_offset, cfg.absences],
+        'nozzle': [cfg.nozzle, cfg.nozzle_change_s, cfg.nozzle_weight],
         'running': [cfg.running_s // 60, sorted(cfg.running_needs)],
         'unsure': unsure, 'refill_buffer': refill_buffer, 'needed': sorted(needed_spool_ids),
         'overrides': {str(k): v for k, v in overrides.items()}, 'frozen_repl': frozen_repl,
@@ -731,7 +804,10 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
                                                                          store.replacement_overrides())
         actions = action_status(snap.get('actions') or [], snap.get('ams_start') or init_keys)
         printing_steps.append({'plate': p, 'entry': e, 'snap': snap, 'actions': actions,
-                               'missed': sum(1 for a in actions if a['done'] is False)})
+                               'missed': sum(1 for a in actions if a['done'] is False),
+                               # Düsenwechsel des laufenden Schritts: gemacht? (None = unklar bzw. keiner geplant)
+                               'nozzle_change': snap.get('nozzle_change'),
+                               'nozzle_done': nozzle_change_done(snap.get('nozzle_change'), nozzle, nozzle_source)})
 
     plan_spool_ids = [r.get('spool_id') for r in result['resources'].values() if r.get('spool_id')]
     reels = reel_summary(spools, plan_spool_ids)
@@ -761,6 +837,9 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'frozen_confirmed': confirmed,
         'trays': trays,
         'ams_source': ams_source,
+        # Eingebaute Düse: Schlüssel, Beschriftung („0.4 HF“ / „0.4 Standard“) und Quelle ('mqtt' | 'druck' | None)
+        'nozzle': {'key': nozzle, 'label': nozzle_label(nozzle, long=True) if nozzle else None,
+                   'source': nozzle_source},
         'now': now,
         'config': cfg,
         'spool_err': spool_err,
@@ -776,7 +855,7 @@ def step_snapshot(st, resources):
     """Schritt 1 als JSON merken – die Handy-Ansicht zeigt ihn weiter, solange er druckt."""
     keys = set(st['need']) | set(st.get('external') or []) | {k for k in st['ams_after'] if k}
     keys |= {a['res'] for a in st['actions'] if a.get('res')}
-    return {
+    snap = {
         'label': st['label'],
         'duration_s': st['duration_s'],
         'actions': [{'type': a['type'], 'slot': a['slot'], 'res': a['res'], 'now': bool(a.get('now'))}
@@ -789,6 +868,11 @@ def step_snapshot(st, resources):
         'res': {k: {x: (resources.get(k) or {}).get(x) for x in SNAPSHOT_RES_KEYS}
                 for k in keys if isinstance(k, str) and not k.startswith('unknown:')},
     }
+    # Düsenwechsel vor diesem Schritt – nur wenn einer ansteht (Schlüssel als Listen: so kommt es aus der DB zurück)
+    change = nozzle_change_snapshot(st.get('nozzle_change'))
+    if change:
+        snap['nozzle_change'] = change
+    return snap
 
 
 def action_status(actions, ams_keys):
