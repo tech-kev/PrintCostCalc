@@ -269,7 +269,7 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
     """Startzustand der 4 Slots + Beschreibung für die Oberfläche.
 
     Mit MQTT meldet das AMS nur Material, Farbe und Filamentname. Die Spule dazu ordnet der Nutzer zu
-    (gilt, bis der Slot etwas anderes meldet); ohne Zuordnung wird nur geraten, wenn genau eine Spule passt."""
+    (gilt, bis der Slot leer gemeldet wird); ohne Zuordnung wird nur geraten, wenn genau eine Spule passt."""
     unsure = settings.plan_color_unsure or 25.0
     ps = (worker_state.printer_state or {}) if worker_state else {}
     mqtt_slots = ps.get('ams_slots')
@@ -284,8 +284,8 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
         taken = set()
         for t in trays:
             s = stored[t.get('slot', 0)] if 0 <= (t.get('slot') or 0) < 4 else None
-            if (not t.get('empty') and s is not None and s.mqtt_spool_id and s.mqtt_fp == store.tray_fingerprint(t)
-                    and s.mqtt_spool_id in spool_by_id):
+            # Zuordnung des Nutzers gilt, solange der Slot belegt ist – egal was der Drucker dazu meldet
+            if not t.get('empty') and s is not None and s.mqtt_spool_id and s.mqtt_spool_id in spool_by_id:
                 t['spool_id'], t['assigned'] = s.mqtt_spool_id, True
                 taken.add(s.mqtt_spool_id)
         for t in trays:

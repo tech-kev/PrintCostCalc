@@ -365,13 +365,8 @@ def apply_event(event, job, spools=None, ams=None):
             if f.spoolman_spool_id and f.spoolman_spool_id in by_id:
                 f.snapshot_start = spool_snapshot(by_id[f.spoolman_spool_id])
         if ams:
-            # Nach Plan gewechselt → Slots den Spulen aus dem gemerkten Schritt zuordnen (wie "Gestartet")
-            from models import PlanQueueEntry
-            e = (PlanQueueEntry.query.filter_by(plate_id=plate.id).filter(PlanQueueEntry.snapshot.isnot(None))
-                 .order_by(PlanQueueEntry.skipped, PlanQueueEntry.position).first())
-            if e is not None and (e.snapshot or {}).get('ams_after'):
-                store.assign_trays_from_keys(e.snapshot['ams_after'], ams, by_id)
-            # Was wirklich drin ist (z. B. geplanten Wechsel ausgelassen) – für "AMS vorher" am laufenden Druck
+            # Spulen ordnet allein der Nutzer den Slots zu – hier wird nur festgehalten, was beim Start laut seiner
+            # Zuordnung drin ist (z. B. geplanten Wechsel ausgelassen) – für "AMS vorher" am laufenden Druck
             store.record_ams_start(plate, store.mqtt_ams_keys(ams))
     elif event == 'finish':
         store.set_plate_status(plate, 'gedruckt', now)

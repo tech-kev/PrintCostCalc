@@ -37,8 +37,9 @@
 {%- if open -%}
 <button type="button" class="btn btn-sm btn-outline-warning" data-action="ams-assign"><i class="bi bi-link-45deg"></i>
     {{ open|length }} Slot{{ 's' if open|length > 1 }} Spule zuordnen</button>
-{%- elif odd -%}
-<button type="button" class="btn btn-sm btn-outline-warning" data-action="ams-assign"
+{%- endif -%}
+{%- if odd -%}
+<button type="button" class="btn btn-sm btn-outline-warning {{ 'ms-1' if open }}" data-action="ams-assign"
         title="Das AMS meldet in {{ 'diesen Slots' if odd|length > 1 else 'diesem Slot' }} eine andere Farbe als die zugeordnete Spule hat"><i class="bi bi-exclamation-triangle"></i>
     Farbe passt nicht – Slot {% for t in odd %}{{ t.slot + 1 }}{{ ', ' if not loop.last }}{% endfor %} prüfen</button>
 {%- endif -%}
@@ -61,7 +62,7 @@
             </div>
             <div class="modal-body">
                 <p class="small text-body-secondary">Das AMS meldet nur Farbe, Material und Filamentnamen – welche Spule
-                    das ist, legst du hier fest. Die Zuordnung gilt, bis der Slot leer wird oder etwas anderes meldet.</p>
+                    das ist, legst du hier fest. Die Zuordnung bleibt, bis die Spule aus dem Slot genommen wird.</p>
                 {% for t in d.trays[:4] %}
                 <div class="mb-3">
                     <div class="d-flex align-items-center gap-2 mb-1">
