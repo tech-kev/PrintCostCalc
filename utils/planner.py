@@ -1492,11 +1492,13 @@ def _nozzle_reason(problem, order, track, pos, off, base_eval):
         if back is not None:
             text += f' – {nozzle_label(keys[before], long=True)} kommt in Schritt {back + 1 + off} wieder rein'
         return text
-    text += f'; {to_label} war bis Schritt {k + off} eingebaut'
-    # Drucke mit dieser Düse ab hier bis zum nächsten Düsenwechsel
+    text += (f'; {to_label} war bis Schritt {k + off} eingebaut' if k + off else
+             f'; {to_label} war vor Schritt 1 eingebaut')
+    # Drucke mit dieser Düse ab hier bis zum nächsten Düsenwechsel – fixierte bleiben, wo sie sind
     nxt = next((q for q in range(pos + 1, n) if track[q][0]), n)
-    seg = [q for q in range(pos, nxt) if problem.item_nz[order[q]]]
-    pinned = sorted(p for p in problem.pinned if k <= p <= seg[-1])
+    seg = [q for q in range(pos, nxt) if problem.item_nz[order[q]] and q not in problem.pinned]
+    # Fixierte Plates dazwischen müssten mitwandern – dann gibt es keinen sinnvollen Vergleich
+    pinned = sorted(p for p in problem.pinned if k <= p < pos) or ([pos] if not seg else [])
     if pinned:
         nums = ', '.join(str(p + 1 + off) for p in pinned)
         return text + f' (Schritt {nums} ist fixiert)'
