@@ -844,11 +844,21 @@
         ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) {
             document.addEventListener(ev, function () { lastInput = Date.now(); }, { passive: true, capture: true });
         });
+        // Haken (Spulen, AMS-Wechsel) speichern sofort und bleiben nach dem Tippen fokussiert – sie dürfen das
+        // Neuladen nicht aufhalten (sonst steht die Seite nach dem Abhaken minutenlang, auch bei Druckende).
+        // Aufhalten darf nur, was beim Neuladen verloren ginge: offener Dialog, Text-/Zahlenfeld, Auswahlliste,
+        // angehakte Auswahl im Planer (Plates/Einträge zum Hinzufügen/Entfernen).
+        var NO_TEXT = /^(checkbox|radio|button|submit|reset|range|color|file|image|hidden)$/;
+        var unsaved = function () {
+            var a = document.activeElement;
+            if (document.querySelector('.modal.show')) return true;
+            if (a && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable)) return true;
+            if (a && a.tagName === 'INPUT' && !NO_TEXT.test((a.type || 'text').toLowerCase())) return true;
+            return !!document.querySelector('input[type="checkbox"][data-plate-id]:checked, input[type="checkbox"][data-entry-id]:checked');
+        };
         var mayReload = function (now) {
             var idle = now - lastInput;
-            var a = document.activeElement;
-            var editing = document.querySelector('.modal.show') || (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
-            return now - loadedAt >= MIN_AGE_MS && idle >= QUIET_MS && (!editing || idle >= ABANDON_MS);
+            return now - loadedAt >= MIN_AGE_MS && idle >= QUIET_MS && (!unsaved() || idle >= ABANDON_MS);
         };
         var setOffline = function (off) {
             document.querySelectorAll('[data-plan-offline]').forEach(function (el) { el.classList.toggle('d-none', !off); });
@@ -895,6 +905,7 @@
         window.addEventListener('online', check);
         window.addEventListener('focus', check);
         window.addEventListener('pageshow', function (e) { if (e.persisted) check(); });
+        document.addEventListener('resume', check);     // Chrome hat die Seite eingefroren und wieder aufgeweckt
         check();
     }
 })();
