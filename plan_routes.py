@@ -556,18 +556,16 @@ def replacement_set():
 
 
 def _ams_apply_keys(keys):
-    """AMS-Belegung nach einem Schritt (Ressourcen-Schlüssel) als manuellen Stand übernehmen.
-    Mit MQTT meldet der Drucker die Belegung selbst – dann werden nur die Spulen den Slots zugeordnet,
-    sofern Material und Farbe passen (der Nutzer hat ja nach Plan gewechselt). Gibt dann die tatsächliche
-    Belegung zurück, sonst None."""
+    """AMS-Belegung nach einem Schritt (Ressourcen-Schlüssel) als manuellen Stand übernehmen (nur ohne MQTT).
+    Mit MQTT meldet der Drucker die Belegung selbst und die Spulen ordnet allein der Nutzer zu – dann wird
+    nichts verändert, nur die tatsächliche Belegung laut seiner Zuordnung zurückgegeben (sonst None)."""
     s = store.settings()
     ws = _worker_state()
-    spools, _ = _spools()
-    by_id = view.spool_map(spools)
     mqtt = (ws.printer_state or {}).get('ams_slots')
     if s.plan_ams_source != 'manuell' and mqtt:
-        store.assign_trays_from_keys(keys, mqtt, by_id)
         return store.mqtt_ams_keys(mqtt)
+    spools, _ = _spools()
+    by_id = view.spool_map(spools)
     slots = store.ams_manual_slots()
     for i, key in enumerate((keys or [])[:4]):
         slot = slots[i]

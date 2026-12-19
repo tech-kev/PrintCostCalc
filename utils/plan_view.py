@@ -269,7 +269,7 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
     """Startzustand der 4 Slots + Beschreibung für die Oberfläche.
 
     Mit MQTT meldet das AMS nur Material, Farbe und Filamentname. Die Spule dazu ordnet der Nutzer zu
-    (gilt, bis der Slot etwas anderes meldet); ohne Zuordnung wird nur geraten, wenn genau eine Spule passt."""
+    (gilt, bis der Slot leer gemeldet wird); ohne Zuordnung wird nur geraten, wenn genau eine Spule passt."""
     unsure = settings.plan_color_unsure or 25.0
     ps = (worker_state.printer_state or {}) if worker_state else {}
     mqtt_slots = ps.get('ams_slots')
@@ -284,16 +284,13 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
         taken = set()
         for t in trays:
             s = stored[t.get('slot', 0)] if 0 <= (t.get('slot') or 0) < 4 else None
-            if (not t.get('empty') and s is not None and s.mqtt_spool_id and s.mqtt_fp == store.tray_fingerprint(t)
-                    and s.mqtt_spool_id in spool_by_id):
+            # Zuordnung des Nutzers gilt, solange der Slot belegt ist – egal was der Drucker dazu meldet
+            if not t.get('empty') and s is not None and s.mqtt_spool_id and s.mqtt_spool_id in spool_by_id:
                 t['spool_id'], t['assigned'] = s.mqtt_spool_id, True
                 taken.add(s.mqtt_spool_id)
         for t in trays:
             t['candidates'] = [] if t.get('empty') else tray_candidates(t, spools, unsure, prepared)
             t['label'] = '' if t.get('empty') else tray_label(t, spools)
-            # Zugeordnete Spule hat eine ganz andere Farbe als gemeldet → Zuordnung (oder Farbe am Drucker) prüfen
-            sp = spool_by_id.get(t['spool_id']) if t['spool_id'] else None
-            t['color_mismatch'] = bool(sp and store.tray_color_mismatch(t, sp, unsure))
     else:
         for s in store.ams_manual_slots():
             trays.append({'slot': s.slot, 'empty': s.state != 'belegt', 'material': s.material,

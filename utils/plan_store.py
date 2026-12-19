@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from models import (PLAN_PRIORITIES, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament, PlanPrintEvent,
                     PlanProject, PlanQueue, PlanQueueEntry, PrinterFile, Settings, db)
-from utils.colors import color_name, delta_e, norm_hex
+from utils.colors import color_name, norm_hex
 from utils.plan_match import find_replacement, match_filaments, parse_locations
 from utils.spoolman import get_spools_cached, spool_snapshot
 
@@ -657,7 +657,7 @@ def resolve_unmatched_events():
 
 
 def tray_fingerprint(tray):
-    """Was ein AMS-Slot per MQTT meldet – ändert sich das, gilt eine Zuordnung nicht mehr."""
+    """Was ein AMS-Slot per MQTT meldet (beim Zuordnen festgehalten, nur zur Info – die Zuordnung hängt nicht daran)."""
     if not tray or tray.get('empty'):
         return ''
     return '|'.join(str(tray.get(k) or '') for k in ('material', 'color', 'tray_info_idx', 'name', 'uuid'))[:200]
@@ -672,48 +672,9 @@ def assign_mqtt_slot(slot, spool_id, tray):
     s.updated_at = utcnow()
 
 
-def tray_color_distance(tray, spool):
-    """Kleinster Farbabstand (Delta E) zwischen dem, was ein AMS-Slot meldet, und einer Spule – None, wenn eine
-    Seite keine Farbe hat."""
-    tray_cols = [norm_hex(c) for c in (tray.get('colors') or [tray.get('color')]) if norm_hex(c)]
-    sp_cols = [norm_hex(c) for c in (spool.get('colors') or [spool.get('color_hex')]) if norm_hex(c)]
-    ds = [d for d in (delta_e(a, b) for a in tray_cols for b in sp_cols) if d is not None]
-    return min(ds) if ds else None
-
-
-def tray_color_mismatch(tray, spool, unsure=None):
-    """Meldet der Slot eine deutlich andere Farbe als die Spule hat? (Schwelle wie beim Raten: plan_color_unsure)"""
-    if unsure is None:
-        unsure = settings().plan_color_unsure or 25.0
-    d = tray_color_distance(tray, spool)
-    return d is not None and d > unsure
-
-
-def assign_trays_from_keys(keys, trays, spool_by_id):
-    """AMS-Slots (MQTT) den Spulen laut Plan zuordnen (Ressourcen-Schlüssel je Slot), sofern der Slot belegt ist
-    und Material und Farbe passen – der Nutzer hat ja nach Plan gewechselt ("Gestartet" bzw. Druckstart per MQTT).
-    Meldet der Slot eine andere Farbe, liegt dort nicht die geplante Spule (Wechsel ausgelassen) → bleibt offen.
-    Eine Zuordnung, die noch gilt (der Drucker meldet im Slot dasselbe wie beim Zuordnen), bleibt fest: sie
-    fällt erst weg, wenn der Slot leer oder anders gemeldet wird (clear_stale_mqtt_assignments)."""
-    from utils.plan_match import material_key
-    by_slot = {t.get('slot'): t for t in trays or []}
-    slots = ams_manual_slots()
-    unsure = settings().plan_color_unsure or 25.0
-    for i, key in enumerate((keys or [])[:4]):
-        tray = by_slot.get(i)
-        if not tray or tray.get('empty') or not isinstance(key, str) or not key.startswith('spool:'):
-            continue
-        if slots[i].mqtt_spool_id and slots[i].mqtt_fp == tray_fingerprint(tray):
-            continue
-        sp = spool_by_id.get(int(key.split(':')[1]))
-        if (sp and material_key(sp.get('material')) == material_key(tray.get('material'))
-                and not tray_color_mismatch(tray, sp, unsure)):
-            assign_mqtt_slot(i, sp['id'], tray)
-
-
 def mqtt_ams_keys(trays):
-    """Belegung laut Drucker als Ressourcen-Schlüssel je Slot: leer → None, zugeordnet → spool:<id>,
-    sonst unknown:<slot> (ohne Raten – nur feste Zuordnungen)."""
+    """Belegung als Ressourcen-Schlüssel je Slot: leer laut Drucker → None, vom Nutzer zugeordnet → spool:<id>,
+    sonst unknown:<slot> (ohne Raten – nur seine Zuordnungen)."""
     by_slot = {t.get('slot'): t for t in trays or []}
     slots = ams_manual_slots()
     keys = []
@@ -721,7 +682,7 @@ def mqtt_ams_keys(trays):
         tray = by_slot.get(i)
         if not tray or tray.get('empty'):
             keys.append(None)
-        elif slots[i].mqtt_spool_id and slots[i].mqtt_fp == tray_fingerprint(tray):
+        elif slots[i].mqtt_spool_id:
             keys.append(f'spool:{slots[i].mqtt_spool_id}')
         else:
             keys.append(f'unknown:{i}')
@@ -743,9 +704,11 @@ def record_ams_start(plate, keys):
 
 
 def clear_stale_mqtt_assignments(ams, commit=True):
+    """Zuordnungen des Nutzers sind fest – sie fallen nur weg, wenn der Drucker den Slot leer meldet (Spule
+    entfernt). Meldet er im Slot nur etwas anderes (Farbe/Name am Drucker geändert), bleibt die Zuordnung."""
     for s in PlanAmsSlot.query.filter(PlanAmsSlot.mqtt_spool_id.isnot(None)).all():
         tray = next((t for t in ams or [] if t.get('slot') == s.slot), None)
-        if tray is not None and tray_fingerprint(tray) != s.mqtt_fp:
+        if tray is not None and tray.get('empty'):
             spools_left_ams([s.mqtt_spool_id])
             s.mqtt_spool_id = s.mqtt_fp = None
     if commit:

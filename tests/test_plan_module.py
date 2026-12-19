@@ -574,7 +574,7 @@ def _set_ams(trays):
 
 def test_mqtt_ams_slots_are_assigned_by_hand(setup_db, client):
     """MQTT meldet nur Material + Farbe: zwei schwarze PLA-Spulen (Ort 5, 49) → nicht raten, sondern
-    zuordnen lassen; die Zuordnung gilt, bis der Slot etwas anderes meldet. Eindeutiges (Rot) wird vermutet."""
+    zuordnen lassen; die Zuordnung gilt, bis der Slot leer gemeldet wird. Eindeutiges (Rot) wird vermutet."""
     from models import PlanAmsSlot, db
     from utils.plan_store import clear_stale_mqtt_assignments
     login(client)
@@ -592,16 +592,19 @@ def test_mqtt_ams_slots_are_assigned_by_hand(setup_db, client):
     assert 'AMS meldet: PLA Basic Schwarz → Ort 49' in d
     assert 'AMS meldet: PLA Matte Schwarz → Ort 5' in d
     assert 'id="amsAssignModal"' in d
-    # Slot 1 wird geleert → Zuordnung weg; Slot 4 meldet weiter dasselbe → bleibt
+    # Slot 1 wird geleert → Zuordnung weg; Slot 4 meldet etwas anderes (Farbe am Drucker geändert) → bleibt
     from utils.plan_store import get_checks, set_checks
     set_checks('spool', ['spool:10', 'spool:5'], True)
     trays = [_tray(0, empty=True), _tray(1, 'PLA', 'C12E1F', 'PLA Basic'), _tray(2, empty=True),
-             _tray(3, 'PLA', '1A1A1A', 'PLA Matte')]
+             _tray(3, 'PLA', 'D2C29D', 'PLA Basic')]
     clear_stale_mqtt_assignments(trays)
     slots = {s.slot: s for s in PlanAmsSlot.query.all()}
     assert slots[0].mqtt_spool_id is None and slots[3].mqtt_spool_id == 5
     # Ort 49 (Spule 10) kam raus → nicht mehr "vorbereitet"; Ort 5 steckt noch
     assert get_checks()['spool'] == {'spool:5'}
+    _set_ams(trays)
+    d = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'AMS meldet: PLA Basic' in d and '→ Ort 5' in d and 'Farbe passt nicht' not in d
     set_checks('spool', ['spool:5'], False)
 
 
@@ -694,22 +697,27 @@ def test_action_status_against_real_ams():
     assert action_status(out_unknown, ['spool:5', None, None, None])[0]['done'] is True
 
 
-def test_ams_now_flags_spool_with_other_color(setup_db, client):
-    """Slot meldet Schwarz, zugeordnet ist aber die weiße Spule (Ort 11) → in „AMS jetzt“ markiert."""
+def test_ams_now_shows_color_of_assigned_spool(setup_db, client):
+    """Zugeordnet gilt: Slot meldet Beige, zugeordnet ist Ort 5 (schwarz) → „AMS jetzt“ zeigt Schwarz und keine
+    Warnung. Ohne Zuordnung bleibt die gemeldete Farbe."""
     from models import PlanAmsSlot, db
     from utils.plan_store import assign_mqtt_slot
-    black = _tray(0, 'PLA', '1A1A1A', 'PLA Basic')
-    _set_ams([black, _tray(1, empty=True), _tray(2, empty=True), _tray(3, empty=True)])
-    assign_mqtt_slot(0, 7, black)
+    beige = _tray(0, 'PLA', 'D2C29D', 'PLA Basic')
+    _set_ams([beige, _tray(1, empty=True), _tray(2, empty=True), _tray(3, empty=True)])
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
     db.session.commit()
     login(client)
-    d = _build()
-    assert d['trays'][0]['color_mismatch'] and d['init_keys'][0] == 'spool:7'
-    page = client.get('/plan/jetzt').get_data(as_text=True)
-    assert 'is-mismatch' in page and 'Farbe passt nicht – Slot 1 prüfen' in page
-    assign_mqtt_slot(0, 5, black)                   # richtige Spule (schwarz)
+
+    def slot_html():
+        page = client.get('/plan/jetzt').get_data(as_text=True)
+        start = page.index('id="amsNowSlots"')
+        return page[start:page.index('</div>', start)]
+    assert 'D2C29D'.lower() in slot_html().lower()
+    assign_mqtt_slot(0, 5, beige)
     db.session.commit()
-    assert not _build()['trays'][0]['color_mismatch']
+    html = slot_html()
+    assert '1a1a1a' in html.lower() and 'd2c29d' not in html.lower()
+    assert 'Farbe passt nicht' not in client.get('/plan/jetzt').get_data(as_text=True)
     PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
     db.session.commit()
     _set_ams([])
@@ -1004,7 +1012,9 @@ def test_plan_freezes_while_spools_are_changed(setup_db, client):
     d = _build()
     assert not d['frozen'] and get_queue().plan_state['ams'][:2] == ['spool:1', 'spool:2']
     order = d['result']['order']
-    # Wechsel beginnt: Slot 2 meldet jetzt Grün → Zuordnung weg
+    # Wechsel beginnt: Gelb raus (Slot leer → Zuordnung weg), Grün rein
+    from utils.plan_store import clear_stale_mqtt_assignments
+    clear_stale_mqtt_assignments([rot, _tray(1, empty=True), _tray(2, empty=True), _tray(3, empty=True)])
     gruen = _tray(1, 'PLA', '2E8B57', 'PLA Basic')
     _set_ams([rot, gruen, _tray(2, empty=True), _tray(3, empty=True)])
     d = _build()
