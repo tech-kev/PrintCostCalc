@@ -1048,7 +1048,10 @@ def api_parse_file():
 def printer_files():
     files = PrinterFile.query.order_by(PrinterFile.modified_at.desc().nullslast(), PrinterFile.id.desc()).all()
     settings = get_settings()
-    return render_template('printer_files.html', files=files, settings=settings)
+    from utils.plan_view import to_local
+    from utils.worker import get_state
+    return render_template('printer_files.html', files=files, settings=settings, ws=get_state(),
+                           to_local=lambda d: to_local(d, settings))
 
 
 # ── FTP API ──────────────────────────────────────────────────────────────
@@ -1081,10 +1084,27 @@ def api_ftp_test():
 @login_required
 def api_ftp_sync():
     # Der Sync läuft im (einzigen) Hintergrund-Worker – ggf. in einem anderen Prozess.
+    # Die Oberfläche fragt danach /api/ftp/sync/status mit `requested_at` ab, bis das Ergebnis da ist.
     from utils.worker import request_sync
-    request_sync()
+    s = get_settings()
+    if not s.ftp_host or not s.ftp_access_code:
+        return jsonify({'error': 'FTP nicht konfiguriert – Drucker-IP und Zugriffscode in den Einstellungen '
+                                 'eintragen und speichern.'}), 400
+    requested_at = request_sync()
     app.logger.info("FTP sync requested manually")
-    return jsonify({'status': 'ok', 'message': 'Sync gestartet'})
+    return jsonify({'status': 'ok', 'message': 'Sync gestartet', 'requested_at': requested_at.isoformat()})
+
+
+@app.route('/api/ftp/sync/status')
+@login_required
+def api_ftp_sync_status():
+    from utils.worker import sync_status
+    since = None
+    try:
+        since = datetime.fromisoformat(request.args.get('since', ''))
+    except ValueError:
+        pass
+    return jsonify(sync_status(since))
 
 
 @app.route('/printer-files/<int:file_id>/new-calc')

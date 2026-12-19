@@ -281,7 +281,8 @@ def sync_printer_files(app):
             ftp = connect_to_printer(settings.ftp_host, settings.ftp_access_code)
         except Exception as e:
             logger.error("FTP connection to %s failed: %s", settings.ftp_host, e)
-            return {'status': 'error', 'message': f'Verbindung fehlgeschlagen: {e}'}
+            msg = str(e) if isinstance(e, PrinterRefused) else f'Verbindung fehlgeschlagen: {e}'
+            return {'status': 'error', 'message': msg}
 
         try:
             remote_files = list_printer_files(ftp)

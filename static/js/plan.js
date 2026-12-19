@@ -154,10 +154,14 @@
         switch (a) {
             case 'sync':
                 el.disabled = true;
-                api('/api/ftp/sync', 'POST').then(function () {
-                    message('Sync angefordert – läuft im Hintergrund. Die Seite aktualisiert sich gleich.', 'success');
-                    setTimeout(reload, 8000);
-                }).catch(fail);
+                message('Hole Dateien vom Drucker …', 'info');
+                pccSync().then(function (res) {
+                    var type = { ok: 'success', error: 'danger', pending: 'info', 'no-worker': 'warning' }[res.state];
+                    message(res.state === 'ok' ? 'Sync fertig: ' + res.message + '.' : res.message, type);
+                    if (res.state === 'ok') setTimeout(reload, 2500);
+                }).catch(function (e) {
+                    message(e.message || 'Sync fehlgeschlagen.', 'danger');
+                }).then(function () { el.disabled = false; });
                 break;
             case 'project-new':
                 openProject(null);

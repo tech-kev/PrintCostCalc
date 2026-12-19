@@ -496,21 +496,20 @@ document.getElementById('testFtp').addEventListener('click', function() {
 document.getElementById('syncNow').addEventListener('click', function() {
     var result = document.getElementById('ftpResult');
     result.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm"></span> Synchronisiere...</span>';
-    fetch('/api/ftp/sync', { method: 'POST' })
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-            if (data.status === 'ok') {
-                var msg = (data.new_files !== undefined)
-                    ? data.new_files + ' neue Dateien, ' + data.total_files + ' gesamt.'
-                    : 'Sync gestartet – läuft im Hintergrund.';
-                showResult(result, 'text-success', 'bi-check-circle', msg);
-            } else {
-                showResult(result, 'text-danger', 'bi-x-circle', data.message || data.error || 'Fehler');
-            }
+    var btn = this;
+    btn.disabled = true;
+    pccSync()
+        .then(function(res) {
+            var look = {
+                ok: ['text-success', 'bi-check-circle'], error: ['text-danger', 'bi-x-circle'],
+                pending: ['text-body-secondary', 'bi-hourglass-split'], 'no-worker': ['text-warning', 'bi-exclamation-triangle']
+            }[res.state];
+            showResult(result, look[0], look[1], res.state === 'ok' ? 'Sync fertig: ' + res.message + '.' : res.message);
         })
-        .catch(function() {
-            result.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> Sync fehlgeschlagen.</span>';
-        });
+        .catch(function(e) {
+            showResult(result, 'text-danger', 'bi-x-circle', e.message || 'Sync fehlgeschlagen.');
+        })
+        .finally(function() { btn.disabled = false; });
 });
 
 document.getElementById('testSpoolman').addEventListener('click', function() {
