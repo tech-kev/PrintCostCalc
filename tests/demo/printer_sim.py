@@ -12,6 +12,10 @@ In PrintCostCalc dann: Drucker-IP 127.0.0.1, Zugriffscode demo1234, Seriennummer
 Spulenwechsel nachstellen: --ams-file ams.json mit [["PLA", "C12E1FFF"], …] (4 Slots, null = leer;
 optional als drittes Element der vom AMS gemeldete Filamentname, z. B. ["PLA", "8E8466FF", "PLA Wood"]).
 Ändert sich die Datei, meldet der Simulator das neue AMS sofort (wie der echte Drucker).
+
+Düse: --nozzle 0.4:HS01 (Durchmesser:Typcode; zweites Zeichen S = Standard, H = High Flow, z. B. 0.4:HH01).
+Düsenwechsel nachstellen: --nozzle-file duese.txt mit demselben Text; ändert sich die Datei, meldet der
+Simulator die neue Düse sofort.
 """
 import argparse
 import json
@@ -39,6 +43,8 @@ def main():
     ap.add_argument('--plate', type=int, default=1)
     ap.add_argument('--finish-after', type=float, default=0)
     ap.add_argument('--ams-file', default='')
+    ap.add_argument('--nozzle', default='0.4:HS01')
+    ap.add_argument('--nozzle-file', default='')
     args = ap.parse_args()
 
     d = tempfile.mkdtemp(prefix='bambu-sim-')
@@ -65,10 +71,24 @@ def main():
         with open(args.ams_file, encoding='utf-8') as f:
             return json.load(f)
 
+    def read_nozzle():
+        text = args.nozzle
+        if args.nozzle_file:
+            with open(args.nozzle_file, encoding='utf-8') as f:
+                text = f.read().strip() or text
+        diameter, _, code = text.partition(':')
+        return float(diameter), code.strip() or 'HS01'
+
+    def nozzle_report(nozzle):
+        # wie der P2S: Liste unter device.nozzle.info und zusätzlich die alten Felder
+        diameter, code = nozzle
+        return {'device': {'nozzle': {'exist': 1, 'info': [{'id': 0, 'diameter': diameter, 'type': code}]}},
+                'nozzle_diameter': f'{diameter:g}', 'nozzle_type': code}
+
     report = {'print': {
         'command': 'push_status', 'gcode_state': 'RUNNING', 'subtask_name': args.job,
         'gcode_file': f'/data/Metadata/plate_{args.plate}.gcode', 'mc_percent': 37, 'mc_remaining_time': 75,
-        'ams': ams_report(read_ams())}}
+        'ams': ams_report(read_ams()), **nozzle_report(read_nozzle())}}
 
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='bambu-sim')
     c.username_pw_set('bblp', args.code)
@@ -93,8 +113,15 @@ def main():
             c.publish(f'device/{args.serial}/report', json.dumps({'print': {'gcode_state': 'FINISH', 'mc_percent': 100}}))
             print('FINISH gesendet', flush=True)
         mtime = os.path.getmtime(args.ams_file) if args.ams_file else None
+        nozzle_mtime = os.path.getmtime(args.nozzle_file) if args.nozzle_file else None
         while True:
             time.sleep(1)
+            if args.nozzle_file and os.path.getmtime(args.nozzle_file) != nozzle_mtime:
+                nozzle_mtime = os.path.getmtime(args.nozzle_file)
+                change = nozzle_report(read_nozzle())
+                report['print'].update(change)
+                c.publish(f'device/{args.serial}/report', json.dumps({'print': change}))
+                print('Düse geändert:', read_nozzle(), flush=True)
             if args.ams_file and os.path.getmtime(args.ams_file) != mtime:
                 mtime = os.path.getmtime(args.ams_file)
                 report['print']['ams'] = ams_report(read_ams())

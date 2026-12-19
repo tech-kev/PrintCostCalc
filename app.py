@@ -541,7 +541,8 @@ def api_update():
 
 PLAN_SETTING_KEYS = ['printer_serial', 'mqtt_enabled', 'plan_color_sure', 'plan_color_unsure', 'plan_mode',
                      'plan_change_minutes', 'plan_change_value_minutes', 'plan_absences', 'plan_absences_once',
-                     'plan_timezone', 'plan_ams_source', 'plan_refill_buffer_g']
+                     'plan_timezone', 'plan_ams_source', 'plan_refill_buffer_g',
+                     'plan_nozzle_change_minutes', 'plan_nozzle_change_weight']
 
 
 def _hhmm(value, default):
@@ -563,6 +564,9 @@ def _save_plan_settings(s, form):
     s.plan_change_minutes = max(0.0, _float(form.get('plan_change_minutes'), 5))
     s.plan_change_value_minutes = max(1.0, _float(form.get('plan_change_value_minutes'), 60))
     s.plan_refill_buffer_g = max(0.0, _float(form.get('plan_refill_buffer_g'), 30))
+    s.plan_nozzle_change_minutes = max(0.0, _float(form.get('plan_nozzle_change_minutes'), 10))
+    # 0 = Düsenwechsel nur anzeigen, Drucke nicht nach Düse bündeln
+    s.plan_nozzle_change_weight = max(0.0, _float(form.get('plan_nozzle_change_weight'), 3))
     from utils.plan_view import local_now, parse_local_dt
     now = local_now(s)
     absences = []
@@ -701,6 +705,8 @@ IMPORT_SETTING_TYPES = {
     'plan_change_minutes': _imp_float(0),
     'plan_change_value_minutes': _imp_float(1),
     'plan_refill_buffer_g': _imp_float(0),
+    'plan_nozzle_change_minutes': _imp_float(0),
+    'plan_nozzle_change_weight': _imp_float(0),
     'plan_absences': _imp_absences,
     'plan_absences_once': _imp_once_absences,
     'plan_timezone': _imp_timezone,
