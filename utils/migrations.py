@@ -251,6 +251,11 @@ def _m017_duese_je_plate(conn):
     conn.execute(text('UPDATE plan_file SET needs_reparse = :t, parse_attempts = 0 WHERE on_printer = :t'), {'t': True})
 
 
+def _m018_duesenwechsel_einstellungen(conn):
+    add_column_if_missing(conn, 'settings', 'plan_nozzle_change_minutes', 'FLOAT DEFAULT 10.0')
+    add_column_if_missing(conn, 'settings', 'plan_nozzle_change_weight', 'FLOAT DEFAULT 3.0')
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -269,6 +274,7 @@ MIGRATIONS = [
     (15, 'Druckplanung: „Bin da“ als kurzes Anwesenheitsfenster', _m015_bin_da_fenster),
     (16, 'FTP-Sync: Fehlschläge und nächster Versuch für die Anzeige', _m016_sync_status),
     (17, 'Druckplanung: Düse (Durchmesser, Flussart) je Plate', _m017_duese_je_plate),
+    (18, 'Druckplanung: Zeit und Gewicht je Düsenwechsel', _m018_duesenwechsel_einstellungen),
 ]
 
 

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button, nozzle_badge with context %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, prio_badge, res_dot, need_chip, plate_img, project_badge, pin_controls, plate_edit_button, nozzle_badge, nozzle_change with context %}
 {% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint, present_button with context %}
 {% block title %}Planer — Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1" data-plan-stamp="{{ plan_stamp }}"{% endblock %}
@@ -231,7 +231,7 @@
         <div class="small text-body-secondary">Druckzeit {{ r.totals.print_s|dauer }}{% if r.totals.idle_s >= 60 %} · Leerlauf {{ r.totals.idle_s|dauer }}{% endif %}</div></div></div></div>
     <div class="col-6 col-lg-3"><div class="card shadow-sm h-100"><div class="card-body py-2">
         <div class="small text-body-secondary">Spuleneinlagen</div><div class="fs-5 fw-semibold">{{ r.totals.insertions }}</div>
-        <div class="small text-body-secondary">davon Wechsel (Spule raus): {{ r.totals.swaps }}</div></div></div></div>
+        <div class="small text-body-secondary">davon Wechsel (Spule raus): {{ r.totals.swaps }}{% if r.totals.nozzle_changes %} · <span class="text-nowrap" data-nozzle-total><i class="bi bi-funnel"></i> {{ r.totals.nozzle_changes }} Düsenwechsel</span>{% endif %}</div></div></div></div>
     <div class="col-12 col-lg-6"><div class="card shadow-sm h-100"><div class="card-body py-2">
         <div class="small text-body-secondary mb-1">Gramm pro Spule (Plan) gegen Rest</div>
         <div class="d-flex flex-wrap gap-2">
@@ -265,7 +265,12 @@
 
 <div class="d-flex flex-column gap-2 mb-4" id="planSteps">
     {% for st in r.steps %}
-    {% set has_action = st.actions|length > 0 or st.external_in %}
+    {% set nc = st.nozzle_change %}
+    {% set has_ams_action = st.actions|length > 0 or st.external_in %}
+    {% set has_action = has_ams_action or nc %}
+    {# Der Aktionstext beginnt bei einem Düsenwechsel mit dem Düsentext – der steht hier in einer eigenen Zeile #}
+    {% set ams_text = st.action_text %}
+    {% if nc and nc.text and ams_text.startswith(nc.text) %}{% set ams_text = ams_text[nc.text|length:].lstrip(' ·,;–-') %}{% endif %}
     {% if st.idle %}
     <div class="plan-idle small text-body-secondary"><i class="bi bi-pause-circle"></i>
         Leerlauf {{ st.idle.from|wtag }} – {{ st.idle.to|wtag }} ({{ st.idle_s|dauer }}){% if st.idle.name %} · {{ st.idle.name }}, niemand da zum Wechseln{% endif %}</div>
@@ -286,7 +291,8 @@
                         – {{ st.end|wtag }}
                     </div>
                     {% if st.filaments %}<div class="plan-needs mt-1" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in st.filaments %}{{ need_chip(f, res) }}{% endfor %}</div>{% endif %}
-                    <div class="small mt-1 {{ 'fw-semibold' if has_action }}"><i class="bi bi-arrow-left-right"></i> {{ st.action_text }}</div>
+                    {% if nc %}<div class="small mt-1 fw-semibold d-flex flex-wrap align-items-center gap-1" data-nozzle-step>{{ nozzle_change(nc) }}</div>{% endif %}
+                    <div class="small mt-1 {{ 'fw-semibold' if has_ams_action }}"><i class="bi bi-arrow-left-right"></i> {{ ams_text or 'keine AMS-Änderung' }}</div>
                     {% if st.item.meta.plate.note %}<div class="small mt-1"><i class="bi bi-chat-left-text"></i> {{ st.item.meta.plate.note }}</div>{% endif %}
                     {% if st.reasons %}<ul class="plan-reasons mt-1">{% for reason in st.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
                     {% for w in st.warnings %}<div class="small text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w }}</div>{% endfor %}

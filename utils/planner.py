@@ -8,6 +8,11 @@ Modell
   * Plates mit mehr als 4 verschiedenen Spulen sind nicht planbar.
   * Externe Spulen (z. B. TPU, resources[key]['external']) belegen keinen AMS-Slot. Solche Plates
     plant der Planer nicht selbst ein – erst, wenn sie an einer Position fixiert sind.
+  * Düse: Jedes Plate kann eine Düse haben (Item.nozzle = (Durchmesser, Flussart), siehe utils/nozzle.py),
+    eingebaut ist immer genau eine (Config.nozzle zu Beginn). Passt die eingebaute nicht zur Plate, steht
+    vor dem Druck ein Düsenwechsel. Plates ohne Angabe passen zu jeder Düse, eine unbekannte eingebaute
+    Düse passt zu allem; fehlt die Flussart, zählt nur der Durchmesser. Ob gewechselt wird, hängt allein
+    von der Reihenfolge ab (nicht von den Slot-Entscheidungen) und wird je Reihenfolge einmal bestimmt.
 
 Wechselstrategie bei fester Reihenfolge: KTNS (Keep Tool Needed Soonest, Tang &
 Denardo 1988) – muss ein Slot frei werden, fliegt die Spule, die am spätesten oder
@@ -24,6 +29,9 @@ Zeitachse
     Ein Druck startet nur, wenn jemand da ist – Spulenwechsel inklusive, sie müssen vor
     Beginn der Abwesenheit erledigt sein. Endet ein Druck während einer Abwesenheit, steht
     der Drucker bis zu deren Ende still (Leerlauf).
+  * Ein Düsenwechsel zählt zur Wechselzeit des Schritts (Config.nozzle_change_s): Er liegt direkt vor dem
+    Start, braucht Anwesenheit und muss vor der nächsten Abwesenheit fertig sein. Vorziehen lässt er sich
+    nie – die Düse wird vom Druck davor gebraucht.
 
 Kosten
   * Anzahl der Spuleneinlagen.
@@ -31,6 +39,8 @@ Kosten
       Modus "nacht" ("Abwesenheiten nutzen"): ein Spulenwechsel ist `change_value_s`
       Leerlauf wert – lange Drucke wandern dadurch von selbst in Nacht und Arbeitszeit.
       Modus "wechsel": nur als Gleichstandsregel.
+  * Anzahl der Düsenwechsel, je Wechsel `nozzle_weight` Spuleneinlagen – dadurch stehen Drucke mit gleicher
+    Düse von selbst zusammen. In einer "keine Wechsel davor"-Zone kostet er wie eine Einlage extra.
   * Priorität "dringend" steht hart vorne, "niedrigst" hart am Ende. "hoch" zieht nach vorne,
     "niedrig" nach hinten – weich: eine Position ist einen halben bzw. einen viertel Spulenwechsel
     wert, Wechsel werden dafür also nicht in Serie erkauft. Die harten Regeln zählen je Plate, das
@@ -45,6 +55,8 @@ import random
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
+
+from utils.nozzle import as_key, compatible, nozzle_label
 
 SLOTS = 4
 # "hoch"/"niedrig": Kosten je Position (1.0 = ein Spulenwechsel bzw. change_value_s Leerlauf)
@@ -83,6 +95,7 @@ class Item:
     meta: dict = field(default_factory=dict)
     pin: int = None                      # feste Position (0-basiert) oder None
     external: list = field(default_factory=list)   # Ressourcen als externe Spule (ohne AMS-Slot)
+    nozzle: tuple = None                 # Düse (Durchmesser, Flussart) aus utils.nozzle; None = passt zu jeder
 
 
 @dataclass
@@ -100,6 +113,11 @@ class Config:
     # nicht nutzt (running_needs), können währenddessen schon umgerüstet werden ("jetzt schon rein").
     running_s: int = 0
     running_needs: frozenset = frozenset()
+    # Düsenwechsel: eingebaute Düse zu Beginn (None = unbekannt → passt), Zeit je Wechsel und Kosten je
+    # Wechsel in Spulenwechseln (0 = anzeigen, aber nicht bündeln)
+    nozzle: tuple = None
+    nozzle_change_s: int = 0
+    nozzle_weight: float = 0.0
 
 
 def parse_hhmm(value, default):
@@ -282,16 +300,62 @@ class Problem:
             self.pinned[p] = i
         pinned_idx = set(self.pinned.values())
         self.free = [i for i in range(n) if i not in pinned_idx]
-        # Kosten-Cache nach Klassenfolge: Kopien derselben Plate (gleiche Spulen, Dauer, Priorität, Gramm) sind
-        # austauschbar – ihre Vertauschung ist dieselbe Reihenfolge und kostet keine neue Bewertung
+        # Düsen als kleine Zustandsnummern (0 = unbekannt bzw. Plate ohne Angabe) mit vorab berechneten
+        # Übergängen: nz_chg[eingebaut][plate] = Wechsel nötig, nz_next[eingebaut][plate] = danach eingebaut
+        self.nz_keys = [None]
+        self.item_nz = [self._nz_state(it.nozzle) for it in items]
+        self.nz0 = self._nz_state(config.nozzle)
+        self.nz_chg, self.nz_next = [], []
+        for cur, kc in enumerate(self.nz_keys):
+            chg, nxt = [], []
+            for want, kw in enumerate(self.nz_keys):
+                if want == 0:                       # Plate ohne Angabe: passt, eingebaute Düse bleibt
+                    chg.append(0), nxt.append(cur)
+                elif cur == 0:                      # eingebaute Düse unbekannt: passt, ab jetzt gilt die der Plate
+                    chg.append(0), nxt.append(want)
+                elif compatible(kc, kw):            # Flussart offen: passt – und legt sich auf die genaue fest
+                    chg.append(0), nxt.append(want if kc[1] is None and kw[1] is not None else cur)
+                else:
+                    chg.append(1), nxt.append(want)
+            self.nz_chg.append(chg)
+            self.nz_next.append(nxt)
+        self.nz_any = any(self.item_nz)
+        self.nz_w = max(0.0, float(config.nozzle_weight or 0.0))
+        self.nz_time = max(0, int(config.nozzle_change_s or 0))
+        # Ohne Gewicht und ohne Zeit ändert die Düse nichts an den Kosten (nur an der Anzeige) – dann bleibt
+        # die Bewertung exakt wie ohne Düsen
+        self.nz_cost = self.nz_any and (self.nz_w > 0 or self.nz_time > 0)
+        # Kosten-Cache nach Klassenfolge: Kopien derselben Plate (gleiche Spulen, Dauer, Priorität, Gramm, Düse)
+        # sind austauschbar – ihre Vertauschung ist dieselbe Reihenfolge und kostet keine neue Bewertung
         classes = {}
         self.cls = []
         for i, it in enumerate(items):
             key = (self.needs[i], self.durations[i], self.prio[i],
                    tuple(sorted((k, round(float(v or 0), 3)) for k, v in (it.grams or {}).items())),
-                   tuple(sorted(it.external or [])))
+                   tuple(sorted(it.external or [])), self.item_nz[i] if self.nz_cost else 0)
             self.cls.append(classes.setdefault(key, len(classes)))
         self._cost_cache = {}
+
+    def _nz_state(self, nozzle):
+        """Zustandsnummer einer Düse (0 = keine Angabe); neue Schlüssel werden angelegt."""
+        key = as_key(nozzle)
+        if key is None:
+            return 0
+        if key not in self.nz_keys:
+            self.nz_keys.append(key)
+        return self.nz_keys.index(key)
+
+    def nozzle_track(self, order):
+        """Düse entlang der Reihenfolge: je Position (Wechsel 0/1, Zustand davor, Zustand danach) –
+        Zustandsnummern, self.nz_keys[n] ist der Schlüssel (0 = unbekannt)."""
+        chg, nxt, inz = self.nz_chg, self.nz_next, self.item_nz
+        cur = self.nz0
+        out = []
+        for idx in order:
+            w = inz[idx]
+            out.append((chg[cur][w], cur, nxt[cur][w]))
+            cur = nxt[cur][w]
+        return out
 
     def expand(self, free_order):
         """Reihenfolge der freien Plates → vollständige Reihenfolge mit den fixierten."""
@@ -323,8 +387,8 @@ class Problem:
         return c
 
     def evaluate(self, full):
-        """Kosten, Einlagen und Ende (datetime) einer vollständigen Reihenfolge, mit Nachfüllspulen –
-        für Vergleiche in den Begründungen ("was wäre, wenn …")."""
+        """Kosten, Einlagen, Ende (datetime) und Düsenwechsel einer vollständigen Reihenfolge, mit
+        Nachfüllspulen – für Vergleiche in den Begründungen ("was wäre, wenn …")."""
         kw = {}
         if self.refill:
             rf = refill_plan(full, self.items, self.resources, self.replacement_for, self.buffer_for,
@@ -333,7 +397,7 @@ class Problem:
                   'additions': rf['additions'] or None}
         sim = self.simulate(full, record=True, **kw)
         end = sim['timeline'][-1][1] if sim['timeline'] else self.now
-        return sim['cost'], sim['insertions'], end
+        return sim['cost'], sim['insertions'], end, sim['nozzle_changes']
 
     def can_change_now(self, old, new):
         """Lässt sich der Tausch old → new schon während des laufenden Drucks machen? Der Slot darf vom
@@ -380,6 +444,26 @@ class Problem:
                     positions[r] = [pos]
                 else:
                     lst.append(pos)
+
+        # Düsenwechsel je Position (hängen nur von der Reihenfolge ab) und ihre Zeit vor dem Start.
+        # nzc/extra bleiben None, wenn in dieser Reihenfolge keiner anfällt bzw. er keine Zeit kostet.
+        nzc = extra = None
+        n_nz = 0
+        if self.nz_cost or (record and self.nz_any):
+            chg_t, nxt_t, inz = self.nz_chg, self.nz_next, self.item_nz
+            cur_nz = self.nz0
+            nzc = []
+            for idx in order:
+                w = inz[idx]
+                c = chg_t[cur_nz][w]
+                nzc.append(c)
+                n_nz += c
+                cur_nz = nxt_t[cur_nz][w]
+            if not n_nz:
+                nzc = None
+            elif self.nz_time:
+                nzt = self.nz_time
+                extra = [nzt * c for c in nzc]
 
         slots = list(self.initial)
         insertions = 0
@@ -430,10 +514,10 @@ class Problem:
                 ins_det.append(det)
                 missing = sum(1 for r in need if r not in slots)
                 if missing > slots.count(None):
-                    ch = change_s * missing
+                    ch = change_s * missing + (extra[pos] if extra else 0)
                     s0 = self.ready_start(t_end, ch) - max(1, ch)
                     if self._zone_at(s0) is not None:
-                        movable = lambda cur, r: self._movable(cur, r, pos, needs, before, starts, ins_counts)  # noqa: E731
+                        movable = lambda cur, r: self._movable(cur, r, pos, needs, before, starts, ins_counts, extra)  # noqa: E731
             hint = hints[pos] if hints and pos < len(hints) else None
             for r in need:
                 if r in slots:
@@ -500,7 +584,7 @@ class Problem:
                     actions.append({'type': 'in', 'slot': target, 'res': r})
             ins_counts.append(n_in)
             if zones:
-                start = self.ready_start(t_end, change_s * n_in)
+                start = self.ready_start(t_end, change_s * n_in + (extra[pos] if extra else 0))
                 t_end = start + durations[idx]
                 starts.append(start)
                 ktns_timeline.append((start, t_end))
@@ -508,20 +592,24 @@ class Problem:
                 steps.append({'pos': pos, 'idx': idx, 'need': need, 'actions': actions,
                               'ams_after': list(slots)})
         cost += insertions
+        if n_nz:
+            cost += self.nz_w * n_nz
 
         moves = []
         timeline = None
         if zones:
             moves, penalty, ins_counts, timeline = self._avoid_zone_changes(
-                needs, before, ins_det, ins_counts, order, ktns_timeline)
+                needs, before, ins_det, ins_counts, order, ktns_timeline, nzc, extra)
             cost += penalty
         if timeline is None and (self.win_s or record):
-            timeline, _ = self._timeline(order, ins_counts)
+            timeline, _ = self._timeline(order, ins_counts, extra)
         if timeline is not None:
             makespan = timeline[-1][1] if timeline else 0.0
         else:
             # Ohne Abwesenheiten ist die Zeitachse lückenlos
             makespan = sum(self.durations[i] for i in order) + self.config.change_s * insertions
+            if extra:
+                makespan += self.nz_time * n_nz
         cost += self.time_weight * makespan
         if not record:
             return cost
@@ -543,6 +631,7 @@ class Problem:
                 steps[t2]['ams_after'][slot] = new
         base = self.now
         return {'cost': cost, 'insertions': insertions, 'swaps': swaps, 'steps': steps, 'now_actions': now_actions,
+                'nozzle_changes': n_nz,
                 'timeline': [(base + timedelta(seconds=a), base + timedelta(seconds=b)) for a, b in timeline]}
 
     def _zone_at(self, t):
@@ -555,22 +644,25 @@ class Problem:
             return k
         return None
 
-    def _movable(self, cur, r, pos, needs, before, starts, ins_counts):
+    def _movable(self, cur, r, pos, needs, before, starts, ins_counts, extra):
         """Lässt sich der Tausch cur → r an Schritt pos auf einen früheren Schritt außerhalb einer
-        "keine Wechsel"-Zone vorziehen? (Gleiche Regel wie in _avoid_zone_changes.)"""
+        "keine Wechsel"-Zone vorziehen? (Gleiche Regel wie in _avoid_zone_changes.)
+        extra: Zeit des Düsenwechsels je Schritt (oder None)."""
         change_s = self.config.change_s
         for t in range(pos - 1, -1, -1):
             if (cur is not None and cur in needs[t]) or r in before[t]:
                 return False
-            if self._zone_at(starts[t] - max(1, change_s * (ins_counts[t] + 1))) is None:
+            if self._zone_at(starts[t] - max(1, change_s * (ins_counts[t] + 1) + (extra[t] if extra else 0))) is None:
                 return True
         # Noch vor Schritt 1: während des laufenden Drucks
         return self.can_change_now(cur, r)
 
-    def _avoid_zone_changes(self, needs, before, ins_det, ins_counts, order, timeline):
+    def _avoid_zone_changes(self, needs, before, ins_det, ins_counts, order, timeline, nzc, extra):
         """Wechsel, die in eine "keine Wechsel"-Zone fallen, auf einen früheren Schritt vorziehen
         (die Spule kommt dann schon z. B. am Vorabend rein). Was sich nicht vorziehen lässt, kostet
         NOCHANGE_PENALTY je Einlage. timeline: Zeitachse zu ins_counts (aus simulate).
+        nzc/extra: Düsenwechsel je Schritt (0/1) und seine Zeit (oder None) – er bleibt immer an seinem
+        Schritt und kostet in der Zone NOCHANGE_PENALTY × nozzle_weight.
         Rückgabe: Verschiebungen [(k, t, slot)], Strafkosten, Einlagen je Schritt, Zeitachse danach."""
         ins_counts = list(ins_counts)
         moves = []
@@ -578,7 +670,7 @@ class Problem:
 
         def change_in_zone(k, n):
             # Gewechselt wird direkt vor dem Start (Wechselzeit), nicht erst beim Start
-            return self._zone_at(timeline[k][0] - max(1, change_s * n)) is not None
+            return self._zone_at(timeline[k][0] - max(1, change_s * n + (extra[k] if extra else 0))) is not None
 
         for k in range(len(order)):
             if not ins_det[k] or not change_in_zone(k, ins_counts[k]):
@@ -605,10 +697,14 @@ class Problem:
                     before[t2][slot] = new
         penalty = 0.0
         if moves:
-            timeline, _ = self._timeline(order, ins_counts)
+            timeline, _ = self._timeline(order, ins_counts, extra)
         for k in range(len(order)):
             if ins_counts[k] and change_in_zone(k, ins_counts[k]):
                 penalty += NOCHANGE_PENALTY * ins_counts[k]
+        if nzc and self.nz_w:
+            for k in range(len(order)):
+                if nzc[k] and change_in_zone(k, ins_counts[k]):
+                    penalty += NOCHANGE_PENALTY * self.nz_w
         return moves, penalty, ins_counts, timeline
 
     def _window_at(self, t):
@@ -634,8 +730,9 @@ class Problem:
                     continue
             return s + change
 
-    def _timeline(self, order, ins_counts, detail=False):
+    def _timeline(self, order, ins_counts, extra, detail=False):
         """Start/Ende je Schritt in Sekunden ab jetzt, mit Warten auf das Ende von Abwesenheiten.
+        extra: Zeit des Düsenwechsels je Schritt (oder None) – zählt zur Wechselzeit vor dem Start.
 
         Rückgabe: [(start, ende)], mit detail=True zusätzlich je Schritt
         {'idle': s, 'wait_name': str|None, 'through': [Namen]}, sonst None."""
@@ -647,6 +744,8 @@ class Problem:
         info = [] if detail else None
         for pos, idx in enumerate(order):
             change = change_s * ins_counts[pos]
+            if extra:
+                change += extra[pos]
             start = self.ready_start(t, change) if windows else t + change
             end = start + durations[idx]
             out.append((start, end))
@@ -663,15 +762,20 @@ class Problem:
 
 
 def _greedy(problem, first=None):
-    """Greedy: nächste Plate mit den wenigsten fehlenden Spulen bzw. größter Überschneidung."""
+    """Greedy: nächste Plate mit den wenigsten fehlenden Spulen bzw. größter Überschneidung.
+    Ein Düsenwechsel zählt wie `nozzle_weight` fehlende Spulen."""
     remaining = list(problem.free)
     order = []
     loaded = [s for s in problem.initial if s is not None]
     recent = {r: i for i, r in enumerate(loaded)}
     tick = len(loaded)
+    nz = problem.nz_cost
+    nz_chg, nz_next, inz, nzw = problem.nz_chg, problem.nz_next, problem.item_nz, problem.nz_w
+    cur_nz = problem.nz0
     if first is not None:
         remaining.remove(first)
         order.append(first)
+        cur_nz = nz_next[cur_nz][inz[first]]
         for r in problem.needs[first]:
             if r not in loaded:
                 loaded.append(r)
@@ -687,12 +791,14 @@ def _greedy(problem, first=None):
             missing = sum(1 for r in need if r not in loaded)
             overlap = len(need) - missing
             # Plates, deren Spulen auch andere offene Plates brauchen, eher früh
-            key = (missing, -overlap, 0 if problem.high[i] else (2 if problem.low[i] else 1), i)
+            key = (missing + nzw if nz and nz_chg[cur_nz][inz[i]] else missing, -overlap,
+                   0 if problem.high[i] else (2 if problem.low[i] else 1), i)
             if best is None or key < best[0]:
                 best = (key, i)
         i = best[1]
         remaining.remove(i)
         order.append(i)
+        cur_nz = nz_next[cur_nz][inz[i]]
         for r in problem.needs[i]:
             if r not in loaded:
                 if len(loaded) >= SLOTS:
@@ -709,7 +815,8 @@ def _greedy(problem, first=None):
 def _greedy_time(problem, noise=None):
     """Zeitbewusster Start (Modus "nacht"): Zeitachse mitführen und je Position die Plate wählen, die die Lücke
     bis zur nächsten Abwesenheit füllt oder sie mit wenig Leerlauf überbrückt – fehlende Spulen zählen wie
-    Wechsel, Leerlauf wie in den Kosten. noise(i) → Zufallsanteil für Varianten (fester Seed)."""
+    Wechsel, ein Düsenwechsel mit Gewicht und Zeit, Leerlauf wie in den Kosten.
+    noise(i) → Zufallsanteil für Varianten (fester Seed)."""
     remaining = list(problem.free)
     order = []
     loaded = [s for s in problem.initial if s is not None]
@@ -719,12 +826,20 @@ def _greedy_time(problem, noise=None):
     change_s = problem.config.change_s
     tw = problem.time_weight
     durations = problem.durations
+    nz = problem.nz_cost
+    nz_chg, nz_next, inz = problem.nz_chg, problem.nz_next, problem.item_nz
+    nzw, nzt = problem.nz_w, problem.nz_time
+    cur_nz = problem.nz0
 
     def advance(i):
-        nonlocal t, tick
+        nonlocal t, tick, cur_nz
         need = problem.needs[i]
         missing = sum(1 for r in need if r not in loaded)
-        t = problem.ready_start(t, change_s * missing) + durations[i]
+        change = change_s * missing
+        if nz and nz_chg[cur_nz][inz[i]]:
+            change += nzt
+        cur_nz = nz_next[cur_nz][inz[i]]
+        t = problem.ready_start(t, change) + durations[i]
         for r in need:
             if r not in loaded:
                 if len(loaded) >= SLOTS:
@@ -745,13 +860,19 @@ def _greedy_time(problem, noise=None):
         for i in pool:
             need = problem.needs[i]
             missing = sum(1 for r in need if r not in loaded)
-            start = problem.ready_start(t, change_s * missing)
+            change = change_s * missing
+            nz_change = nz and nz_chg[cur_nz][inz[i]]
+            if nz_change:
+                change += nzt
+            start = problem.ready_start(t, change)
             end = start + durations[i]
-            idle = start - change_s * missing - t
+            idle = start - change - t
             k = problem._window_at(end)
             if k is not None and len(remaining) > 1:
                 idle += problem.win_s[k][1] - end            # Drucker steht bis zum Ende der Abwesenheit
             score = missing + tw * idle + (noise(i) if noise else 0.0)
+            if nz_change:
+                score += nzw
             key = (round(score, 6), 0 if problem.high[i] else (2 if problem.low[i] else 1), -durations[i], i)
             if best is None or key < best[0]:
                 best = (key, i)
@@ -1174,6 +1295,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
     config.now = config.now or datetime.now()
     plannable, unplannable, manual = [], [], []
     for it in items:
+        it.nozzle = as_key(it.nozzle)
         distinct = sorted(set(it.resources))
         external = [r for r in distinct if (resources.get(r) or {}).get('external')]
         distinct = [r for r in distinct if r not in external]
@@ -1207,6 +1329,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
                            additions=additions or None, hints=hints)
     replaced = {w['replacement']: w['resource'] for w in warnings if w.get('replacement')}
     steps = _describe(problem, plannable, order, sim, res_info, config, retire, replaced, joined, substitutions)
+    nozzle_changes = sum(1 for st in steps if st['nozzle_change'])
 
     # Benötigte Spulen je Schritt (in AMS-Reihenfolge) mit Gramm
     for pos, st in enumerate(steps):
@@ -1249,6 +1372,7 @@ def plan(items, resources, initial_slots, config, base_order=None, replacement_f
             'print_s': sum(problem.durations),
             'insertions': sim['insertions'],
             'swaps': sim['swaps'],
+            'nozzle_changes': nozzle_changes,
             'idle_s': sum(st['idle_s'] for st in steps),
             'grams': gram_rows,
         },
@@ -1312,10 +1436,10 @@ def _comeback_reason(problem, order, raw, res_info, a, pos, k, out, off, base_ev
     try:
         if not base_eval:
             base_eval.append(problem.evaluate(list(order)))
-        b_cost, b_ins, b_end = base_eval[0]
+        b_cost, b_ins, b_end, b_nz = base_eval[0]
         seg_set = set(seg)
         alt = list(order[:k]) + [order[q] for q in seg] + [order[q] for q in range(k, n) if q not in seg_set]
-        cost, ins, end = problem.evaluate(alt)
+        cost, ins, end, nz = problem.evaluate(alt)
     except Exception:
         return text
     d_ins = ins - b_ins
@@ -1326,6 +1450,80 @@ def _comeback_reason(problem, order, raw, res_info, a, pos, k, out, off, base_ev
                 f'wäre {fmt_duration(dt)} später fertig' if dt > 0 else f'wäre {fmt_duration(-dt)} früher fertig')
     steps_txt = ('Schritt ' if len(seg) == 1 else 'Schritte ') + ', '.join(str(q + 1 + off) for q in seg)
     text += f'. {steps_txt} stattdessen vor Schritt {k + 1 + off} zu drucken {ins_txt} und {time_txt}'
+    # Düsenwechsel nur nennen, wenn sie die Entscheidung beeinflussen (Gewicht > 0)
+    d_nz = nz - b_nz if problem.nz_w else 0
+    if d_nz > 0:
+        text += f', kostet {"außerdem" if d_ins > 0 else "aber"} {_n_nozzle(d_nz)} mehr'
+    elif d_nz < 0:
+        text += f', spart {"außerdem" if d_ins < 0 else "aber"} {_n_nozzle(-d_nz)}'
+    if cost - b_cost >= URGENT_VIOLATION / 2:
+        text += ', verstößt aber gegen die Priorität „dringend“ bzw. „am niedrigsten“'
+    elif cost < b_cost - problem.config.stability_margin:
+        text += ' – das wäre sogar besser, die Suche hat es nicht gefunden'
+    elif cost < b_cost:
+        text += ' – das wäre minimal besser; der Plan bleibt aber stabil, solange es keine klare Verbesserung gibt'
+    return text
+
+
+def _n_nozzle(n):
+    return 'einen Düsenwechsel' if n == 1 else f'{n} Düsenwechsel'
+
+
+def _nozzle_reason(problem, order, track, pos, off, base_eval):
+    """Begründung für den Düsenwechsel vor Schritt pos.
+
+    Warum hier: die Plate ist für eine andere Düse geslicet. War die neue Düse vorher schon eingebaut (oder
+    wird die alte später wieder gebraucht), rechnet sie die naheliegende Alternative durch – die Drucke mit
+    dieser Düse vor den Wechsel weg von ihr ziehen – und nennt den Vergleich."""
+    keys = problem.nz_keys
+    _, before, after = track[pos]
+    to_label = nozzle_label(keys[after], long=True)
+    text = (f'Schritt {pos + 1 + off} ist für {to_label} geslicet, eingebaut ist '
+            f'{nozzle_label(keys[before], long=True)}')
+    n = len(order)
+    # Wird die alte Düse später wieder eingebaut? → kurzer Verweis (der Vergleich steht dort)
+    back = next((q for q in range(pos + 1, n) if track[q][0] and compatible(keys[track[q][2]], keys[before])), None)
+    # War die neue Düse vorher schon eingebaut? Dann den Wechsel weg von ihr suchen (k) – davor wäre Platz gewesen
+    k = None
+    for q in range(pos - 1, -1, -1):
+        if track[q][0] and compatible(keys[track[q][1]], keys[after]):
+            k = q
+            break
+    if k is None:
+        if back is not None:
+            text += f' – {nozzle_label(keys[before], long=True)} kommt in Schritt {back + 1 + off} wieder rein'
+        return text
+    text += (f'; {to_label} war bis Schritt {k + off} eingebaut' if k + off else
+             f'; {to_label} war vor Schritt 1 eingebaut')
+    # Drucke mit dieser Düse ab hier bis zum nächsten Düsenwechsel – fixierte bleiben, wo sie sind
+    nxt = next((q for q in range(pos + 1, n) if track[q][0]), n)
+    seg = [q for q in range(pos, nxt) if problem.item_nz[order[q]] and q not in problem.pinned]
+    # Fixierte Plates dazwischen müssten mitwandern – dann gibt es keinen sinnvollen Vergleich
+    pinned = sorted(p for p in problem.pinned if k <= p < pos) or ([pos] if not seg else [])
+    if pinned:
+        nums = ', '.join(str(p + 1 + off) for p in pinned)
+        return text + f' (Schritt {nums} ist fixiert)'
+    try:
+        if not base_eval:
+            base_eval.append(problem.evaluate(list(order)))
+        b_cost, b_ins, b_end, b_nz = base_eval[0]
+        seg_set = set(seg)
+        alt = list(order[:k]) + [order[q] for q in seg] + [order[q] for q in range(k, n) if q not in seg_set]
+        cost, ins, end, nz = problem.evaluate(alt)
+    except Exception:
+        return text
+    d_nz, d_ins = nz - b_nz, ins - b_ins
+    nz_txt = (f'spart {_n_nozzle(-d_nz)}' if d_nz < 0 else
+              'spart keinen Düsenwechsel' if d_nz == 0 else f'kostet {_n_nozzle(d_nz)} mehr')
+    parts = [nz_txt]
+    if d_ins:
+        parts.append(f'kostet {d_ins} Spulenwechsel mehr' if d_ins > 0 else f'spart {-d_ins} Spulenwechsel')
+    dt = (end - b_end).total_seconds()
+    parts.append('wäre gleich schnell fertig' if abs(dt) < 900 else
+                 f'wäre {fmt_duration(dt)} später fertig' if dt > 0 else f'wäre {fmt_duration(-dt)} früher fertig')
+    steps_txt = ('Schritt ' if len(seg) == 1 else 'Schritte ') + ', '.join(str(q + 1 + off) for q in seg)
+    text += (f'. {steps_txt} stattdessen vor Schritt {k + 1 + off} zu drucken '
+             + ', '.join(parts[:-1]) + f' und {parts[-1]}')
     if cost - b_cost >= URGENT_VIOLATION / 2:
         text += ', verstößt aber gegen die Priorität „dringend“ bzw. „am niedrigsten“'
     elif cost < b_cost - problem.config.stability_margin:
@@ -1373,7 +1571,11 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
                  for st in raw]
     if shown_ins:
         shown_ins[0] += len(prefetch)
-    tl, tinfo = problem._timeline(order, shown_ins, detail=True)
+    # Düse entlang der Reihenfolge; ihre Wechselzeit zählt wie in der Bewertung zur Zeit vor dem Start
+    # (auch ohne Düsen an den Plates: dann druckt jeder Schritt mit der eingebauten)
+    track = problem.nozzle_track(order) if problem.nz_any or problem.nz0 else None
+    extra = ([problem.nz_time * c for c, _, _ in track] if track and problem.nz_time else None)
+    tl, tinfo = problem._timeline(order, shown_ins, extra, detail=True)
     base = problem.now
     ams = list(problem.initial)
     for a in now_actions:
@@ -1419,6 +1621,17 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             action_text = text + (' · vor dem Start: ' + ', '.join(parts) if parts else '')
         else:
             action_text = ', '.join(parts) if parts else 'keine AMS-Änderung'
+        nozzle_change = None
+        if track and track[pos][0]:
+            _, nz_from, nz_to = track[pos]
+            fk, tk = problem.nz_keys[nz_from], problem.nz_keys[nz_to]
+            nozzle_change = {'from': fk, 'to': tk, 'from_label': nozzle_label(fk, long=True),
+                             'to_label': nozzle_label(tk, long=True)}
+            nozzle_change['text'] = f'Düse wechseln: {nozzle_change["from_label"]} → {nozzle_change["to_label"]}'
+            nozzle_change['why'] = _nozzle_reason(problem, order, track, pos, off, base_eval)
+            action_text = nozzle_change['text'] + (' · ' + action_text if parts or parts_now else '')
+        if nozzle_change:
+            reasons.append(nozzle_change['why'])
         for a in outs:
             name = _res_name(res_info, a['res'])
             if a['res'] in retire:
@@ -1506,8 +1719,12 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
         if ti['through']:
             reasons.append(f'läuft während {" + ".join(dict.fromkeys(ti["through"]))} durch '
                            f'({fmt_duration(it.duration_s)})')
-        z = (problem._zone_at(tl[pos][0] - max(1, config.change_s * shown_ins[pos]))
+        step_extra = extra[pos] if extra else 0
+        z = (problem._zone_at(tl[pos][0] - max(1, config.change_s * shown_ins[pos] + step_extra))
              if problem.zones_s else None)
+        if z is not None and nozzle_change:
+            warns.append(f'Düsenwechsel direkt vor {problem.zones_s[z][2]} – lässt sich nicht vorziehen (die Düse '
+                         f'wird vom Druck davor gebraucht) oder eine andere Reihenfolge wäre deutlich schlechter')
         if z is not None and any(a['type'] == 'in' and a.get('moved_from') is None for a in actions):
             warns.append(f'Spulenwechsel direkt vor {problem.zones_s[z][2]} – ließ sich nicht vorziehen '
                          f'(Slot wird vorher noch gebraucht) oder eine andere Reihenfolge wäre deutlich schlechter')
@@ -1517,7 +1734,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
         start, end = base + timedelta(seconds=tl[pos][0]), base + timedelta(seconds=tl[pos][1])
         idle = None
         if ti['idle'] >= 60:
-            change = config.change_s * shown_ins[pos]
+            change = config.change_s * shown_ins[pos] + step_extra
             idle = {'from': start - timedelta(seconds=change + ti['idle']),
                     'to': start - timedelta(seconds=change), 'name': ti['wait_name']}
         steps.append({
@@ -1541,5 +1758,7 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             'idle': idle,
             'idle_s': ti['idle'],
             'pinned': it.pin is not None,
+            'nozzle': problem.nz_keys[track[pos][2]] if track else None,
+            'nozzle_change': nozzle_change,
         })
     return steps

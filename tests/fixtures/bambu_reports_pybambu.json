@@ -68,6 +68,28 @@
       ]
      }
     ]
+   },
+   "nozzle_diameter": "0.4",
+   "nozzle_type": "HS01",
+   "device": {
+    "nozzle": {
+     "exist": 1,
+     "info": [
+      {
+       "color_m": "00000000",
+       "diameter": 0.4,
+       "fila_id": "",
+       "id": 0,
+       "stat": 0,
+       "tm": 0,
+       "type": "HS01",
+       "wear": 0.0
+      }
+     ],
+     "src_id": 0,
+     "state": 0,
+     "tar_id": 0
+    }
    }
   }
  },
@@ -254,6 +276,23 @@
       ]
      }
     ]
+   },
+   "nozzle_diameter": "0.4",
+   "nozzle_type": "hardened_steel",
+   "device": {
+    "nozzle": {
+     "exist": 1,
+     "info": [
+      {
+       "diameter": 0.4,
+       "id": 0,
+       "tm": 0,
+       "type": "HX01",
+       "wear": 0
+      }
+     ],
+     "state": 0
+    }
    }
   }
  },
@@ -320,7 +359,9 @@
       ]
      }
     ]
-   }
+   },
+   "nozzle_diameter": "0.4",
+   "nozzle_type": "stainless_steel"
   }
  },
  "MOCK-P1PNOAMS": {
@@ -336,7 +377,9 @@
     "tray_exist_bits": "0",
     "tray_now": "254",
     "ams": []
-   }
+   },
+   "nozzle_diameter": "0.4",
+   "nozzle_type": "stainless_steel"
   }
  }
 }

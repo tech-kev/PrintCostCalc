@@ -13,7 +13,8 @@ Ausgewertete Felder (alle unter "print"), Namen geprüft gegen pybambu models.py
 (PrintJob.print_update, AMSList.print_update, AMSTray.print_update) und OpenBambuAPI mqtt.md:
   gcode_state, subtask_name, gcode_file, mc_percent, mc_remaining_time, plate_idx,
   ams.ams[].id, ams.ams[].tray[].{id, tray_type, tray_color (RRGGBBAA), tray_info_idx,
-  tray_sub_brands, tray_uuid, cols}, ams.tray_exist_bits.
+  tray_sub_brands, tray_uuid, cols}, ams.tray_exist_bits,
+  device.nozzle.info[].{id, diameter, type} bzw. nozzle_diameter, nozzle_type (Info.info_update).
 P1/P2/A1-Drucker senden nur geänderte Werte → Berichte werden in einen Gesamtzustand
 gemergt (Listen mit "id" werden pro id zusammengeführt, wie in pybambu).
 """
@@ -25,6 +26,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+
+from utils.nozzle import flow_from_type_code, norm_diameter
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +87,29 @@ def extract_job(state):
     }
     job['plate_index'] = plate_from_gcode_file(job['gcode_file'])
     return job
+
+
+def extract_nozzle(state):
+    """Eingebaute Düse: {'diameter': '0.4', 'flow': 'standard'|'high_flow'|None, 'type': 'HS01'} oder None.
+
+    Neuere Firmware (P2S, H2, X1C) meldet print.device.nozzle.info = [{'id': 0, 'diameter': 0.4, 'type': 'HS01'}],
+    ältere nur print.nozzle_diameter und print.nozzle_type ('hardened_steel' – ohne Flussart). Ohne brauchbaren
+    Durchmesser (fehlt, 0 – z. B. während die Düse gewechselt wird) gibt es None."""
+    p = state.get('print') or {}
+    nozzle = (p.get('device') or {}).get('nozzle')
+    info = nozzle.get('info') if isinstance(nozzle, dict) else None
+    entries = [e for e in info if isinstance(e, dict)] if isinstance(info, list) else []
+    # Düse 0 zuerst (bei Druckern mit zwei Düsen die rechte), sonst die erste brauchbare
+    entries.sort(key=lambda e: str(e.get('id')) != '0')
+    candidates = [(e.get('diameter'), e.get('type')) for e in entries]
+    candidates.append((p.get('nozzle_diameter'), p.get('nozzle_type')))
+    for diameter, code in candidates:
+        d = norm_diameter(diameter)
+        if d is None:
+            continue
+        code = code.strip() if isinstance(code, str) else ''
+        return {'diameter': d, 'flow': flow_from_type_code(code), 'type': code}
+    return None
 
 
 def _norm_color(c):
@@ -406,6 +432,7 @@ class MqttService:
         self.tracker = None
         self._last_write = 0.0
         self._ams_stamp = None
+        self._nozzle_stamp = None
         self.connect_count = 0
         self.pushall_sent = 0
         self.attempts = []          # Zeitpunkte der Verbindungsversuche (Diagnose/Tests)
@@ -545,6 +572,7 @@ class MqttService:
             merge_report(self.state, payload)
             job = extract_job(self.state)
             ams = extract_ams(self.state)
+            nozzle = extract_nozzle(self.state)
             event = transition(self.tracker, job) if job['gcode_state'] else None
             plate_id = None
             with self.app.app_context():
@@ -560,8 +588,11 @@ class MqttService:
                     self.tracker = {'key': [job['subtask_name'], job['gcode_file']], 'state': job['gcode_state'],
                                     'plate_id': plate_id if event else (self.tracker or {}).get('plate_id')}
                 ams_stamp = json.dumps(ams, sort_keys=True) if ams is not None else None
+                # Ohne brauchbare Meldung (z. B. während die Düse gewechselt wird) bleibt die letzte bekannte Düse
+                nozzle_stamp = json.dumps(nozzle, sort_keys=True) if nozzle is not None else self._nozzle_stamp
                 now = time.monotonic()
-                if event or ams_stamp != self._ams_stamp or now - self._last_write >= self.write_interval:
+                if (event or ams_stamp != self._ams_stamp or nozzle_stamp != self._nozzle_stamp
+                        or now - self._last_write >= self.write_interval):
                     if (self.tracker and self.tracker.get('plate_id') and job['gcode_state'] in ACTIVE_STATES):
                         # Von Hand umgeordnet ("Andere Plate") → gemerkte Plate druckt nicht mehr
                         tp = db.session.get(PlanPlate, self.tracker['plate_id'])
@@ -591,9 +622,15 @@ class MqttService:
                                 clear_stale_mqtt_assignments(ams, commit=False)
                             except Exception:
                                 logger.exception("AMS-Zuordnungen konnten nicht geprüft werden")
+                    if nozzle is not None and ps.get('nozzle') != nozzle:
+                        # Andere Düse eingebaut → Planer-Seiten laden neu (Stempel nur bei echter Änderung,
+                        # nicht bei jedem Neustart des Workers)
+                        ps['nozzle'] = nozzle
+                        ps['nozzle_stamp'] = utcnow().isoformat()
                     ps['tracker'] = self.tracker
                     st.printer_state = ps
                     st.mqtt_last_message_at = utcnow()
                     db.session.commit()
                     self._ams_stamp = ams_stamp
+                    self._nozzle_stamp = nozzle_stamp
                     self._last_write = now

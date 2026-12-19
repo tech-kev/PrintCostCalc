@@ -1143,6 +1143,307 @@ def test_same_spool_in_two_slots_counts_once(setup_db, client):
     _set_ams([])
 
 
+# ── Düsen (SOF-164) ──────────────────────────────────────────────────────
+
+# Plate-Angaben für make_3mf: Standard, High Flow, 0.6 Standard, nur Durchmesser (Flussart fehlt)
+NOZZLE_STD = {'nozzle_diameters': '0.4', 'nozzle_volume_type': '0', 'nozzles': [('0.4', 'Standard')]}
+NOZZLE_HF = {'nozzle_diameters': '0.4', 'nozzle_volume_type': '1', 'nozzles': [('0.4', 'High Flow')]}
+NOZZLE_06 = {'nozzle_diameters': '0.6', 'nozzle_volume_type': '0', 'nozzles': [('0.6', 'Standard')]}
+NOZZLE_OPEN = {'nozzle_diameters': '0.4'}
+# So meldet der Drucker die eingebaute Düse (printer_state['nozzle'])
+MQTT_HF = {'diameter': '0.4', 'flow': 'high_flow', 'type': 'HH01'}
+MQTT_STD = {'diameter': '0.4', 'flow': 'standard', 'type': 'HS01'}
+MQTT_NOZZLES = [MQTT_HF, MQTT_STD, {'diameter': '0.6', 'flow': 'standard', 'type': 'HS01'},
+                {'diameter': '0.4', 'flow': None, 'type': 'hardened_steel'}]
+
+
+def _set_nozzle(nozzle):
+    """Eingebaute Düse wie vom Drucker gemeldet setzen (None = keine Meldung); der Rest des Zustands bleibt."""
+    from models import db
+    from utils.plan_store import utcnow
+    from utils.worker import get_state
+    st = get_state()
+    ps = {k: v for k, v in (st.printer_state or {}).items() if k not in ('nozzle', 'nozzle_stamp')}
+    if nozzle is not None:
+        ps.update(nozzle=dict(nozzle), nozzle_stamp=utcnow().isoformat())
+    st.printer_state = ps
+    db.session.commit()
+
+
+def _black(name, nozzle, seconds=3600):
+    """Datei mit einer Plate in Schwarz (Ort 5) für die angegebene Düse."""
+    return add_file(name, [dict({'index': 1, 'prediction': seconds, 'weight': 9, 'filaments': [fil(1, '#1C1C1C', 9)]},
+                                **(nozzle or {}))])
+
+
+def _nozzle_setup(client, mqtt=True):
+    """Ruhiger Ausgangsstand: keine Abwesenheiten, Schwarz (Ort 5) liegt im AMS, Standardwerte für den Düsenwechsel."""
+    from models import PlanPlate, Settings, db
+    from utils import plan_view as view
+    from utils.plan_store import get_queue
+    from utils.worker import get_state
+    view.clear_plan_cache()
+    login(client)
+    s = Settings.query.first()
+    s.plan_absences, s.plan_absences_once, s.plan_mode, s.mqtt_enabled = [], [], 'wechsel', mqtt
+    s.plan_nozzle_change_minutes, s.plan_nozzle_change_weight = 10.0, 3.0
+    get_queue().plan_state = None
+    get_state().printer_state = {}
+    assert PlanPlate.query.count() == 0
+    db.session.commit()
+    assert client.post('/api/plan/ams', json={'source': 'manuell', 'slots': [
+        {'slot': 0, 'spool_id': 5}, {'slot': 1, 'state': 'leer'}, {'slot': 2, 'state': 'leer'},
+        {'slot': 3, 'state': 'leer'}]}).status_code == 200
+    return s
+
+
+def _nozzle_teardown():
+    from models import Settings, db
+    from utils.plan_store import get_queue
+    s = Settings.query.first()
+    s.mqtt_enabled, s.plan_ams_source = False, 'auto'
+    s.plan_nozzle_change_minutes, s.plan_nozzle_change_weight = 10.0, 3.0
+    get_queue().plan_state = None
+    db.session.commit()
+    _set_ams([])
+
+
+def _text(html):
+    """Seitentext ohne Tags, Leerraum zusammengefasst – unabhängig vom genauen Markup."""
+    import html as html_mod
+    import re
+    return re.sub(r'\s+', ' ', html_mod.unescape(re.sub(r'<[^>]+>', ' ', html)))
+
+
+def test_installed_nozzle_from_mqtt_running_or_last_print(setup_db, client):
+    """Eingebaute Düse: Meldung des Druckers; ohne Meldung die Düse der druckenden, sonst der zuletzt gedruckten
+    Plate mit Düsenangabe; sonst unbekannt."""
+    from datetime import timedelta
+    from models import db
+    from utils import plan_view as view
+    from utils.plan_store import set_plate_status, utcnow
+    from utils.worker import get_state
+    s = _nozzle_setup(client)
+    hf, std, ohne = _black('5_hf.gcode.3mf', NOZZLE_HF), _black('5_std.gcode.3mf', NOZZLE_STD), _black('5_ohne.gcode.3mf', None)
+    assert view.installed_nozzle(s, get_state(), []) == (None, None)
+    assert _build()['nozzle'] == {'key': None, 'label': None, 'source': None}
+    # zuletzt gedruckt: Standard, danach eine Plate ohne Angabe (sagt nichts über die Düse)
+    set_plate_status(std.plates[0], 'gedruckt', when=utcnow() - timedelta(hours=3))
+    set_plate_status(ohne.plates[0], 'gedruckt', when=utcnow() - timedelta(hours=1))
+    db.session.commit()
+    assert view.installed_nozzle(s, get_state(), []) == (('0.4', 'standard'), 'druck')
+    d = _build()
+    assert d['nozzle'] == {'key': ('0.4', 'standard'), 'label': '0.4 Standard', 'source': 'druck'}
+    assert d['config'].nozzle == ('0.4', 'standard')
+    # ein laufender Druck geht vor
+    set_plate_status(hf.plates[0], 'druckt')
+    db.session.commit()
+    assert view.installed_nozzle(s, get_state(), [hf.plates[0]]) == (('0.4', 'high_flow'), 'druck')
+    assert _build()['nozzle']['label'] == '0.4 HF'
+    # der Drucker meldet etwas anderes → das gilt (Durchmesser als Zahl, Flussart unbekannt)
+    _set_nozzle({'diameter': 0.6, 'flow': None, 'type': 'hardened_steel'})
+    assert _build()['nozzle'] == {'key': ('0.6', None), 'label': '0.6', 'source': 'mqtt'}
+    _set_nozzle({'diameter': 0, 'flow': None, 'type': ''})              # unbrauchbare Meldung → wie keine
+    assert _build()['nozzle']['source'] == 'druck'
+    # Überwachung aus: die letzte Meldung zählt nicht mehr
+    _set_nozzle(MQTT_STD)
+    s.mqtt_enabled = False
+    db.session.commit()
+    assert _build()['nozzle'] == {'key': ('0.4', 'high_flow'), 'label': '0.4 HF', 'source': 'druck'}
+    _nozzle_teardown()
+
+
+def test_nozzle_reaches_planner_and_cache_key(setup_db, client, monkeypatch):
+    """Düse je Plate, eingebaute Düse und beide Einstellungen kommen im Planer an; ändert sich die Düse am Drucker
+    oder eine Einstellung, wird neu gerechnet (sonst bliebe der alte Plan stehen)."""
+    from models import db
+    from utils import plan_view as view
+    from utils.plan_store import queue_add
+    from utils.worker import get_state
+    monkeypatch.setattr(view, 'local_now', lambda s: datetime(2026, 12, 7, 12, 0))   # kein Minutenwechsel im Test
+    s = _nozzle_setup(client)
+    calls = []
+    real_plan = view.plan
+    monkeypatch.setattr(view, 'plan', lambda items, res, slots, cfg, **kw: calls.append((
+        {it.label: it.nozzle for it in items}, cfg.nozzle, cfg.nozzle_change_s, cfg.nozzle_weight))
+        or real_plan(items, res, slots, cfg, **kw))
+    hf, std, ohne = _black('5_hf.gcode.3mf', NOZZLE_HF), _black('5_std.gcode.3mf', NOZZLE_STD), _black('5_ohne.gcode.3mf', None)
+    offen = _black('5_offen.gcode.3mf', NOZZLE_OPEN)
+    queue_add([f.plates[0].id for f in (hf, std, ohne, offen)])
+    db.session.commit()
+    _set_nozzle(MQTT_HF)
+
+    def build():
+        return view.build_planner(s, get_state(), [], None)
+
+    build()
+    assert calls[-1] == ({'5_hf': ('0.4', 'high_flow'), '5_std': ('0.4', 'standard'), '5_ohne': None,
+                          '5_offen': ('0.4', None)}, ('0.4', 'high_flow'), 600, 3.0)
+    build()
+    n = len(calls)
+    build()
+    assert len(calls) == n, 'unveränderter Plan: kein weiterer plan()-Aufruf'
+    _set_nozzle(MQTT_STD)                                   # Düse am Drucker gewechselt
+    build()
+    assert len(calls) == n + 1 and calls[-1][1] == ('0.4', 'standard')
+    build()
+    n = len(calls)
+    s.plan_nozzle_change_minutes, s.plan_nozzle_change_weight = 4, 0
+    db.session.commit()
+    build()
+    assert len(calls) == n + 1 and calls[-1][2:] == (240, 0.0)
+    # Düse einer Plate ändert sich (Datei neu geslicet) → neu rechnen
+    build()
+    n = len(calls)
+    std.plates[0].nozzles = [{'diameter': '0.6', 'flow': 'standard'}]
+    db.session.commit()
+    build()
+    assert len(calls) == n + 1 and calls[-1][0]['5_std'] == ('0.6', 'standard')
+    _nozzle_teardown()
+
+
+def test_nozzle_settings_fall_back_to_defaults():
+    """Leere Einstellung (alte Zeile) → Standardwert; 0 bleibt 0 (Gewicht 0 = nicht bündeln)."""
+    from types import SimpleNamespace
+    from utils.plan_view import NOZZLE_CHANGE_MINUTES, NOZZLE_CHANGE_WEIGHT, _setting
+    s = SimpleNamespace(plan_nozzle_change_minutes=None, plan_nozzle_change_weight=0)
+    assert _setting(s, 'plan_nozzle_change_minutes', NOZZLE_CHANGE_MINUTES) == 10.0
+    assert _setting(s, 'plan_nozzle_change_weight', NOZZLE_CHANGE_WEIGHT) == 0
+    assert NOZZLE_CHANGE_WEIGHT == 3.0
+
+
+def test_step_snapshot_keeps_nozzle_change_as_json():
+    """Der gemerkte Schritt trägt den Düsenwechsel – mit Listen statt Tupeln, so wie er aus der DB zurückkommt
+    (sonst würde der Snapshot bei jedem Seitenaufruf neu geschrieben)."""
+    from utils.plan_view import nozzle_change_done, step_snapshot
+    st = {'label': 'P', 'duration_s': 60, 'actions': [], 'ams_after': [None] * 4, 'need': [], 'warnings': [],
+          'through': [], 'filaments': []}
+    assert 'nozzle_change' not in step_snapshot(st, {})
+    assert 'nozzle_change' not in step_snapshot(dict(st, nozzle_change=None), {})
+    change = {'from': ('0.4', 'high_flow'), 'to': ('0.4', 'standard'), 'from_label': '0.4 HF',
+              'to_label': '0.4 Standard', 'text': 'Düse wechseln: 0.4 HF → 0.4 Standard', 'why': 'weil'}
+    snap = step_snapshot(dict(st, nozzle_change=change), {})
+    assert snap['nozzle_change'] == {'from': ['0.4', 'high_flow'], 'to': ['0.4', 'standard'], 'from_label': '0.4 HF',
+                                     'to_label': '0.4 Standard', 'text': 'Düse wechseln: 0.4 HF → 0.4 Standard',
+                                     'why': 'weil'}
+    assert json.loads(json.dumps(snap)) == snap
+    # aus der DB zurück (Listen) ergibt denselben Snapshot; Beschriftungen werden bei Bedarf ergänzt
+    assert step_snapshot(dict(st, nozzle_change=snap['nozzle_change']), {}) == snap
+    bare = step_snapshot(dict(st, nozzle_change={'from': None, 'to': ['0.6', None]}), {})['nozzle_change']
+    assert bare['to_label'] == '0.6' and bare['from'] is None and bare['text'].startswith('Düse wechseln')
+    # gemacht? Nur mit Meldung des Druckers
+    assert nozzle_change_done(snap['nozzle_change'], ('0.4', 'standard'), 'mqtt') is True
+    assert nozzle_change_done(snap['nozzle_change'], ('0.4', None), 'mqtt') is True      # Flussart unbekannt → passt
+    assert nozzle_change_done(snap['nozzle_change'], ('0.4', 'high_flow'), 'mqtt') is False
+    assert nozzle_change_done(snap['nozzle_change'], ('0.4', 'standard'), 'druck') is None
+    assert nozzle_change_done(snap['nozzle_change'], None, None) is None
+    assert nozzle_change_done(None, ('0.4', 'standard'), 'mqtt') is None
+
+
+def test_running_step_knows_whether_the_nozzle_was_changed(setup_db, client):
+    """Laufender Druck mit gemerktem Düsenwechsel: Meldet der Drucker noch die alte Düse, gilt der Wechsel als nicht
+    gemacht, mit der neuen als gemacht; ohne Meldung bleibt es offen."""
+    from models import PlanQueueEntry, db
+    from utils.plan_store import queue_add
+    s = _nozzle_setup(client)
+    std = _black('5_std.gcode.3mf', NOZZLE_STD)
+    queue_add([std.plates[0].id])
+    _set_nozzle(MQTT_HF)
+    client.get('/plan/jetzt')
+    e = PlanQueueEntry.query.filter_by(plate_id=std.plates[0].id).first()
+    change = {'from': ['0.4', 'high_flow'], 'to': ['0.4', 'standard'], 'from_label': '0.4 HF',
+              'to_label': '0.4 Standard', 'text': 'Düse wechseln: 0.4 HF → 0.4 Standard', 'why': ''}
+    e.snapshot = dict(e.snapshot, nozzle_change=change)
+    db.session.commit()
+    assert client.patch(f'/api/plan/plates/{std.plates[0].id}', json={'status': 'druckt'}).status_code == 200
+    ps = _build()['printing_steps'][0]
+    assert ps['nozzle_change'] == change and ps['nozzle_done'] is False
+    _set_nozzle(MQTT_STD)
+    assert _build()['printing_steps'][0]['nozzle_done'] is True
+    _set_nozzle(None)                              # keine Meldung: Düse nur aus dem laufenden Druck abgeleitet
+    d = _build()
+    assert d['nozzle']['source'] == 'druck' and d['printing_steps'][0]['nozzle_done'] is None
+    s.mqtt_enabled = False
+    db.session.commit()
+    assert client.get('/plan/jetzt').status_code == 200
+    PlanQueueEntry.query.delete()
+    db.session.commit()
+    _nozzle_teardown()
+
+
+def test_mixed_nozzles_are_bundled_and_shown_with_checkbox(setup_db, client):
+    """Warteschlange HF, Standard, HF, Standard (gleiche Spule) bei eingebauter HF-Düse: Der Plan druckt erst beide
+    HF, dann beide Standard – ein Düsenwechsel. Planer und „Nächste Schritte“ zeigen „Düse wechseln: 0.4 HF →
+    0.4 Standard“, die Handy-Ansicht mit Haken; der Schritt wird mit dem Wechsel gemerkt. Meldet der Drucker danach
+    die Standard-Düse, steht der Wechsel dort nicht mehr."""
+    import re
+    from models import PlanQueueEntry, db
+    from utils.plan_store import queue_add
+    _nozzle_setup(client)
+    files = [_black('5_hf-a.gcode.3mf', NOZZLE_HF), _black('5_std-a.gcode.3mf', NOZZLE_STD),
+             _black('5_hf-b.gcode.3mf', NOZZLE_HF), _black('5_std-b.gcode.3mf', NOZZLE_STD)]
+    queue_add([f.plates[0].id for f in files])
+    db.session.commit()
+    _set_nozzle(MQTT_HF)
+    d = _build()
+    steps = d['result']['steps']
+    assert [st['item'].nozzle[1] for st in steps] == ['high_flow', 'high_flow', 'standard', 'standard'], \
+        [st['label'] for st in steps]
+    assert [bool(st.get('nozzle_change')) for st in steps] == [False, False, True, False]
+    change = steps[2]['nozzle_change']
+    assert change['text'] == 'Düse wechseln: 0.4 HF → 0.4 Standard'
+    assert (change['from_label'], change['to_label']) == ('0.4 HF', '0.4 Standard') and change['why']
+    assert d['result']['totals']['nozzle_changes'] == 1 and d['result']['totals']['insertions'] == 0
+    # 10 min Wechselzeit vor dem Schritt
+    assert (steps[2]['start'] - steps[1]['end']).total_seconds() == 600
+    plate = steps[2]['item'].meta['plate']
+    e = PlanQueueEntry.query.filter_by(plate_id=plate.id).first()
+    assert e.snapshot['nozzle_change']['text'] == change['text'] and e.snapshot['nozzle_change']['to'] == ['0.4', 'standard']
+    assert 'nozzle_change' not in PlanQueueEntry.query.filter_by(plate_id=steps[3]['item'].meta['plate'].id).first().snapshot
+    shown = re.compile(r'Düse wechseln:?\s*0\.4 HF\s*→\s*0\.4 Standard')
+    for url in ('/plan/planner', '/plan/jetzt'):
+        page = client.get(url).get_data(as_text=True)
+        assert len(shown.findall(_text(page))) >= 1, url
+    todo = client.get('/plan/jetzt').get_data(as_text=True)
+    assert f'data-todo-check="{plate.id}-nozzle"' in todo
+    assert todo.count('-nozzle"') == 1, 'nur der Schritt mit Düsenwechsel bekommt den Haken'
+    # Haken wird wie die AMS-Wechsel auf dem Server gemerkt
+    assert client.post('/api/plan/checks', json={'kind': 'todo', 'keys': [f'{plate.id}-nozzle'], 'checked': True}).status_code == 200
+    assert re.search(rf'data-todo-check="{plate.id}-nozzle"[^>]*checked', client.get('/plan/jetzt').get_data(as_text=True))
+    # Düse gewechselt (Drucker meldet Standard): jetzt zuerst die Standard-Drucke, der Wechsel steht vor den HF
+    _set_nozzle(MQTT_STD)
+    d = _build()
+    steps = d['result']['steps']
+    assert [st['item'].nozzle[1] for st in steps] == ['standard', 'standard', 'high_flow', 'high_flow']
+    assert steps[0].get('nozzle_change') is None and d['result']['totals']['nozzle_changes'] == 1
+    assert steps[2]['nozzle_change']['text'] == 'Düse wechseln: 0.4 Standard → 0.4 HF'
+    assert 'nozzle_change' not in PlanQueueEntry.query.filter_by(plate_id=plate.id).first().snapshot
+    PlanQueueEntry.query.delete()
+    db.session.commit()
+    _nozzle_teardown()
+
+
+def test_unknown_nozzle_fits_first_step_but_still_bundles(setup_db, client):
+    """Ohne Meldung und ohne früheren Druck ist die Düse unbekannt: der erste Schritt zeigt keinen Wechsel,
+    gebündelt wird trotzdem. Plates ohne Düsenangabe passen überall."""
+    from models import PlanQueueEntry, db
+    from utils.plan_store import queue_add
+    _nozzle_setup(client, mqtt=False)
+    files = [_black('5_std-a.gcode.3mf', NOZZLE_STD), _black('5_hf-a.gcode.3mf', NOZZLE_HF),
+             _black('5_ohne.gcode.3mf', None), _black('5_std-b.gcode.3mf', NOZZLE_STD)]
+    queue_add([f.plates[0].id for f in files])
+    db.session.commit()
+    d = _build()
+    steps = d['result']['steps']
+    assert d['nozzle']['key'] is None and steps[0].get('nozzle_change') is None
+    assert d['result']['totals']['nozzle_changes'] == 1
+    flows = [st['item'].nozzle[1] for st in steps if st['item'].nozzle]
+    assert flows in (['standard', 'standard', 'high_flow'], ['high_flow', 'standard', 'standard'])
+    PlanQueueEntry.query.delete()
+    db.session.commit()
+    _nozzle_teardown()
+
+
 # ── Eigenschaftstest auf DB-Ebene ────────────────────────────────────────
 
 def _check_build(d, label):
@@ -1174,6 +1475,40 @@ def _check_build(d, label):
             assert e.snapshot and e.snapshot['label'] == st['label'], f'{label}: Snapshot fehlt'
     for e in d['skipped']:
         assert e.planned_start is None and e.planned_end is None
+    return _check_nozzles(d, label)
+
+
+def _check_nozzles(d, label):
+    """Düse: Plate → Item, eingebaute Düse → Config, Düsenwechsel eines Schritts ↔ gemerkter Schritt (JSON-tauglich).
+    Rückgabe: Anzahl der Schritte mit Düsenwechsel."""
+    from utils.nozzle import as_key, compatible, nozzle_label, plate_nozzle_key
+    r, cfg, nz = d['result'], d['config'], d['nozzle']
+    assert nz['key'] == cfg.nozzle and nz['source'] in ('mqtt', 'druck', None), f'{label}: Düse {nz}'
+    assert (nz['key'] is None) == (nz['source'] is None) == (nz['label'] is None), f'{label}: Düse {nz}'
+    if nz['key'] is not None:
+        assert nz['label'] == nozzle_label(nz['key'], long=True)
+    assert cfg.nozzle_change_s >= 0 and cfg.nozzle_weight >= 0
+    by_entry = {e.id: e for e in d['open_entries']}
+    changes = 0
+    for st in r['steps']:
+        e = by_entry[st['id']]
+        assert st['item'].nozzle == plate_nozzle_key(e.plate.nozzles), f"{label}: Düse am Item {st['id']}"
+        change = st.get('nozzle_change')
+        snap = e.snapshot.get('nozzle_change')
+        if not change:
+            assert snap is None, f"{label}: gemerkter Düsenwechsel ohne Wechsel im Plan ({st['id']})"
+            continue
+        changes += 1
+        to = as_key(change['to'])
+        assert to == st['item'].nozzle and not compatible(as_key(change['from']), to), f"{label}: Düsenwechsel {change}"
+        assert snap and snap['text'] == change['text'] and snap['to'] == list(to), f"{label}: Snapshot {snap}"
+        assert snap['from_label'] in snap['text'] and snap['to_label'] in snap['text']
+        assert json.loads(json.dumps(snap)) == snap, f'{label}: Snapshot nicht JSON-tauglich'
+    for ps in d['printing_steps']:
+        assert ps['nozzle_done'] in (True, False, None)
+        if not ps['nozzle_change'] or nz['source'] != 'mqtt':
+            assert ps['nozzle_done'] is None, f'{label}: Düsenwechsel des laufenden Drucks ohne Meldung bewertet'
+    return changes
 
 
 def test_random_plan_states_build_and_render(setup_db, client, spool_list):
@@ -1184,7 +1519,9 @@ def test_random_plan_states_build_and_render(setup_db, client, spool_list):
     (auch außerhalb), Überspringen, AMS manuell (Spule/Material/leer) oder per MQTT (zugeordnet, geraten, unbekannt,
     leer), laufender Druck mit Restzeit, Einstellungen (Modus, Abwesenheiten mit Pause und "keine Wechsel davor",
     einmalige Abwesenheit, Wechselzeit, Puffer, feste Nachfüllspulen), knappe Spulen – und nach einer AMS-Änderung
-    der eingefrorene Plan. Mehr Szenarien: PLANNER_DB_SEEDS=200."""
+    der eingefrorene Plan. Düsen (SOF-164): Plates mit/ohne Düse (auch ohne Flussart), eingebaute Düse per MQTT
+    gemeldet oder nicht, Zeit und Gewicht je Düsenwechsel, anderer Düsenstand in der zweiten Runde.
+    Mehr Szenarien: PLANNER_DB_SEEDS=200."""
     import random
     from datetime import timedelta
     from models import (PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament, PlanPrintEvent, PlanProject,
@@ -1198,8 +1535,13 @@ def test_random_plan_states_build_and_render(setup_db, client, spool_list):
     pla = [s for s in spool_list if s.get('material') == 'PLA' and s.get('color_hex')]
     night = {'name': 'Nacht', 'days': list(range(7)), 'start': '23:30', 'end': '05:00'}
     work = {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00', 'no_change_before': True}
-    for seed in range(int(os.environ.get('PLANNER_DB_SEED_FROM') or 0), int(os.environ.get('PLANNER_DB_SEEDS') or 20)):
+    mqtt_before = Settings.query.first().mqtt_enabled
+    nozzle_changes = 0
+    seeds = range(int(os.environ.get('PLANNER_DB_SEED_FROM') or 0), int(os.environ.get('PLANNER_DB_SEEDS') or 20))
+    for seed in seeds:
         rnd = random.Random(1000 + seed)
+        # Düsen aus einer eigenen Zufallsquelle: bestehende Seeds würfeln alles andere wie bisher
+        nz = random.Random(770000 + seed)
         label = f'Seed {seed}'
         for model in (PlanQueueEntry, PlanPlateFilament, PlanPlate, PlanFile, PlanProject, PlanPrintEvent, PlanAmsSlot):
             model.query.delete()
@@ -1219,6 +1561,9 @@ def test_random_plan_states_build_and_render(setup_db, client, spool_list):
         s.plan_refill_buffer_g = rnd.choice([0, 30])
         s.plan_replacements = rnd.choice([{}, {'2': 9}, {'5': 10}, {'1': 5, '5': 1}])
         s.plan_ams_source = 'auto'
+        s.mqtt_enabled = nz.random() < 0.7
+        s.plan_nozzle_change_minutes = nz.choice([0, 5, 10, 30])
+        s.plan_nozzle_change_weight = nz.choice([0, 1, 3, 3])
         db.session.commit()
         projects = [PlanProject(name=f'Projekt {seed}-{i}',
                                 priority=rnd.choice(['normal', 'hoch', 'dringend', 'niedrig', 'niedrigst']))
@@ -1235,6 +1580,8 @@ def test_random_plan_states_build_and_render(setup_db, client, spool_list):
                 fils.append(fil(len(fils) + 1, '#101010', 5, 'TPU'))     # externe Spule (nicht zugeordnet)
             plist = [{'index': p + 1, 'prediction': rnd.choice([600, 1800, 3600, 4 * 3600, 9 * 3600, 14 * 3600]),
                       'weight': 10, 'filaments': fils} for p in range(rnd.choice([1, 1, 2]))]
+            for pdata in plist:
+                pdata.update(nz.choice([{}, NOZZLE_STD, NOZZLE_STD, NOZZLE_HF, NOZZLE_HF, NOZZLE_06, NOZZLE_OPEN]))
             pf = add_file(f'{"+".join(str(sp["location"]) for sp in chosen)}_s{seed}f{i}.gcode.3mf', plist)
             pf.priority = rnd.choice([None, None, 'hoch', 'dringend', 'niedrig', 'niedrigst'])
             if projects and rnd.random() < 0.6:
@@ -1289,16 +1636,22 @@ def test_random_plan_states_build_and_render(setup_db, client, spool_list):
                 'gcode_state': 'RUNNING', 'mc_remaining_time': rnd.choice([5, 60, 300]), 'mc_percent': 40,
                 'subtask_name': 'x', 'gcode_file': ''})
             db.session.commit()
+        reported = nz.choice([None, None] + MQTT_NOZZLES)
+        if reported is not None:
+            _set_nozzle(reported)
         spools = [dict(sp) for sp in spool_list]
         for sp in spools:
             if rnd.random() < 0.3:
                 sp['remaining_weight'] = rnd.choice([0, 3, 15, 40])
         for round_no in range(2):
             d = view.build_planner(settings(), get_state(), spools, None)
-            _check_build(d, f'{label} Runde {round_no}')
+            nozzle_changes += _check_build(d, f'{label} Runde {round_no}')
             for url in ('/plan/planner', '/plan/jetzt'):
                 assert client.get(url).status_code == 200, f'{label}: {url}'
             if round_no == 0:
+                # Düse am Drucker gewechselt (auch während der Plan eingefroren ist)
+                if nz.random() < 0.4:
+                    _set_nozzle(nz.choice(MQTT_NOZZLES))
                 # AMS ändert sich (z. B. mitten im Spulenwechsel) → eingefrorener Plan
                 if trays is not None:
                     trays[0] = (_tray(0, 'PLA', rnd.choice(pla)['color_hex'], 'PLA Basic') if rnd.random() < 0.7
@@ -1312,8 +1665,12 @@ def test_random_plan_states_build_and_render(setup_db, client, spool_list):
         model.query.delete()
     get_queue().plan_state = None
     get_state().printer_state = {}
-    Settings.query.first().plan_absences = []
+    s = Settings.query.first()
+    s.plan_absences, s.mqtt_enabled = [], mqtt_before
+    s.plan_nozzle_change_minutes, s.plan_nozzle_change_weight = 10.0, 3.0
     db.session.commit()
+    # Ohne Düsenwechsel hätten die Düsen-Regeln oben nichts geprüft
+    assert nozzle_changes or len(seeds) < 10, 'kein einziger Düsenwechsel in den Zufallsplänen'
 
 
 # ── SOF-117: Ergebnis-Cache und „Bin da“ ─────────────────────────────────

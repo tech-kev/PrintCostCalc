@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button, stand_hint, nozzle_badge with context %}
+{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button, stand_hint, nozzle_badge, nozzle_change with context %}
 {% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint, present_button with context %}
 {% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1" data-plan-stamp="{{ plan_stamp }}"{% endblock %}
@@ -62,12 +62,22 @@
             {% endif %}
             {% if snap.filaments %}<div class="plan-needs mt-2" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in snap.filaments %}{{ need_chip(f, sres) }}{% endfor %}</div>{% endif %}
             {% if p.note %}<div class="alert alert-secondary py-1 px-2 small mt-2 mb-0"><i class="bi bi-chat-left-text"></i> {{ p.note }}</div>{% endif %}
-            {% if ps.actions or snap.external_in %}
-            {# Geplante Wechsel gegen die echte Belegung beim Start: ausgelassene stehen durchgestrichen da #}
-            <details class="mt-2" {{ 'open' if ps.missed }}>
-                <summary class="small fw-medium"><i class="bi bi-arrow-left-right"></i> AMS vorher
-                    {% if ps.missed %}<span class="text-warning-emphasis">({{ ps.missed }} Wechsel nicht gemacht)</span>{% else %}(erledigt){% endif %}</summary>
+            {% set snc = snap.nozzle_change %}
+            {% if ps.actions or snap.external_in or snc %}
+            {# Geplante Wechsel gegen die echte Belegung beim Start: ausgelassene stehen durchgestrichen da.
+               Düsenwechsel: nozzle_done False = laut Drucker noch die alte Düse, None = unbekannt #}
+            {% set nozzle_missed = snc and ps.nozzle_done == false %}
+            {% set missed = (ps.missed or 0) + (1 if nozzle_missed else 0) %}
+            <details class="mt-2" {{ 'open' if missed }}>
+                <summary class="small fw-medium"><i class="bi bi-arrow-left-right"></i> {{ 'Vorher' if snc or not ps.actions else 'AMS vorher' }}
+                    {% if missed %}<span class="text-warning-emphasis">({{ missed }} Wechsel nicht gemacht)</span>{% else %}(erledigt){% endif %}</summary>
                 <ul class="list-group plan-todo-checks mt-1">
+                    {% if snc %}
+                    <li class="list-group-item small {{ 'plan-action-missed' if nozzle_missed }}" data-nozzle-step>
+                        {{ nozzle_change(snc, nozzle_missed) }}
+                        {% if nozzle_missed %}<span class="badge text-bg-warning" title="Laut Drucker ist noch die alte Düse eingebaut">nicht gemacht</span>{% endif %}
+                    </li>
+                    {% endif %}
                     {% for key in snap.external_in or [] %}
                     <li class="list-group-item small"><span class="badge text-bg-primary">Extern rein</span> {{ res_line(key, sres) }}</li>
                     {% endfor %}
@@ -206,10 +216,21 @@
 
             {% if st.filaments %}<div class="plan-needs mt-2" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in st.filaments %}{{ need_chip(f, res) }}{% endfor %}</div>{% endif %}
             {% if p.note %}<div class="alert alert-secondary py-1 px-2 small mt-2 mb-0"><i class="bi bi-chat-left-text"></i> {{ p.note }}</div>{% endif %}
-            {% if st.actions or st.external_in %}
+            {% set nc = st.nozzle_change %}
+            {% if st.actions or st.external_in or nc %}
             <div class="mt-3">
-                <div class="small fw-medium mb-1"><i class="bi bi-arrow-left-right"></i> {{ 'AMS vorher' if st.actions else 'Vorher' }}</div>
+                <div class="small fw-medium mb-1"><i class="bi bi-arrow-left-right"></i> {{ 'AMS vorher' if st.actions and not nc else 'Vorher' }}</div>
                 <ul class="list-group plan-todo-checks">
+                    {# Düsenwechsel als erster Punkt, dann externe Spule und AMS #}
+                    {% if nc %}
+                    <li class="list-group-item" data-nozzle-step>
+                        <label class="d-flex align-items-center gap-2 mb-0">
+                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-nozzle" {{ 'checked' if (p.id ~ '-nozzle') in checks.todo }}>
+                            {{ nozzle_change(nc) }}
+                        </label>
+                        {% if nc.why %}<div class="small text-body-secondary mt-1 plan-why"><i class="bi bi-info-circle"></i> {{ nc.why }}</div>{% endif %}
+                    </li>
+                    {% endif %}
                     {% for key in st.external_in %}
                     <li class="list-group-item">
                         <label class="d-flex align-items-center gap-2 mb-0">
@@ -236,7 +257,7 @@
             <div class="small text-body-secondary mt-2"><i class="bi bi-check2"></i> Keine AMS-Änderung</div>
             {% endif %}
             {% for w in st.warnings %}<div class="small text-warning-emphasis mt-1"><i class="bi bi-exclamation-triangle"></i> {{ w }}</div>{% endfor %}
-            {% set why_inline = st.actions|selectattr('why')|map(attribute='why')|list %}
+            {% set why_inline = st.actions|selectattr('why')|map(attribute='why')|list + ([nc.why] if nc and nc.why else []) %}
             {% set why_more = st.reasons|reject('in', why_inline)|list %}
             {% if why_more %}
             <details class="small text-body-secondary mt-2 plan-why-more">
@@ -278,7 +299,7 @@
 
     {% if r.steps %}
     <div class="small text-body-secondary text-center mb-4">
-        {{ r.steps|length }} Schritte · fertig ca. {{ r.steps[-1].end|wtag }} · {{ r.totals.insertions }} Spuleneinlagen
+        {{ r.steps|length }} Schritte · fertig ca. {{ r.steps[-1].end|wtag }} · {{ r.totals.insertions }} Spuleneinlagen{% if r.totals.nozzle_changes %} · {{ r.totals.nozzle_changes }} Düsenwechsel{% endif %}
     </div>
     {% endif %}
 </div>

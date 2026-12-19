@@ -160,6 +160,21 @@
                             weniger als so viel Gramm übrig, kommt die Nachfüllspule vorsorglich mit ins AMS (füllt automatisch nach).
                             Bei „automatisch“ plant der Planer weiter genau nach Waage. 0 = aus.</div>
                     </div>
+                    <div class="row mb-3">
+                        <div class="col-6 col-md-4">
+                            <label for="plan_nozzle_change_minutes" class="form-label">Zeit pro Düsenwechsel (min)</label>
+                            <input type="number" class="form-control" id="plan_nozzle_change_minutes" name="plan_nozzle_change_minutes"
+                                   step="1" min="0" value="{{ '%g'|format(settings.plan_nozzle_change_minutes) if settings.plan_nozzle_change_minutes is not none else 10 }}">
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <label for="plan_nozzle_change_weight" class="form-label">1 Düsenwechsel zählt wie … Spulenwechsel</label>
+                            <input type="number" class="form-control" id="plan_nozzle_change_weight" name="plan_nozzle_change_weight"
+                                   step="0.5" min="0" value="{{ '%g'|format(settings.plan_nozzle_change_weight) if settings.plan_nozzle_change_weight is not none else 3 }}">
+                        </div>
+                        <div class="col-12 form-text">Braucht der nächste Druck eine andere Düse (Durchmesser, Standard/HF aus der 3MF), plant der Planer den Wechsel
+                            mit dieser Zeit ein – es muss dafür jemand da sein. Je höher das Gewicht, desto eher druckt er Plates mit gleicher Düse am Stück.
+                            0 = Düsenwechsel nur anzeigen, nicht bündeln.</div>
+                    </div>
 
                     <label class="form-label mb-1">Abwesenheiten (Wochenplan)</label>
                     <div class="form-text mt-0 mb-2">Zeiten, in denen niemand einen Druck wechseln kann. <strong>Ab</strong> = spätester Druckstart
