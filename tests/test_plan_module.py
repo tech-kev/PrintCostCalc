@@ -402,6 +402,37 @@ def test_overview_names_spools_like_spoolman(setup_db, client):
     assert 'Ort 2 (Bambu Lab PLA Basic Gelb)' in html
 
 
+def test_nozzle_badge_on_all_plan_pages(setup_db, client):
+    """Düse je Plate: Standard „0.4“, High Flow „0.4 HF“, ohne Angabe kein Badge – auf allen Planungsseiten."""
+    import re
+    from utils.plan_store import ingest_parse_result
+    hf = add_file('1_hf.gcode.3mf', [{'index': 1, 'prediction': 600, 'weight': 5, 'filaments': [fil(1, '#1C1C1C', 5)],
+                                      'nozzle_volume_type': '1', 'nozzle_diameters': '0.4', 'nozzles': [('0.4', 'High Flow')]}])
+    add_file('5_std.gcode.3mf', [{'index': 1, 'prediction': 600, 'weight': 5, 'filaments': [fil(1, '#1C1C1C', 5)],
+                                  'nozzle_volume_type': '0', 'nozzle_diameters': '0.6', 'nozzles': [('0.6', 'Standard')]}])
+    alt = add_file('11_alt.gcode.3mf', [{'index': 1, 'prediction': 600, 'weight': 5, 'filaments': [fil(1, '#1C1C1C', 5)]}])
+    assert hf.plates[0].nozzles == [{'diameter': '0.4', 'flow': 'high_flow'}]
+    assert alt.plates[0].nozzles == []
+    login(client)
+    assert client.post('/api/plan/queue', json={'action': 'add_all'}).status_code == 200
+
+    def badges(url):
+        html = client.get(url).get_data(as_text=True)
+        return re.findall(r'<span class="badge[^"]*"[^>]*data-nozzle><i class="bi bi-funnel"></i> ([^<]*)</span>', html)
+
+    for url in ('/plan', '/plan/planner', '/plan/jetzt'):
+        found = badges(url)
+        assert '0.4 HF' in found and '0.6' in found, (url, found)
+        assert len(set(found)) == 2, ('Datei ohne Angabe bekommt kein Badge', url, found)
+    html = client.get('/plan').get_data(as_text=True)
+    assert 'title="Geslicet für Düse 0.4 mm High Flow"' in html
+    # Neu einlesen übernimmt die Düse (z. B. nach der Migration für bestehende Dateien)
+    ingest_parse_result(alt.printer_file, _parse_3mf(make_3mf([
+        {'index': 1, 'prediction': 600, 'weight': 5, 'filaments': [fil(1, '#1C1C1C', 5)], 'nozzle_diameters': '0.8'}])))
+    assert alt.plates[0].nozzles == [{'diameter': '0.8', 'flow': None}]
+    assert '0.8' in badges('/plan')
+
+
 def test_pending_reparse_only_counts_files_on_printer(setup_db, client):
     from models import PlanFile, PrinterFile, db
     for name, on in (('/weg.gcode.3mf', False), ('/da.gcode.3mf', True)):

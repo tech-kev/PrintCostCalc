@@ -81,6 +81,14 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
 {%- endif -%}
 {%- endmacro %}
 
+{# Düse, für die die Plate geslicet wurde („0.4“ / „0.4 HF“); ohne Angabe in der Datei kein Badge #}
+{% macro nozzle_badge(plate) -%}
+{%- set nz = plate.nozzles|nozzle_info -%}
+{%- if nz -%}
+<span class="badge fw-normal border text-nowrap {{ 'bg-info-subtle text-info-emphasis border-info-subtle' if nz.high_flow else 'bg-body-secondary text-body' }}" title="{{ nz.title }}" data-nozzle><i class="bi bi-funnel"></i> {{ nz.label }}</span>
+{%- endif -%}
+{%- endmacro %}
+
 {% macro plate_img(plate, cls='plan-thumb', lazy=true) -%}
 {%- if plate.has_preview -%}
 <img src="{{ url_for('plan.preview', plate_id=plate.id, v=(plate.file.parsed_at.strftime('%Y%m%d%H%M%S') if plate.file.parsed_at else '0')) }}" class="{{ cls }}" alt="Plate {{ plate.plate_index }}"{% if lazy %} loading="lazy"{% endif %}>

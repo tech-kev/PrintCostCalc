@@ -75,6 +75,7 @@ def ingest_parse_result(printer_file, parse_result, spools=None):
         plate.print_seconds = int(pdata.get('print_seconds') or 0)
         plate.weight_g = float(pdata.get('weight_g') or 0)
         plate.preview_image = pdata.get('preview_image')
+        plate.nozzles = list(pdata.get('nozzles') or [])
         old_fils = {f.slicer_filament_id: f for f in plate.filaments}
         seen = set()
         for fdata in pdata.get('filaments') or []:

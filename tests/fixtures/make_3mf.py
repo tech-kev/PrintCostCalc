@@ -26,22 +26,35 @@ def png(rgb=(200, 80, 40), size=16):
 def slice_info(plates):
     """plates: [{'index': 1, 'prediction': 3600, 'weight': 12.3,
                  'filaments': [{'id': 1, 'type': 'PLA', 'color': '#FF0000', 'used_g': 12.3, 'used_m': 4.1,
-                                'tray_info_idx': 'GFA00'}]}]"""
+                                'tray_info_idx': 'GFA00'}]}]
+
+    Düse (optional, wie Bambu Studio 2.x auf einem P2S):
+      'nozzle_diameters': '0.4', 'nozzle_volume_type': '1'   → <metadata key=…/>
+      'nozzles': [('0.4', 'High Flow')]                       → <nozzle nozzle_diameter="0.4" volume_type="High Flow"/>
+      Filament: 'nozzle_diameter': '0.40', 'volume_type': 'Standard' → Attribute am <filament>"""
     out = ['<?xml version="1.0" encoding="UTF-8"?>', '<config>', '  <header>',
            '    <header_item key="X-BBL-Client-Type" value="slicer"/>',
            '    <header_item key="X-BBL-Client-Version" value="02.01.01.52"/>', '  </header>']
     for p in plates:
         out.append('  <plate>')
         out.append(f'    <metadata key="index" value="{p["index"]}"/>')
+        if 'nozzle_volume_type' in p:
+            out.append(f'    <metadata key="nozzle_volume_type" value="{p["nozzle_volume_type"]}"/>')
         out.append('    <metadata key="printer_model_id" value="N7"/>')
+        if 'nozzle_diameters' in p:
+            out.append(f'    <metadata key="nozzle_diameters" value="{p["nozzle_diameters"]}"/>')
         out.append(f'    <metadata key="prediction" value="{p.get("prediction", 0)}"/>')
         out.append(f'    <metadata key="weight" value="{p.get("weight", 0)}"/>')
         out.append('    <metadata key="outside" value="false"/>')
         out.append('    <object identify_id="101" name="Teil" skipped="false" />')
         for f in p.get('filaments', []):
             tray = f' tray_info_idx="{f["tray_info_idx"]}"' if f.get('tray_info_idx') else ''
-            out.append(f'    <filament id="{f["id"]}"{tray} type="{f["type"]}" color="{f["color"]}" '
+            nozzle = ''.join(f' {k}="{f[k]}"' for k in ('nozzle_diameter', 'volume_type') if k in f)
+            out.append(f'    <filament id="{f["id"]}"{tray} type="{f["type"]}" color="{f["color"]}"{nozzle} '
                        f'used_m="{f.get("used_m", 1.0)}" used_g="{f.get("used_g", 1.0)}" />')
+        for i, (diameter, volume_type) in enumerate(p.get('nozzles', [])):
+            vt = f' volume_type="{volume_type}"' if volume_type is not None else ''
+            out.append(f'    <nozzle id="{i}" extruder_id="{i + 1}" nozzle_diameter="{diameter}"{vt}/>')
         out.append('    <warning msg="bed_temperature_too_high_than_filament" level="1" error_code ="1000C001"  />')
         out.append('  </plate>')
     out.append('</config>')

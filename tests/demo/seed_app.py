@@ -50,6 +50,21 @@ FILES = [
     ('kalibrierung.gcode.3mf', [{'index': 1, 'prediction': 600, 'weight': 3, 'filaments': [fil(1, '#F5F5F5', 3)]}], None),
 ]
 
+# Düse, für die geslicet wurde (wie Bambu Studio 2.x); Dateien ohne Eintrag: älterer Slicer ohne Angabe
+NOZZLES = {
+    'std': {'nozzle_diameters': '0.4', 'nozzle_volume_type': '0', 'nozzles': [('0.4', 'Standard')]},
+    'hf': {'nozzle_diameters': '0.4', 'nozzle_volume_type': '1', 'nozzles': [('0.4', 'High Flow')]},
+    '0.6hf': {'nozzle_diameters': '0.6', 'nozzle_volume_type': '1', 'nozzles': [('0.6', 'High Flow')]},
+    '0.2': {'nozzle_diameters': '0.2', 'nozzle_volume_type': '0', 'nozzles': [('0.2', 'Standard')]},
+}
+NOZZLE_FOR = {'3_gruen-baum.gcode.3mf': 'hf', '5_schwarz-halter.gcode.3mf': 'hf',
+              '1+2+3+4+5_regenbogen.gcode.3mf': '0.6hf', '4_orange-kugel.gcode.3mf': '0.2',
+              'kalibrierung.gcode.3mf': None}
+for _fname, _plates, _project in FILES:
+    _kind = NOZZLE_FOR.get(_fname, 'std')
+    for _plate in _plates:
+        _plate.update(NOZZLES.get(_kind) or {})
+
 with app.app_context():
     if not User.query.first():
         db.session.add(User(username='admin', password_hash=generate_password_hash('test1234'), is_admin=True))
