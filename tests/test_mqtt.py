@@ -10,8 +10,8 @@ import os
 import pytest
 
 from tests.conftest import FIXTURES
-from utils.bambu_mqtt import (extract_ams, extract_job, match_subtask, merge_report, normalize_name,
-                              plate_from_gcode_file, transition)
+from utils.bambu_mqtt import (extract_ams, extract_job, extract_nozzle, match_subtask, merge_report,
+                              normalize_name, plate_from_gcode_file, transition)
 
 
 @pytest.fixture(scope='module')
@@ -61,6 +61,68 @@ def test_merge_incremental_reports(reports):
     merge_report(state, {'print': {'gcode_state': 'FINISH', 'mc_percent': 100}})
     assert extract_job(state)['gcode_state'] == 'FINISH'
     assert extract_job(state)['subtask_name'] == 'Rear Dry Pod AMS 2 PRO'
+
+
+def _nozzle_state(info=None, **legacy):
+    p = dict(legacy)
+    if info is not None:
+        p['device'] = {'nozzle': {'exist': 1, 'info': info}}
+    return {'print': p}
+
+
+def test_extract_nozzle_p2s(reports):
+    """P2S: Liste unter device.nozzle.info, Typcode mit Flussart (zweites Zeichen)."""
+    assert extract_nozzle(copy.deepcopy(reports['MOCK-P2S'])) == {'diameter': '0.4', 'flow': 'standard', 'type': 'HS01'}
+    assert extract_nozzle(_nozzle_state([{'id': 0, 'diameter': 0.4, 'type': 'HH01'}])) == {
+        'diameter': '0.4', 'flow': 'high_flow', 'type': 'HH01'}
+    # Durchmesser als Text, andere Größe; Düse 0 hat Vorrang vor weiteren Einträgen
+    assert extract_nozzle(_nozzle_state([{'id': 1, 'diameter': '0.4', 'type': 'HS01'},
+                                         {'id': 0, 'diameter': '0.60', 'type': 'HH05'}])) == {
+        'diameter': '0.6', 'flow': 'high_flow', 'type': 'HH05'}
+
+
+def test_extract_nozzle_older_printers(reports):
+    """Ohne Flussart: X1C meldet den Typcode 'HX01', A1/P1P nur das Material – die Flussart bleibt offen."""
+    assert extract_nozzle(copy.deepcopy(reports['MOCK-X1CMULTIAMS'])) == {'diameter': '0.4', 'flow': None, 'type': 'HX01'}
+    for name in ('MOCK-A1', 'MOCK-P1PNOAMS'):
+        assert extract_nozzle(copy.deepcopy(reports[name])) == {
+            'diameter': '0.4', 'flow': None, 'type': 'stainless_steel'}
+    # alte X1C-Firmware: device.nozzle.info ist eine Zahl, keine Liste → alte Felder
+    old = {'print': {'device': {'nozzle': {'0': {'info': 8, 'temp': 23}, 'info': 69}},
+                     'nozzle_diameter': '0.6', 'nozzle_type': 'hardened_steel'}}
+    assert extract_nozzle(old) == {'diameter': '0.6', 'flow': None, 'type': 'hardened_steel'}
+    # beim P2S steht der Typcode auch im alten Feld
+    assert extract_nozzle(_nozzle_state(nozzle_diameter='0.4', nozzle_type='HH01'))['flow'] == 'high_flow'
+
+
+@pytest.mark.parametrize('state', [
+    {}, {'print': {}}, {'print': {'device': {}}}, {'print': {'device': {'nozzle': None}}},
+    _nozzle_state([]), _nozzle_state([{'id': 0, 'diameter': 0, 'type': 'HS01'}]),
+    _nozzle_state([{'id': 0, 'type': 'HS01'}]), _nozzle_state(['kaputt']),
+    _nozzle_state(nozzle_diameter='', nozzle_type='HS01'), _nozzle_state(nozzle_diameter='abc'),
+    _nozzle_state(nozzle_type='hardened_steel'),
+])
+def test_extract_nozzle_without_usable_diameter(state):
+    assert extract_nozzle(state) is None
+
+
+def test_extract_nozzle_falls_back_to_legacy_fields_and_survives_missing_type():
+    # Liste ohne brauchbaren Durchmesser (Düse gerade draußen) → alte Felder, falls vorhanden
+    state = _nozzle_state([{'id': 0, 'diameter': 0}], nozzle_diameter='0.4', nozzle_type='HS01')
+    assert extract_nozzle(state) == {'diameter': '0.4', 'flow': 'standard', 'type': 'HS01'}
+    assert extract_nozzle(_nozzle_state([{'id': 0, 'diameter': 0.4}])) == {'diameter': '0.4', 'flow': None, 'type': ''}
+    assert extract_nozzle(_nozzle_state([{'id': 0, 'diameter': 0.4, 'type': None}]))['type'] == ''
+
+
+def test_merge_incremental_nozzle_reports(reports):
+    """Der Drucker meldet nur das geänderte Feld – Durchmesser und Typ werden je Düse (id) zusammengeführt."""
+    state = copy.deepcopy(reports['MOCK-P2S'])
+    merge_report(state, {'print': {'device': {'nozzle': {'info': [{'id': 0, 'type': 'HH01'}]}}}})
+    assert extract_nozzle(state) == {'diameter': '0.4', 'flow': 'high_flow', 'type': 'HH01'}
+    merge_report(state, {'print': {'device': {'nozzle': {'info': [{'id': 0, 'diameter': 0.6}]}}}})
+    assert extract_nozzle(state) == {'diameter': '0.6', 'flow': 'high_flow', 'type': 'HH01'}
+    merge_report(state, {'print': {'mc_percent': 70}})
+    assert extract_nozzle(state)['diameter'] == '0.6'
 
 
 def test_merge_without_tray_exist_bits_uses_metadata():
@@ -500,3 +562,110 @@ def test_print_start_keeps_manual_ams_assignment(plan_db, flask_app):
     PlanQueueEntry.query.delete()
     PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
     db.session.commit()
+
+
+def _printer_state():
+    from models import WorkerState, db
+    st = db.session.get(WorkerState, 1)
+    db.session.refresh(st)
+    return dict(st.printer_state or {})
+
+
+def test_service_stores_nozzle_and_stamp(plan_db, flask_app):
+    """Eingebaute Düse landet in printer_state['nozzle']; der Stempel ändert sich nur bei einer anderen Düse."""
+    from utils.bambu_mqtt import MqttService
+    svc = MqttService(flask_app, write_interval=3600)       # nichts wird nur wegen des Intervalls geschrieben
+    svc.handle_report({'print': {'gcode_state': 'IDLE', 'nozzle_diameter': '0.4', 'nozzle_type': 'HS01',
+                                 'device': {'nozzle': {'exist': 1, 'info': [{'id': 0, 'diameter': 0.4, 'type': 'HS01'}]}}}})
+    ps = _printer_state()
+    assert ps['nozzle'] == {'diameter': '0.4', 'flow': 'standard', 'type': 'HS01'}
+    stamp = ps['nozzle_stamp']
+    assert stamp
+
+    # gleiche Düse, anderer Fortschritt → kein neuer Stempel (und wegen des Intervalls gar kein Schreiben)
+    svc.handle_report({'print': {'mc_percent': 5}})
+    assert _printer_state()['nozzle_stamp'] == stamp
+
+    # andere Düse eingebaut → sofort geschrieben, trotz Intervall
+    svc.handle_report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'type': 'HH01'}]}}, 'nozzle_type': 'HH01'}})
+    ps = _printer_state()
+    assert ps['nozzle'] == {'diameter': '0.4', 'flow': 'high_flow', 'type': 'HH01'}
+    stamp2 = ps['nozzle_stamp']
+    assert stamp2 != stamp
+
+    # Düse gerade draußen (kein brauchbarer Durchmesser) → letzter Wert bleibt, auch beim nächsten Schreiben
+    svc.handle_report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'diameter': 0}]}}, 'nozzle_diameter': ''}})
+    svc.write_interval = 0
+    svc.handle_report({'print': {'mc_percent': 6}})
+    ps = _printer_state()
+    assert ps['nozzle'] == {'diameter': '0.4', 'flow': 'high_flow', 'type': 'HH01'} and ps['nozzle_stamp'] == stamp2
+
+    # wieder eingesetzt, jetzt 0.6 Standard
+    svc.handle_report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'diameter': 0.6, 'type': 'HS01'}]}}}})
+    ps = _printer_state()
+    assert ps['nozzle'] == {'diameter': '0.6', 'flow': 'standard', 'type': 'HS01'} and ps['nozzle_stamp'] != stamp2
+    stamp3 = ps['nozzle_stamp']
+
+    # Neustart des Workers mit derselben Düse → Stempel bleibt (sonst lüden alle Planer-Seiten neu)
+    svc2 = MqttService(flask_app)
+    svc2.handle_report({'print': {'gcode_state': 'IDLE', 'nozzle_diameter': '0.6', 'nozzle_type': 'HS01'}})
+    ps = _printer_state()
+    assert ps['nozzle']['diameter'] == '0.6' and ps['nozzle_stamp'] == stamp3
+
+
+def test_service_without_nozzle_report_writes_no_nozzle(plan_db, flask_app):
+    from utils.bambu_mqtt import MqttService
+    svc = MqttService(flask_app)
+    svc.handle_report({'print': {'gcode_state': 'IDLE', 'mc_percent': 0}})
+    ps = _printer_state()
+    assert 'nozzle' not in ps and 'nozzle_stamp' not in ps
+
+
+def test_nozzle_in_plan_header_and_page_stamp(plan_db, flask_app, client):
+    """Eingebaute Düse steht im Kopf der Druckplanung (nur bei bestehender Verbindung); ein Düsenwechsel
+    ändert den Fingerabdruck der Seiten, damit sie neu laden."""
+    from models import Settings, User, db
+    from utils.bambu_mqtt import MqttService
+    from utils.worker import get_state
+    from werkzeug.security import generate_password_hash
+    if not User.query.filter_by(username='mqtt').first():
+        db.session.add(User(username='mqtt', password_hash=generate_password_hash('pw123456'), is_admin=True))
+        db.session.commit()
+    client.post('/login', data={'username': 'mqtt', 'password': 'pw123456'})
+    s = Settings.query.first()
+    st = get_state()
+    before = (s.mqtt_enabled, st.mqtt_status)
+
+    def report(payload):
+        # Der Dienst schreibt in einer eigenen DB-Session (wie im Worker-Prozess) → hier neu laden
+        svc.handle_report(payload)
+        db.session.expire_all()
+    try:
+        s.mqtt_enabled, st.mqtt_status = True, 'verbunden'
+        db.session.commit()
+        html = client.get('/plan/planner').get_data(as_text=True)
+        assert 'data-printer-nozzle' not in html                      # Drucker hat noch nichts gemeldet
+        svc = MqttService(flask_app)
+        report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'diameter': 0.4, 'type': 'HH01'}]}}}})
+        stamp = client.get('/api/plan/status').get_json()['stamp']
+        for url in ('/plan', '/plan/planner'):
+            html = client.get(url).get_data(as_text=True)
+            assert 'data-printer-nozzle><i class="bi bi-funnel"></i> Düse 0.4 HF</span>' in html, url
+        report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'type': 'HS01'}]}}}})
+        assert client.get('/api/plan/status').get_json()['stamp'] != stamp
+        assert 'Düse 0.4 Standard</span>' in client.get('/plan/planner').get_data(as_text=True)
+        # ältere Drucker ohne Flussart: nur der Durchmesser, mit Hinweis im Tooltip
+        report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'type': 'HX01'}]}}}})
+        html = client.get('/plan/planner').get_data(as_text=True)
+        assert 'Düse 0.4</span>' in html and 'Flussart nicht gemeldet' in html
+        # Verbindung weg → keine (möglicherweise veraltete) Düse im Kopf
+        st = get_state()
+        st.mqtt_status = 'getrennt'
+        db.session.commit()
+        assert 'data-printer-nozzle' not in client.get('/plan/planner').get_data(as_text=True)
+    finally:
+        s = Settings.query.first()
+        st = get_state()
+        s.mqtt_enabled, st.mqtt_status = before
+        st.printer_state = {}
+        db.session.commit()

@@ -10,6 +10,7 @@ from models import (PLAN_PRIORITIES, Calculation, PlanAmsSlot, PlanFile, PlanPla
 from utils import plan_store as store
 from utils import plan_view as view
 from utils.colors import color_name, norm_hex
+from utils.nozzle import as_key as nozzle_as_key, nozzle_label
 from utils.plan_match import color_cost, material_key, suggestion_key, suggestions_for
 from utils.spoolman import get_spools_cached, needs_empty_reel, reel_summary
 
@@ -150,6 +151,14 @@ def nozzle_info(nozzles):
     title = ('Geslicet für Düse ' if count == 1 else f'Geslicet für {count} Düsen: ') + ', '.join(tips)
     return {'label': ' / '.join(labels), 'title': title,
             'high_flow': any(flow == 'high_flow' for _, flow in unique)}
+
+
+@bp.app_template_filter('nozzle_label')
+def nozzle_label_filter(nozzle, long=False):
+    """Eine Düse als Text, z. B. die eingebaute laut Drucker ({'diameter', 'flow'}): '0.4 HF' bzw. mit
+    long '0.4 Standard'. Ohne brauchbaren Durchmesser ''."""
+    key = nozzle_as_key(nozzle)
+    return nozzle_label(key, long=long) if key else ''
 
 
 # ── Seiten ───────────────────────────────────────────────────────────────
@@ -874,7 +883,7 @@ def _plan_stamp(ws):
     ps = ws.printer_state or {}
     return '|'.join(str(x) for x in [
         q.updated_at, last_event.id if last_event else 0,
-        (ps.get('ams_slots_stamp') or ''), (ps.get('job') or {}).get('gcode_state'),
+        (ps.get('ams_slots_stamp') or ''), (ps.get('nozzle_stamp') or ''), (ps.get('job') or {}).get('gcode_state'),
         ws.mqtt_status == 'verbunden',
         db.session.query(db.func.max(PlanPlate.status_changed_at)).scalar(),
         db.session.query(db.func.max(PlanAmsSlot.updated_at)).scalar(),
