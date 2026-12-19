@@ -237,6 +237,41 @@ def test_m017_nozzle_column_and_reparse_on_printer(tmp_path):
     assert plate == ('gedruckt', 1, None)
 
 
+def test_m018_nozzle_change_settings_get_defaults(tmp_path):
+    """Neue Einstellungen für den Düsenwechsel: bestehende Zeile bekommt die Standardwerte, der Rest bleibt."""
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute('DELETE FROM schema_version WHERE version >= 18')
+    conn.execute('ALTER TABLE settings DROP COLUMN plan_nozzle_change_minutes')   # Schema wie vor Migration 18
+    conn.execute('ALTER TABLE settings DROP COLUMN plan_nozzle_change_weight')
+    conn.execute('DELETE FROM settings')
+    conn.execute("INSERT INTO settings (id, spoolman_url, plan_change_minutes, plan_mode) "
+                 "VALUES (1, 'http://spoolman.test', 7.0, 'nacht')")
+    conn.commit()
+    conn.close()
+    res = _run_init(str(instance), db_path)
+    assert res['from'] == 17 and res['to'] >= 18
+    conn = sqlite3.connect(db_path)
+    row = conn.execute('SELECT plan_nozzle_change_minutes, plan_nozzle_change_weight, plan_change_minutes, plan_mode, '
+                       'spoolman_url FROM settings WHERE id = 1').fetchone()
+    conn.close()
+    assert row == (10.0, 3.0, 7.0, 'nacht', 'http://spoolman.test')
+    # Ein zweiter Start ändert nichts mehr (auch nicht an schon gesetzten Werten)
+    conn = sqlite3.connect(db_path)
+    conn.execute('UPDATE settings SET plan_nozzle_change_minutes = 4, plan_nozzle_change_weight = 0 WHERE id = 1')
+    conn.commit()
+    conn.close()
+    res = _run_init(str(instance), db_path)
+    assert res['from'] == res['to']
+    conn = sqlite3.connect(db_path)
+    row = conn.execute('SELECT plan_nozzle_change_minutes, plan_nozzle_change_weight FROM settings WHERE id = 1').fetchone()
+    conn.close()
+    assert row == (4.0, 0.0)
+
+
 def test_backup_rotation_keeps_last_10(tmp_path):
     from utils.migrations import backup_sqlite
     db_path = str(tmp_path / 'x.db')
