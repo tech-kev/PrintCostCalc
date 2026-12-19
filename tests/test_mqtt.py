@@ -461,6 +461,34 @@ def test_print_start_assigns_ams_slots_from_planned_step(plan_db, flask_app):
     db.session.commit()
 
 
+def test_print_start_skips_slot_with_other_color(plan_db, flask_app):
+    """Geplant war Spule 7 (Weiß) in Slot 1, der Drucker meldet dort aber Schwarz (Wechsel ausgelassen):
+    keine Zuordnung nur wegen gleichen Materials; der echte Stand landet als ams_start im Schritt."""
+    from models import PlanAmsSlot, PlanQueueEntry, WorkerState, db
+    from utils.bambu_mqtt import MqttService
+    from utils.plan_store import queue_add
+    p2 = plan_db.plates[1]
+    queue_add([p2.id])
+    e = PlanQueueEntry.query.filter_by(plate_id=p2.id).first()
+    e.snapshot = {'ams_after': ['spool:7', None, None, None]}
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()
+    svc = MqttService(flask_app)
+    svc.handle_report({'print': {'gcode_state': 'RUNNING', 'subtask_name': '11+5+1_fuchs',
+                                 'gcode_file': '/data/Metadata/plate_2.gcode', 'mc_percent': 1, 'mc_remaining_time': 10,
+                                 'ams': {'tray_exist_bits': '1', 'ams': [{'id': '0', 'tray': [
+                                     {'id': '0', 'tray_type': 'PLA', 'tray_color': '1A1A1AFF', 'tray_info_idx': 'GFA00'}]}]}}})
+    db.session.refresh(p2)
+    db.session.refresh(e)
+    assert p2.status == 'druckt'
+    assert PlanAmsSlot.query.filter_by(slot=0).first().mqtt_spool_id is None
+    assert e.snapshot['ams_start'] == ['unknown:0', None, None, None]
+    db.session.get(WorkerState, 1).printer_state = {}
+    p2.status = 'offen'
+    PlanQueueEntry.query.delete()
+    db.session.commit()
+
+
 def test_print_start_keeps_manual_ams_assignment(plan_db, flask_app):
     """Slot von Hand Spule 8 zugeordnet, der gemerkte Schritt sagt Spule 7 (gleiches Material): beim Druckstart
     bleibt 8 – die Zuordnung ist fest, bis der Drucker den Slot leer oder anders meldet."""

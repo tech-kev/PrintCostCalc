@@ -352,7 +352,9 @@ def plate_update(pid):
             store.set_plate_status(other, 'gedruckt')
     store.set_plate_status(p, status, all_copies=bool(d.get('all_copies', status == 'gedruckt')))
     if status == 'druckt' and d.get('ams_after') is not None:
-        _ams_apply_keys(d.get('ams_after'))
+        actual = _ams_apply_keys(d.get('ams_after'))
+        if actual is not None:
+            store.record_ams_start(p, actual)
     store.get_queue().updated_at = store.utcnow()
     db.session.commit()
     return jsonify({'status': 'ok'})
@@ -556,7 +558,8 @@ def replacement_set():
 def _ams_apply_keys(keys):
     """AMS-Belegung nach einem Schritt (Ressourcen-Schlüssel) als manuellen Stand übernehmen.
     Mit MQTT meldet der Drucker die Belegung selbst – dann werden nur die Spulen den Slots zugeordnet,
-    sofern das Material passt (der Nutzer hat ja nach Plan gewechselt)."""
+    sofern Material und Farbe passen (der Nutzer hat ja nach Plan gewechselt). Gibt dann die tatsächliche
+    Belegung zurück, sonst None."""
     s = store.settings()
     ws = _worker_state()
     spools, _ = _spools()
@@ -564,7 +567,7 @@ def _ams_apply_keys(keys):
     mqtt = (ws.printer_state or {}).get('ams_slots')
     if s.plan_ams_source != 'manuell' and mqtt:
         store.assign_trays_from_keys(keys, mqtt, by_id)
-        return
+        return store.mqtt_ams_keys(mqtt)
     slots = store.ams_manual_slots()
     for i, key in enumerate((keys or [])[:4]):
         slot = slots[i]
@@ -587,6 +590,7 @@ def _ams_apply_keys(keys):
             slot.material, slot.color = mat, '' if col == '------' else col
         slot.updated_at = store.utcnow()
     s.plan_ams_source = 'manuell'
+    return None
 
 
 
