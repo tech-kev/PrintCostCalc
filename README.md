@@ -215,6 +215,7 @@ Ein eigenständiges Modul (Navigation → **Druckplanung**) für vorab geslicte 
 
 **Ordneransicht**
 - Neue Dateien aus dem FTP-Sync erscheinen automatisch unter „Unsortiert“ – pro Datei mit allen geslicten Plates (Vorschaubild, Zeit, Gramm, Filamente mit Farbpunkt und Ort-Nummer).
+- Jede Plate zeigt die Düse, für die sie geslicet wurde: „0.4“ (Standard) bzw. „0.4 HF“ (High Flow), aus `slice_info.config` der 3MF. Steht in der Datei keine Angabe (ältere Slicer), fehlt das Badge; nur der Durchmesser ohne Flussart wird ohne „HF“ gezeigt. Reine Anzeige, keine Prüfung gegen die eingebaute Düse.
 - Projekte (Ordner) mit Priorität (normal/hoch/dringend), Fortschrittsbalken, Restzeit, Rest-Gramm und Status (offen / in Arbeit / fertig).
 - Dateien per Drag & Drop (Desktop) oder über das Kartenmenü (Handy) verschieben; Priorität pro Datei überschreibt die des Projekts.
 - Suche und Filter mit Anzahl: offen, gedruckt, alle, unsicher zugeordnet, nicht mehr auf dem Drucker, ausgeblendet. Gedruckte Dateien bleiben sichtbar (Filter „Gedruckt“), es gibt kein automatisches Archiv. Dateien, die nie gedruckt werden sollen (z. B. Kalibrierungen), lassen sich **ausblenden**. „Unsortiert“ zeigt nur offene Dateien und deren Restzeit; fertige Projekte stehen eingeklappt unter der Projektliste. Dateien, die vom Drucker verschwinden, bleiben im Tool und bekommen einen Hinweis.

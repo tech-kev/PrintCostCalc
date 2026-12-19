@@ -204,12 +204,79 @@ def _norm_color(value):
     return v if re.fullmatch(r'[0-9A-F]{6}', v) else ''
 
 
+_NOZZLE_FLOW_TEXT = {'standard': 'standard', 'high flow': 'high_flow', 'highflow': 'high_flow',
+                     'high_flow': 'high_flow'}
+_NOZZLE_FLOW_CODE = {'0': 'standard', '1': 'high_flow'}   # Metadatum nozzle_volume_type
+
+
+def _nozzle_diameter(value):
+    """'0.40' → '0.4'; unbrauchbare Werte → None."""
+    try:
+        d = round(float(str(value).strip()), 2)
+    except (TypeError, ValueError):
+        return None
+    if not 0 < d < 5:
+        return None
+    return f'{d:g}'
+
+
+def _nozzle_flow_text(value):
+    """volume_type="Standard"/"High Flow" → 'standard'/'high_flow'; Unbekanntes → None."""
+    return _NOZZLE_FLOW_TEXT.get(' '.join((value or '').lower().replace('-', ' ').split()))
+
+
+def _split_list(value):
+    return [v for v in re.split(r'[,;\s]+', value or '') if v]
+
+
+def _plate_nozzles(plate, meta):
+    """Düse(n), für die eine Plate geslicet wurde: [{'diameter': '0.4', 'flow': 'standard'|'high_flow'|None}].
+
+    Reihenfolge der Quellen (Bambu Studio 2.x schreibt alle, ältere Slicer nur einen Teil):
+      1. <nozzle nozzle_diameter="0.4" volume_type="High Flow"/> je Düse der Plate
+      2. Metadaten nozzle_diameters="0.4[,0.4]" und nozzle_volume_type="0|1[,…]"
+      3. Attribute nozzle_diameter/volume_type an den <filament>-Einträgen
+    Fehlt die Flussart, bleibt sie None (nicht raten); ohne Durchmesser gibt es keinen Eintrag.
+    """
+    codes = [_NOZZLE_FLOW_CODE.get(c) for c in _split_list(meta.get('nozzle_volume_type'))]
+
+    def meta_flow(pos):
+        if len(codes) == 1:
+            return codes[0]
+        return codes[pos] if pos < len(codes) else None
+
+    out = []
+    for pos, el in enumerate(plate.findall('nozzle')):
+        d = _nozzle_diameter(el.get('nozzle_diameter'))
+        if d is None:
+            continue
+        flow = _nozzle_flow_text(el.get('volume_type')) if el.get('volume_type') else meta_flow(pos)
+        out.append({'diameter': d, 'flow': flow})
+    if out:
+        return out
+    for pos, value in enumerate(_split_list(meta.get('nozzle_diameters'))):
+        d = _nozzle_diameter(value)
+        if d is not None:
+            out.append({'diameter': d, 'flow': meta_flow(pos)})
+    if out:
+        return out
+    for fil in plate.findall('filament'):
+        d = _nozzle_diameter(fil.get('nozzle_diameter'))
+        if d is None:
+            continue
+        entry = {'diameter': d, 'flow': _nozzle_flow_text(fil.get('volume_type'))}
+        if entry not in out:
+            out.append(entry)
+    return out
+
+
 def extract_plates(zf):
     """Plates aus Metadata/slice_info.config (Bambu Studio / OrcaSlicer).
 
     Pro tatsächlich geslicter Plate (prediction > 0):
       index, print_seconds, weight_g, preview_image (Metadata/plate_<index>.png, base64),
-      filaments: [{slicer_id, material, color, used_g, used_m, tray_info_idx}]
+      filaments: [{slicer_id, material, color, used_g, used_m, tray_info_idx}],
+      nozzles: [{diameter, flow}] (siehe _plate_nozzles)
 
     Der Verbrauch kommt ausschließlich aus slice_info.config – die Filamentliste aus
     project_settings gilt fürs ganze Projekt, nicht pro Plate.
@@ -265,6 +332,7 @@ def extract_plates(zf):
             'print_seconds': prediction,
             'weight_g': round(weight, 2),
             'filaments': filaments,
+            'nozzles': _plate_nozzles(plate, meta),
             'preview_image': preview,
         })
     plates.sort(key=lambda p: p['index'])

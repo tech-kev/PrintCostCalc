@@ -244,6 +244,13 @@ def _m016_sync_status(conn):
     add_column_if_missing(conn, 'worker_state', 'next_sync_at', 'DATETIME')
 
 
+def _m017_duese_je_plate(conn):
+    add_column_if_missing(conn, 'plan_plate', 'nozzles', 'JSON')
+    # Düse aus den 3MF nachladen: Dateien auf dem Drucker einmal neu einlesen
+    # (Status, Anzahl und Spulen-Zuordnungen bleiben dabei erhalten)
+    conn.execute(text('UPDATE plan_file SET needs_reparse = :t, parse_attempts = 0 WHERE on_printer = :t'), {'t': True})
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -261,6 +268,7 @@ MIGRATIONS = [
     (14, 'Druckplanung: Puffer für festgelegte Nachfüllspulen', _m014_nachfuell_puffer),
     (15, 'Druckplanung: „Bin da“ als kurzes Anwesenheitsfenster', _m015_bin_da_fenster),
     (16, 'FTP-Sync: Fehlschläge und nächster Versuch für die Anzeige', _m016_sync_status),
+    (17, 'Druckplanung: Düse (Durchmesser, Flussart) je Plate', _m017_duese_je_plate),
 ]
 
 

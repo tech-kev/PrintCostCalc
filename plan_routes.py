@@ -122,6 +122,36 @@ def _dname(filename):
     return store.display_name(filename)
 
 
+NOZZLE_FLOW_LABELS = {'standard': ('', 'Standard'), 'high_flow': ('HF', 'High Flow')}
+
+
+@bp.app_template_filter('nozzle_info')
+def nozzle_info(nozzles):
+    """Düsen einer Plate für das Badge: {'label': '0.4 HF', 'title': …, 'high_flow': bool} oder None.
+
+    Gleiche Düsen (z. B. H2D mit zwei 0.4-Standard-Düsen) werden zusammengefasst,
+    unterschiedliche nebeneinander gezeigt: '0.4 / 0.6 HF'.
+    """
+    unique = []
+    for n in nozzles or []:
+        if not isinstance(n, dict) or not n.get('diameter'):
+            continue
+        key = (str(n['diameter']), n.get('flow'))
+        if key not in unique:
+            unique.append(key)
+    if not unique:
+        return None
+    labels, tips = [], []
+    for diameter, flow in unique:
+        short, long_ = NOZZLE_FLOW_LABELS.get(flow, ('', 'Flussart nicht angegeben'))
+        labels.append(f'{diameter} {short}'.strip())
+        tips.append(f'{diameter} mm {long_}')
+    count = len([n for n in nozzles if isinstance(n, dict) and n.get('diameter')])
+    title = ('Geslicet für Düse ' if count == 1 else f'Geslicet für {count} Düsen: ') + ', '.join(tips)
+    return {'label': ' / '.join(labels), 'title': title,
+            'high_flow': any(flow == 'high_flow' for _, flow in unique)}
+
+
 # ── Seiten ───────────────────────────────────────────────────────────────
 
 @bp.route('/plan')

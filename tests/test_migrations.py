@@ -209,6 +209,34 @@ def test_m007_backup_spools_become_central_refills(tmp_path):
     assert data == {'5': 7, '25': 29} and left == 0, 'bestehende Festlegung bleibt'
 
 
+def test_m017_nozzle_column_and_reparse_on_printer(tmp_path):
+    """Neue Spalte plan_plate.nozzles; Dateien auf dem Drucker werden neu eingelesen, Plates bleiben."""
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute('DELETE FROM schema_version WHERE version >= 17')
+    conn.execute('ALTER TABLE plan_plate DROP COLUMN nozzles')   # Schema wie vor Migration 17
+    conn.execute("INSERT INTO printer_file (id, filename) VALUES (1, '/da.gcode.3mf'), (2, '/weg.gcode.3mf')")
+    conn.execute('INSERT INTO plan_file (id, printer_file_id, archived, on_printer, needs_reparse, parse_attempts, '
+                 'sort_order) VALUES (1, 1, 0, 1, 0, 3, 0), (2, 2, 0, 0, 0, 3, 0)')
+    conn.execute("INSERT INTO plan_plate (id, file_id, plate_index, print_seconds, weight_g, status, printed_count) "
+                 "VALUES (1, 1, 1, 60, 1, 'gedruckt', 1)")
+    conn.commit()
+    conn.close()
+    res = _run_init(str(instance), db_path)
+    assert res['from'] == 16 and res['to'] >= 17
+    conn = sqlite3.connect(db_path)
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(plan_plate)')}
+    files = conn.execute('SELECT id, needs_reparse, parse_attempts FROM plan_file ORDER BY id').fetchall()
+    plate = conn.execute('SELECT status, printed_count, nozzles FROM plan_plate WHERE id = 1').fetchone()
+    conn.close()
+    assert 'nozzles' in cols
+    assert files == [(1, 1, 0), (2, 0, 3)], 'nur Dateien auf dem Drucker neu einlesen'
+    assert plate == ('gedruckt', 1, None)
+
+
 def test_backup_rotation_keeps_last_10(tmp_path):
     from utils.migrations import backup_sqlite
     db_path = str(tmp_path / 'x.db')

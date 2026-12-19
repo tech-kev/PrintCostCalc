@@ -256,6 +256,9 @@ class PlanPlate(db.Model):
     quantity = db.Column(db.Integer, default=1, server_default='1', nullable=False)        # so oft drucken
     printed_count = db.Column(db.Integer, default=0, server_default='0', nullable=False)   # davon gut gedruckt
     scrap_count = db.Column(db.Integer, default=0, server_default='0', nullable=False)     # Ausschuss (Info)
+    # Düse(n), für die geslicet wurde: [{'diameter': '0.4', 'flow': 'standard'|'high_flow'|None}]
+    # (leer = Datei enthält keine Angabe; nur zur Anzeige, der Planer nutzt das nicht)
+    nozzles = db.Column(db.JSON, nullable=True)
 
     filaments = db.relationship('PlanPlateFilament', backref='plate', lazy=True,
                                 cascade='all, delete-orphan', order_by='PlanPlateFilament.slicer_filament_id')

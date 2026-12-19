@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button, stand_hint with context %}
+{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button, stand_hint, nozzle_badge with context %}
 {% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint, present_button with context %}
 {% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1" data-plan-stamp="{{ plan_stamp }}"{% endblock %}
@@ -49,6 +49,7 @@
                         {% if p.started_at %}gestartet {{ to_local(p.started_at)|wtag }} · {% endif %}fertig ca. <span data-live="finish_wtag">{{ d.now|wtag }}</span>{% if snap.duration_s %} · {{ snap.duration_s|dauer }}{% endif %}</div>
                     <div class="d-flex flex-wrap gap-1 mt-1">
                         {{ project_badge(p.file.project) }}
+                        {{ nozzle_badge(p) }}
                         {% for name in snap.through or [] %}<span class="badge text-bg-dark"><i class="bi {{ 'bi-moon-stars' if 'acht' in name else 'bi-briefcase' }}"></i> {{ name }}</span>{% endfor %}
                     </div>
                 </div>
@@ -194,6 +195,7 @@
                     </div>
                     <div class="d-flex flex-wrap gap-1 mt-1">
                         {{ project_badge(st.item.meta.project) }}
+                        {{ nozzle_badge(p) }}
                         {{ prio_badge(st.item.priority) }}
                         {% if st.pinned %}<span class="badge text-bg-primary"><i class="bi bi-pin-angle-fill"></i> fixiert</span>{% endif %}
                         {% for name in st.through %}<span class="badge text-bg-dark"><i class="bi {{ 'bi-moon-stars' if 'acht' in name else 'bi-briefcase' }}"></i> {{ name }}</span>{% endfor %}

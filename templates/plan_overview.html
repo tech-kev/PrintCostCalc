@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, plate_status_badge, prio_badge, plate_img, plate_edit_button, copies_badge with context %}
+{% from "_plan_macros.html" import color_dot, filament_chip, status_badge, plate_status_badge, prio_badge, plate_img, plate_edit_button, copies_badge, nozzle_badge with context %}
 {% block title %}Druckplanung — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1" data-plan-stamp="{{ plan_stamp }}"{% endblock %}
 {% block content %}
@@ -191,6 +191,7 @@
                             <div class="flex-grow-1 min-w-0">
                                 <div class="d-flex flex-wrap justify-content-between align-items-center gap-1">
                                     <span class="small fw-medium d-flex align-items-center gap-1">{% if pf.plates|length > 1 %}Plate {{ plate.plate_index }}{% endif %}
+                                        {{ nozzle_badge(plate) }}
                                         {{ copies_badge(plate) }}
                                         {{ plate_edit_button(plate, name ~ (' – Plate ' ~ plate.plate_index if pf.plates|length > 1 else '')) }}</span>
                                     <div class="dropdown ms-auto">
