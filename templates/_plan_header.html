@@ -15,6 +15,7 @@
     </div>
 </div>
 <div id="planMessages"></div>
+{% include '_sync_status.html' %}
 {% if spool_err %}
 <div class="alert alert-warning py-2 small"><i class="bi bi-cloud-slash"></i> {{ spool_err }}</div>
 {% endif %}

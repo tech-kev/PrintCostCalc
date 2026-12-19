@@ -238,6 +238,12 @@ def _m015_bin_da_fenster(conn):
     add_column_if_missing(conn, 'settings', 'plan_present', "JSON DEFAULT '{}'")
 
 
+def _m016_sync_status(conn):
+    add_column_if_missing(conn, 'worker_state', 'sync_failures', 'INTEGER DEFAULT 0')
+    add_column_if_missing(conn, 'worker_state', 'sync_error', "TEXT DEFAULT ''")
+    add_column_if_missing(conn, 'worker_state', 'next_sync_at', 'DATETIME')
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -254,6 +260,7 @@ MIGRATIONS = [
     (13, 'Druckplanung: Plan beim Spulenwechsel einfrieren', _m013_plan_einfrieren),
     (14, 'Druckplanung: Puffer für festgelegte Nachfüllspulen', _m014_nachfuell_puffer),
     (15, 'Druckplanung: „Bin da“ als kurzes Anwesenheitsfenster', _m015_bin_da_fenster),
+    (16, 'FTP-Sync: Fehlschläge und nächster Versuch für die Anzeige', _m016_sync_status),
 ]
 
 

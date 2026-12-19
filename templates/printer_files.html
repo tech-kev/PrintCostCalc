@@ -9,6 +9,7 @@
 </div>
 
 <div id="syncResult" class="mb-3"></div>
+{% include '_sync_status.html' %}
 
 {% if files %}
 <div class="mb-3">
@@ -98,23 +99,21 @@ document.getElementById('syncBtn').addEventListener('click', function() {
     var result = document.getElementById('syncResult');
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Synchronisiere...';
-    fetch('/api/ftp/sync', { method: 'POST' })
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-            if (data.status === 'ok') {
-                result.innerHTML = '<div class="alert alert-success alert-dismissible fade show">' +
-                    'Sync gestartet. Seite in ein paar Sekunden neu laden.' +
-                    '<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>';
-                setTimeout(function() { location.reload(); }, 5000);
-            } else {
-                var box = document.createElement('div');
-                box.className = 'alert alert-danger';
-                box.textContent = data.message || data.error || 'Fehler';
-                result.replaceChildren(box);
-            }
+    function show(cls, text) {
+        var box = document.createElement('div');
+        box.className = 'alert alert-' + cls;
+        box.textContent = text;
+        result.replaceChildren(box);
+    }
+    pccSync()
+        .then(function(res) {
+            var cls = { ok: 'success', error: 'danger', pending: 'info', 'no-worker': 'warning' }[res.state];
+            show(cls, res.state === 'ok' ? 'Sync fertig: ' + res.message + '.' : res.message);
+            // Neue Dateien und den Hinweis oben auffrischen
+            if (res.state === 'ok') setTimeout(function() { location.reload(); }, 2500);
         })
-        .catch(function() {
-            result.innerHTML = '<div class="alert alert-danger">Sync fehlgeschlagen.</div>';
+        .catch(function(e) {
+            show('danger', e.message || 'Sync fehlgeschlagen.');
         })
         .finally(function() {
             btn.disabled = false;

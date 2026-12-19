@@ -1,0 +1,11 @@
+{# Hinweis, solange der FTP-Sync (Dateien vom Drucker holen) fehlschlägt. Erwartet: settings, ws, to_local #}
+{% if ws and ws.sync_failures and settings.ftp_host and settings.ftp_access_code %}
+<div class="alert alert-warning py-2 small" data-sync-status>
+    <i class="bi bi-exclamation-triangle"></i>
+    <strong>Dateien vom Drucker holen schlägt fehl{% if ws.sync_failures > 1 %} ({{ ws.sync_failures }}× in Folge){% endif %}:</strong>
+    {{ ws.sync_error or 'unbekannter Fehler' }}
+    {% if ws.last_sync_at %}· zuletzt {{ to_local(ws.last_sync_at).strftime('%H:%M') }} Uhr{% endif %}
+    {% if settings.ftp_sync_enabled and ws.next_sync_at %}· nächster automatischer Versuch {{ to_local(ws.next_sync_at).strftime('%H:%M') }} Uhr{% endif %}
+    <div class="text-body-secondary">Neue Dateien auf dem Drucker erscheinen erst nach einem erfolgreichen Sync.</div>
+</div>
+{% endif %}

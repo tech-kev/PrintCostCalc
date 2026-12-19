@@ -81,6 +81,26 @@ def request_sync(app=None):
     st = get_state()
     st.sync_requested_at = utcnow()
     db.session.commit()
+    return st.sync_requested_at
+
+
+def sync_status(since=None):
+    """Stand des FTP-Syncs für die Oberfläche.
+
+    `since`: Zeitpunkt der Anforderung (request_sync). `done` wird erst wahr, wenn ein Sync
+    nach diesem Zeitpunkt begonnen und abgeschlossen hat – ein bereits laufender zählt nicht.
+    """
+    st = get_state()
+    done = bool(since and st.sync_started_at and st.last_sync_at
+                and st.sync_started_at >= since and st.last_sync_at >= st.sync_started_at)
+    return {
+        'done': done,
+        'ok': not st.sync_failures,
+        'message': st.last_sync_result or '',
+        'error': st.sync_error or '',
+        'failures': st.sync_failures or 0,
+        'worker_alive': worker_alive(st),
+    }
 
 
 def worker_alive(st):
@@ -155,6 +175,7 @@ class BackgroundWorker:
                      process_name=self.process_name, started_at=now, heartbeat_at=now)
 
         next_sync = time.monotonic() + self.first_sync_delay
+        update_state(self.app, next_sync_at=now + timedelta(seconds=self.first_sync_delay))
         last_heartbeat = time.monotonic()
         last_seen_request = self._read_sync_request()
 
@@ -210,7 +231,10 @@ class BackgroundWorker:
             logger.warning("FTP-Sync: %d. Fehlschlag in Folge, nächster Versuch in %d min",
                            self.sync_failures, minutes)
             msg = f"Fehler: {error} (nächster Versuch in {minutes} min)"
-        update_state(self.app, last_sync_at=utcnow(), last_sync_result=msg[:500])
+        now = utcnow()
+        update_state(self.app, last_sync_at=now, last_sync_result=msg[:500],
+                     sync_failures=self.sync_failures, sync_error=(error or '')[:2000],
+                     next_sync_at=now + timedelta(seconds=self.next_sync_delay()))
         if error is not None:
             record_error(self.app, f'FTP-Sync: {error}')
 

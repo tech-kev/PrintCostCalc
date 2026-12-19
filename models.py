@@ -179,6 +179,10 @@ class WorkerState(db.Model):
     last_error_at = db.Column(db.DateTime, nullable=True)
     sync_requested_at = db.Column(db.DateTime, nullable=True)
     sync_started_at = db.Column(db.DateTime, nullable=True)
+    # Fehlschläge in Folge (0 = letzter Sync ok), Meldung des letzten Fehlschlags, nächster automatischer Sync
+    sync_failures = db.Column(db.Integer, default=0)
+    sync_error = db.Column(db.Text, default='')
+    next_sync_at = db.Column(db.DateTime, nullable=True)
     # MQTT (Druckerüberwachung)
     mqtt_status = db.Column(db.String(32), default='aus')
     mqtt_error = db.Column(db.Text, default='')
