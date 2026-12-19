@@ -322,6 +322,19 @@ class Problem:
             self._cost_cache[key] = c
         return c
 
+    def evaluate(self, full):
+        """Kosten, Einlagen und Ende (datetime) einer vollständigen Reihenfolge, mit Nachfüllspulen –
+        für Vergleiche in den Begründungen ("was wäre, wenn …")."""
+        kw = {}
+        if self.refill:
+            rf = refill_plan(full, self.items, self.resources, self.replacement_for, self.buffer_for,
+                             initial=self.initial)
+            kw = {'substitutions': rf['substitutions'] or None, 'retire': rf['retire'],
+                  'additions': rf['additions'] or None}
+        sim = self.simulate(full, record=True, **kw)
+        end = sim['timeline'][-1][1] if sim['timeline'] else self.now
+        return sim['cost'], sim['insertions'], end
+
     def can_change_now(self, old, new):
         """Lässt sich der Tausch old → new schon während des laufenden Drucks machen? Der Slot darf vom
         laufenden Druck nicht gebraucht werden, die neue Spule nicht schon drin liegen, und im Fenster muss
@@ -1274,6 +1287,54 @@ def _res_name(res_info, key):
     return f'{name} (Ort {loc})' if loc else name
 
 
+def _comeback_reason(problem, order, raw, res_info, a, pos, k, out, off, base_eval):
+    """Begründung, wenn eine Spule wieder ins AMS kommt, die in Schritt k rausmusste.
+
+    Rechnet die naheliegende Alternative durch: die Drucke mit dieser Spule vor Schritt k ziehen, sodass sie
+    drinbleiben kann. Der Vergleich (Wechsel, Fertigstellung) zeigt, warum der Plan es anders macht."""
+    res = a['res']
+    name = _res_name(res_info, res)
+    reuse = a['moved_from'] if a.get('moved_from') is not None else pos
+    need_at = out['moved_from'] if out.get('moved_from') is not None else k
+    text = (f'{name} kommt wieder rein für Schritt {reuse + 1 + off} – musste in Schritt {k + 1 + off} raus, '
+            f'weil {"dort" if need_at == k else f"für Schritt {need_at + 1 + off}"} alle Slots gebraucht wurden')
+    # Drucke mit dieser Spule ab dem Wiedereinlegen, bis sie das nächste Mal rausgeht
+    n = len(raw)
+    nxt_out = next((q for q in range(pos + 1, n)
+                    if any(b['type'] == 'out' and b['res'] == res for b in raw[q]['actions'])), n)
+    seg = [q for q in range(reuse, nxt_out) if res in raw[q]['need']]
+    if not seg:
+        return text
+    pinned = sorted(p for p in problem.pinned if k <= p <= seg[-1])
+    if pinned:               # fixierte Plates bleiben, wo sie sind – kein sinnvoller Vergleich
+        nums = ', '.join(str(p + 1 + off) for p in pinned)
+        return text + f' (Schritt {nums} ist fixiert)'
+    try:
+        if not base_eval:
+            base_eval.append(problem.evaluate(list(order)))
+        b_cost, b_ins, b_end = base_eval[0]
+        seg_set = set(seg)
+        alt = list(order[:k]) + [order[q] for q in seg] + [order[q] for q in range(k, n) if q not in seg_set]
+        cost, ins, end = problem.evaluate(alt)
+    except Exception:
+        return text
+    d_ins = ins - b_ins
+    ins_txt = (f'spart {-d_ins} Wechsel' if d_ins < 0 else
+               'spart keinen Wechsel' if d_ins == 0 else f'kostet {d_ins} Wechsel mehr')
+    dt = (end - b_end).total_seconds()
+    time_txt = ('wäre gleich schnell fertig' if abs(dt) < 900 else
+                f'wäre {fmt_duration(dt)} später fertig' if dt > 0 else f'wäre {fmt_duration(-dt)} früher fertig')
+    steps_txt = ('Schritt ' if len(seg) == 1 else 'Schritte ') + ', '.join(str(q + 1 + off) for q in seg)
+    text += f'. {steps_txt} stattdessen vor Schritt {k + 1 + off} zu drucken {ins_txt} und {time_txt}'
+    if cost - b_cost >= URGENT_VIOLATION / 2:
+        text += ', verstößt aber gegen die Priorität „dringend“ bzw. „am niedrigsten“'
+    elif cost < b_cost - problem.config.stability_margin:
+        text += ' – das wäre sogar besser, die Suche hat es nicht gefunden'
+    elif cost < b_cost:
+        text += ' – das wäre minimal besser; der Plan bleibt aber stabil, solange es keine klare Verbesserung gibt'
+    return text
+
+
 def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=None, joined=None,
               substitutions=None):
     replaced = replaced or {}
@@ -1318,6 +1379,13 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
     for a in now_actions:
         ams[a['slot']] = a['res'] if a['type'] == 'in' else None
     ext_loaded = []          # zuletzt eingelegte externe Spule(n)
+    # Wo welche Spule rausgeht – für "kommt wieder rein"-Begründungen
+    outs_by_res = {}
+    for st in raw:
+        for a in st['actions']:
+            if a['type'] == 'out' and a['res'] is not None:
+                outs_by_res.setdefault(a['res'], []).append((st['pos'], a))
+    base_eval = []           # Bewertung des Plans selbst, erst bei Bedarf berechnet
     for st in raw:
         pos, idx = st['pos'], st['idx']
         it = items[idx]
@@ -1390,6 +1458,13 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             elif a['res'] in replaced:
                 reasons.append(f'{_res_name(res_info, a["res"])} als Ersatz für '
                                f'{_res_name(res_info, replaced[a["res"]])}, die nicht mehr reicht')
+            else:
+                earlier = [(k, o) for k, o in outs_by_res.get(a['res'], ()) if k < pos]
+                if earlier:
+                    k, out = earlier[-1]
+                    why = _comeback_reason(problem, order, raw, res_info, a, pos, k, out, off, base_eval)
+                    a['why'] = why
+                    reasons.append(why)
         if pos == 0 and fill:
             reasons.append('Befüllung des AMS für die nächsten Schritte')
         if pos > 0:
