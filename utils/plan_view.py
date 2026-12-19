@@ -291,6 +291,9 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
         for t in trays:
             t['candidates'] = [] if t.get('empty') else tray_candidates(t, spools, unsure, prepared)
             t['label'] = '' if t.get('empty') else tray_label(t, spools)
+            # Zugeordnete Spule hat eine ganz andere Farbe als gemeldet → Zuordnung (oder Farbe am Drucker) prüfen
+            sp = spool_by_id.get(t['spool_id']) if t['spool_id'] else None
+            t['color_mismatch'] = bool(sp and store.tray_color_mismatch(t, sp, unsure))
     else:
         for s in store.ams_manual_slots():
             trays.append({'slot': s.slot, 'empty': s.state != 'belegt', 'material': s.material,
@@ -729,7 +732,9 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         e = next((x for x in entries if x.id in printing_entry_ids and x.plate_id == p.id), None)
         snap = (e.snapshot if e is not None else None) or plate_snapshot(p, spool_by_id, init_keys,
                                                                          store.replacement_overrides())
-        printing_steps.append({'plate': p, 'entry': e, 'snap': snap})
+        actions = action_status(snap.get('actions') or [], snap.get('ams_start') or init_keys)
+        printing_steps.append({'plate': p, 'entry': e, 'snap': snap, 'actions': actions,
+                               'missed': sum(1 for a in actions if a['done'] is False)})
 
     plan_spool_ids = [r.get('spool_id') for r in result['resources'].values() if r.get('spool_id')]
     reels = reel_summary(spools, plan_spool_ids)
@@ -787,6 +792,31 @@ def step_snapshot(st, resources):
         'res': {k: {x: (resources.get(k) or {}).get(x) for x in SNAPSHOT_RES_KEYS}
                 for k in keys if isinstance(k, str) and not k.startswith('unknown:')},
     }
+
+
+def action_status(actions, ams_keys):
+    """Geplante Wechsel des laufenden Drucks gegen die echte Belegung (beim Start, sonst jetzt) prüfen.
+    done: True = gemacht, False = ausgelassen, None = unklar (Slot belegt, aber keiner Spule zugeordnet)."""
+    keys = list(ams_keys or [])
+    loaded = {k for k in keys if k}
+    out = []
+    for a in actions:
+        res = a.get('res')
+        slot = a.get('slot')
+        here = keys[slot] if isinstance(slot, int) and 0 <= slot < len(keys) else None
+        here_unknown = isinstance(here, str) and here.startswith('unknown:')
+        if a.get('type') == 'out':
+            if isinstance(res, str) and res.startswith('unknown:'):
+                # Unbekannte Spule raus: steckt wieder etwas Unbekanntes drin, kann es auch eine andere sein
+                done = None if here_unknown else True
+            else:
+                done = res not in loaded
+        elif res in loaded:
+            done = True
+        else:
+            done = None if here_unknown else False
+        out.append(dict(a, done=done))
+    return out
 
 
 def plate_snapshot(plate, spool_by_id, ams_keys=(), overrides=None):

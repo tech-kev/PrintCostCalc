@@ -336,6 +336,17 @@
 .plan-ams-assign.is-unknown .plan-ams-label, .plan-ams-assign.is-guess .plan-ams-label {
     color: var(--bs-warning-text-emphasis);
 }
+.plan-ams-assign.is-mismatch .plan-dot {
+    outline: 2px solid var(--bs-warning);
+    outline-offset: 2px;
+}
+.plan-ams-assign.is-mismatch .plan-ams-label {
+    color: var(--bs-warning-text-emphasis);
+}
+.plan-action-missed .plan-action-text {
+    text-decoration: line-through;
+    color: var(--bs-secondary-color);
+}
 .plan-ams-label {
     font-size: 0.7rem;
     font-weight: 700;

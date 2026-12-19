@@ -640,6 +640,81 @@ def test_running_print_stays_step_one(setup_db, client):
     db.session.commit()
 
 
+def test_running_print_marks_skipped_ams_changes(setup_db, client):
+    """Plan sagt „Slot 4 rein Ort 11“, der Wechsel wurde aber ausgelassen (Slot 4 leer beim Start): Die Karte des
+    laufenden Drucks sagt „nicht gemacht“ statt „erledigt“ und zeigt mit MQTT kein „AMS laut Plan“ mehr."""
+    from models import PlanAmsSlot, PlanQueueEntry, db
+    from utils import plan_store as store
+    from utils.plan_store import assign_mqtt_slot, queue_add
+    black = _tray(0, 'PLA', '1A1A1A', 'PLA Basic')
+    _set_ams([black, _tray(1, empty=True), _tray(2, empty=True), _tray(3, empty=True)])
+    assign_mqtt_slot(0, 5, black)                   # Ort 5, schwarz
+    db.session.commit()
+    a = add_file('1_schwarz.gcode.3mf', [{'index': 1, 'prediction': 3600, 'weight': 9,
+                                          'filaments': [fil(1, '#1A1A1A', 9)]}])
+    login(client)
+    queue_add([a.plates[0].id])
+    client.get('/plan/jetzt')
+    e = PlanQueueEntry.query.filter_by(plate_id=a.plates[0].id).first()
+    planned = ['spool:5', None, None, 'spool:7']
+    e.snapshot = dict(e.snapshot, actions=[{'type': 'in', 'slot': 3, 'res': 'spool:7', 'now': False}],
+                      ams_after=planned)
+    db.session.commit()
+    assert client.patch(f'/api/plan/plates/{a.plates[0].id}',
+                        json={'status': 'druckt', 'ams_after': planned}).status_code == 200
+    db.session.refresh(e)
+    assert e.snapshot['ams_start'] == ['spool:5', None, None, None]
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    card = page[page.index('Druckt gerade'):page.index('AMS jetzt')]
+    assert '1 Wechsel nicht gemacht' in card and 'plan-action-missed' in card and '(erledigt)' not in card
+    assert 'AMS laut Plan' not in card
+    # Wechsel gemacht (Ort 11 steckt beim Start in Slot 4) → erledigt
+    e.snapshot = dict(e.snapshot, ams_start=planned)
+    db.session.commit()
+    card = client.get('/plan/jetzt').get_data(as_text=True)
+    card = card[card.index('Druckt gerade'):card.index('AMS jetzt')]
+    assert '(erledigt)' in card and 'nicht gemacht' not in card
+    store.set_plate_status(a.plates[0], 'offen')
+    PlanQueueEntry.query.delete()
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()
+    _set_ams([])
+
+
+def test_action_status_against_real_ams():
+    from utils.plan_view import action_status
+    acts = [{'type': 'in', 'slot': 3, 'res': 'spool:7'}, {'type': 'out', 'slot': 1, 'res': 'spool:9'},
+            {'type': 'in', 'slot': 2, 'res': 'spool:8'}]
+    got = [a['done'] for a in action_status(acts, ['spool:7', 'spool:9', 'unknown:2', None])]
+    # 7 steckt (anderer Slot reicht), 9 ist noch drin, Slot 3 belegt aber unbekannt → unklar
+    assert got == [True, False, None]
+    assert [a['done'] for a in action_status(acts, [None, None, None, None])] == [False, True, False]
+    out_unknown = [{'type': 'out', 'slot': 0, 'res': 'unknown:0'}]
+    assert action_status(out_unknown, ['unknown:0', None, None, None])[0]['done'] is None
+    assert action_status(out_unknown, ['spool:5', None, None, None])[0]['done'] is True
+
+
+def test_ams_now_flags_spool_with_other_color(setup_db, client):
+    """Slot meldet Schwarz, zugeordnet ist aber die weiße Spule (Ort 11) → in „AMS jetzt“ markiert."""
+    from models import PlanAmsSlot, db
+    from utils.plan_store import assign_mqtt_slot
+    black = _tray(0, 'PLA', '1A1A1A', 'PLA Basic')
+    _set_ams([black, _tray(1, empty=True), _tray(2, empty=True), _tray(3, empty=True)])
+    assign_mqtt_slot(0, 7, black)
+    db.session.commit()
+    login(client)
+    d = _build()
+    assert d['trays'][0]['color_mismatch'] and d['init_keys'][0] == 'spool:7'
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'is-mismatch' in page and 'Farbe passt nicht – Slot 1 prüfen' in page
+    assign_mqtt_slot(0, 5, black)                   # richtige Spule (schwarz)
+    db.session.commit()
+    assert not _build()['trays'][0]['color_mismatch']
+    PlanAmsSlot.query.update({'mqtt_spool_id': None, 'mqtt_fp': None})
+    db.session.commit()
+    _set_ams([])
+
+
 def test_ams_assign_suggests_prepared_spools_first(setup_db, client):
     """Zuordnungsdialog: vorbereitete Spulen oben (Name passend zuerst), dann alle anderen."""
     from utils import plan_view as view

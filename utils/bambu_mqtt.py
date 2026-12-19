@@ -371,6 +371,8 @@ def apply_event(event, job, spools=None, ams=None):
                  .order_by(PlanQueueEntry.skipped, PlanQueueEntry.position).first())
             if e is not None and (e.snapshot or {}).get('ams_after'):
                 store.assign_trays_from_keys(e.snapshot['ams_after'], ams, by_id)
+            # Was wirklich drin ist (z. B. geplanten Wechsel ausgelassen) – für "AMS vorher" am laufenden Druck
+            store.record_ams_start(plate, store.mqtt_ams_keys(ams))
     elif event == 'finish':
         store.set_plate_status(plate, 'gedruckt', now)
     elif event == 'failed':

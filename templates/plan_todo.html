@@ -60,21 +60,28 @@
             {% endif %}
             {% if snap.filaments %}<div class="plan-needs mt-2" title="Benötigte Filamente"><i class="bi bi-palette small text-body-secondary"></i>{% for f in snap.filaments %}{{ need_chip(f, sres) }}{% endfor %}</div>{% endif %}
             {% if p.note %}<div class="alert alert-secondary py-1 px-2 small mt-2 mb-0"><i class="bi bi-chat-left-text"></i> {{ p.note }}</div>{% endif %}
-            {% if snap.actions or snap.external_in %}
-            <details class="mt-2">
-                <summary class="small fw-medium"><i class="bi bi-arrow-left-right"></i> AMS vorher (erledigt)</summary>
+            {% if ps.actions or snap.external_in %}
+            {# Geplante Wechsel gegen die echte Belegung beim Start: ausgelassene stehen durchgestrichen da #}
+            <details class="mt-2" {{ 'open' if ps.missed }}>
+                <summary class="small fw-medium"><i class="bi bi-arrow-left-right"></i> AMS vorher
+                    {% if ps.missed %}<span class="text-warning-emphasis">({{ ps.missed }} Wechsel nicht gemacht)</span>{% else %}(erledigt){% endif %}</summary>
                 <ul class="list-group plan-todo-checks mt-1">
                     {% for key in snap.external_in or [] %}
                     <li class="list-group-item small"><span class="badge text-bg-primary">Extern rein</span> {{ res_line(key, sres) }}</li>
                     {% endfor %}
-                    {% for a in snap.actions|sort(attribute='type', reverse=true) %}
-                    <li class="list-group-item small"><span class="badge {{ 'text-bg-danger' if a.type == 'out' else 'text-bg-success' }}">Slot {{ a.slot + 1 }} {{ 'raus' if a.type == 'out' else 'rein' }}</span> {{ res_line(a.res, sres) }}</li>
+                    {% for a in ps.actions|sort(attribute='type', reverse=true) %}
+                    <li class="list-group-item small {{ 'plan-action-missed' if a.done == false }}">
+                        <span class="badge {{ 'text-bg-secondary' if a.done == false else ('text-bg-danger' if a.type == 'out' else 'text-bg-success') }}">Slot {{ a.slot + 1 }} {{ 'raus' if a.type == 'out' else 'rein' }}</span>
+                        <span class="plan-action-text">{{ res_line(a.res, sres) }}</span>
+                        {% if a.done == false %}<span class="badge text-bg-warning" title="Laut Drucker beim Druckstart nicht so im AMS – der Planer rechnet mit der echten Belegung weiter">nicht gemacht</span>{% endif %}
+                    </li>
                     {% endfor %}
                 </ul>
             </details>
             {% endif %}
             <div class="d-flex flex-wrap justify-content-between align-items-end mt-3 gap-2">
-                {% if snap.ams_after %}
+                {# Mit MQTT zeigt „AMS jetzt“ darunter die echte Belegung – der geplante Stand würde nur verwirren #}
+                {% if snap.ams_after and d.ams_source != 'mqtt' %}
                 <div class="me-auto">
                     <div class="small text-body-secondary">AMS laut Plan</div>
                     <div class="plan-ams">{% for key in snap.ams_after %}{{ res_dot(key, sres, 22) }}{% endfor %}</div>

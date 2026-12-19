@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from models import (PLAN_PRIORITIES, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament, PlanPrintEvent,
                     PlanProject, PlanQueue, PlanQueueEntry, PrinterFile, Settings, db)
-from utils.colors import color_name, norm_hex
+from utils.colors import color_name, delta_e, norm_hex
 from utils.plan_match import find_replacement, match_filaments, parse_locations
 from utils.spoolman import get_spools_cached, spool_snapshot
 
@@ -672,14 +672,33 @@ def assign_mqtt_slot(slot, spool_id, tray):
     s.updated_at = utcnow()
 
 
+def tray_color_distance(tray, spool):
+    """Kleinster Farbabstand (Delta E) zwischen dem, was ein AMS-Slot meldet, und einer Spule – None, wenn eine
+    Seite keine Farbe hat."""
+    tray_cols = [norm_hex(c) for c in (tray.get('colors') or [tray.get('color')]) if norm_hex(c)]
+    sp_cols = [norm_hex(c) for c in (spool.get('colors') or [spool.get('color_hex')]) if norm_hex(c)]
+    ds = [d for d in (delta_e(a, b) for a in tray_cols for b in sp_cols) if d is not None]
+    return min(ds) if ds else None
+
+
+def tray_color_mismatch(tray, spool, unsure=None):
+    """Meldet der Slot eine deutlich andere Farbe als die Spule hat? (Schwelle wie beim Raten: plan_color_unsure)"""
+    if unsure is None:
+        unsure = settings().plan_color_unsure or 25.0
+    d = tray_color_distance(tray, spool)
+    return d is not None and d > unsure
+
+
 def assign_trays_from_keys(keys, trays, spool_by_id):
     """AMS-Slots (MQTT) den Spulen laut Plan zuordnen (Ressourcen-Schlüssel je Slot), sofern der Slot belegt ist
-    und das Material passt – der Nutzer hat ja nach Plan gewechselt ("Gestartet" bzw. Druckstart per MQTT).
+    und Material und Farbe passen – der Nutzer hat ja nach Plan gewechselt ("Gestartet" bzw. Druckstart per MQTT).
+    Meldet der Slot eine andere Farbe, liegt dort nicht die geplante Spule (Wechsel ausgelassen) → bleibt offen.
     Eine Zuordnung, die noch gilt (der Drucker meldet im Slot dasselbe wie beim Zuordnen), bleibt fest: sie
     fällt erst weg, wenn der Slot leer oder anders gemeldet wird (clear_stale_mqtt_assignments)."""
     from utils.plan_match import material_key
     by_slot = {t.get('slot'): t for t in trays or []}
     slots = ams_manual_slots()
+    unsure = settings().plan_color_unsure or 25.0
     for i, key in enumerate((keys or [])[:4]):
         tray = by_slot.get(i)
         if not tray or tray.get('empty') or not isinstance(key, str) or not key.startswith('spool:'):
@@ -687,8 +706,40 @@ def assign_trays_from_keys(keys, trays, spool_by_id):
         if slots[i].mqtt_spool_id and slots[i].mqtt_fp == tray_fingerprint(tray):
             continue
         sp = spool_by_id.get(int(key.split(':')[1]))
-        if sp and material_key(sp.get('material')) == material_key(tray.get('material')):
+        if (sp and material_key(sp.get('material')) == material_key(tray.get('material'))
+                and not tray_color_mismatch(tray, sp, unsure)):
             assign_mqtt_slot(i, sp['id'], tray)
+
+
+def mqtt_ams_keys(trays):
+    """Belegung laut Drucker als Ressourcen-Schlüssel je Slot: leer → None, zugeordnet → spool:<id>,
+    sonst unknown:<slot> (ohne Raten – nur feste Zuordnungen)."""
+    by_slot = {t.get('slot'): t for t in trays or []}
+    slots = ams_manual_slots()
+    keys = []
+    for i in range(4):
+        tray = by_slot.get(i)
+        if not tray or tray.get('empty'):
+            keys.append(None)
+        elif slots[i].mqtt_spool_id and slots[i].mqtt_fp == tray_fingerprint(tray):
+            keys.append(f'spool:{slots[i].mqtt_spool_id}')
+        else:
+            keys.append(f'unknown:{i}')
+    return keys
+
+
+def printing_entry(plate):
+    """Plan-Eintrag des laufenden Drucks einer Plate (wie in build_planner: erst nicht übersprungen, dann Position)."""
+    es = PlanQueueEntry.query.filter_by(plate_id=plate.id).all()
+    return min(es, key=lambda e: (e.skipped, e.position)) if es else None
+
+
+def record_ams_start(plate, keys):
+    """Echte AMS-Belegung beim Druckstart im gemerkten Schritt ablegen – die Handy-Ansicht zeigt damit, welche
+    geplanten Wechsel tatsächlich gemacht wurden."""
+    e = printing_entry(plate)
+    if e is not None and e.snapshot:
+        e.snapshot = dict(e.snapshot, ams_start=list(keys))
 
 
 def clear_stale_mqtt_assignments(ams, commit=True):
