@@ -1064,10 +1064,12 @@ def api_ftp_test():
     if err:
         return jsonify({'error': err}), 400
     try:
-        from utils.ftp_sync import connect_to_printer, list_printer_files
+        from utils.ftp_sync import close_connection, connect_to_printer, list_printer_files
         ftp = connect_to_printer(host, code)
-        files = list_printer_files(ftp)
-        ftp.quit()
+        try:
+            files = list_printer_files(ftp)
+        finally:
+            close_connection(ftp)
         app.logger.info("FTP test successful: %s, %d files found", log_safe(host), len(files))
         return jsonify({'status': 'ok', 'file_count': len(files)})
     except Exception as e:

@@ -14,6 +14,21 @@ from utils.parser import _parse_3mf
 
 logger = logging.getLogger(__name__)
 
+# Während eines Drucks antwortet der Drucker teils langsam; 10 s reichten für den Handshake nicht immer.
+CONNECT_TIMEOUT = 30
+
+
+class PrinterRefused(ConnectionError):
+    """Drucker antwortet auf Port 990 ohne TLS, meist mit „421 too many connections“.
+
+    Sein FTP-Server gibt Sitzungen, die beim Handshake hängen geblieben sind, nicht mehr frei.
+    Ist das Limit voll, hilft nur ein Neustart des Druckers.
+    """
+
+    def __init__(self):
+        super().__init__('Drucker lehnt FTP-Verbindungen ab (zu viele offene Verbindungen) – '
+                         'Drucker neu starten')
+
 
 class BambuFTP(FTP_TLS):
     """Implicit FTPS client for Bambu Lab printers (port 990, TLS session reuse).
@@ -24,16 +39,25 @@ class BambuFTP(FTP_TLS):
     sollte daher in einem vertrauenswürdigen LAN/VLAN hängen. Siehe README, Abschnitt Sicherheit.
     """
 
-    def connect(self, host, port=990, timeout=10):
+    def connect(self, host, port=990, timeout=CONNECT_TIMEOUT):
         self.host = host
         self.port = port
         self.timeout = timeout
-        self.sock = socket.create_connection((host, port), timeout)
-        self.af = self.sock.family
+        raw = socket.create_connection((host, port), timeout)
+        self.af = raw.family
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.context.check_hostname = False
         self.context.verify_mode = ssl.CERT_NONE
-        self.sock = self.context.wrap_socket(self.sock, server_hostname=host)
+        try:
+            self.sock = self.context.wrap_socket(raw, server_hostname=host)
+        except ssl.SSLError as e:
+            raw.close()
+            if getattr(e, 'reason', None) == 'WRONG_VERSION_NUMBER':
+                raise PrinterRefused() from e
+            raise
+        except BaseException:
+            raw.close()
+            raise
         self.file = self.sock.makefile('r', encoding=self.encoding)
         self.welcome = self.getresp()
         return self.welcome
@@ -55,11 +79,29 @@ def connect_to_printer(host, access_code):
         raise UnsafeTarget(err)
     logger.debug("Connecting to printer at %s:990", host)
     ftp = BambuFTP()
-    ftp.connect(host, port=990)
-    ftp.login(user='bblp', passwd=access_code)
-    ftp.prot_p()
+    try:
+        ftp.connect(host, port=990)
+        ftp.login(user='bblp', passwd=access_code)
+        ftp.prot_p()
+    except BaseException:
+        ftp.close()
+        raise
     logger.info("Connected to printer at %s", host)
     return ftp
+
+
+def close_connection(ftp):
+    """Verbindung mit QUIT beenden, notfalls hart schließen.
+
+    Der Drucker räumt Sitzungen ohne sauberes Ende nicht zuverlässig auf.
+    """
+    try:
+        ftp.quit()
+    except Exception:
+        try:
+            ftp.close()
+        except Exception:
+            pass
 
 
 def list_printer_files(ftp):
@@ -291,11 +333,11 @@ def sync_printer_files(app):
             except Exception as e:
                 db.session.rollback()
                 logger.error("Druckplanung: Abgleich fehlgeschlagen: %s", e)
-
-            ftp.quit()
         except Exception as e:
             logger.error("FTP sync error: %s", e)
             return {'status': 'error', 'message': str(e)}
+        finally:
+            close_connection(ftp)
 
         logger.info("FTP sync completed: %d new files, %d re-parsed, %d total on printer",
                     new_count, reparsed, len(remote_files))

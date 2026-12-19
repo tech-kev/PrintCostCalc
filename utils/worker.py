@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 
 LOCK_RETRY_SECONDS = 60
 SYNC_INTERVAL_SECONDS = 300
+# Nach Fehlschlägen verdoppelt sich der Abstand bis hierhin. Jeder Versuch bei hängendem
+# Drucker kann dort eine Sitzung belegen, die er nie freigibt (Limit voll → nur Neustart hilft).
+SYNC_BACKOFF_MAX_SECONDS = 3600
 FIRST_SYNC_DELAY_SECONDS = 10
 POLL_SECONDS = 2
 HEARTBEAT_SECONDS = 30
@@ -104,6 +107,7 @@ class BackgroundWorker:
         self._thread = None
         self.mqtt = None
         self.is_holder = False
+        self.sync_failures = 0
 
     # ── Lebenszyklus ────────────────────────────────────────────────────
     def start(self):
@@ -165,7 +169,7 @@ class BackgroundWorker:
             if manual or mono >= next_sync:
                 last_seen_request = request
                 self._run_sync(manual=manual)
-                next_sync = time.monotonic() + self.sync_interval
+                next_sync = time.monotonic() + self.next_sync_delay()
 
             self._tick_services()
             self._stop.wait(self.poll)
@@ -193,17 +197,29 @@ class BackgroundWorker:
         try:
             result = sync_printer_files(self.app)
             logger.info("FTP-Sync: %s", result)
-            if result.get('status') == 'ok':
-                msg = f"{result.get('new_files', 0)} neue Dateien, {result.get('total_files', 0)} gesamt"
-            else:
-                msg = f"Fehler: {result.get('message', '')}"
-            update_state(self.app, last_sync_at=utcnow(), last_sync_result=msg[:500])
-            if result.get('status') != 'ok':
-                record_error(self.app, f"FTP-Sync: {result.get('message', '')}")
+            error = None if result.get('status') == 'ok' else result.get('message', '')
         except Exception as e:
             logger.exception("FTP-Sync fehlgeschlagen")
-            update_state(self.app, last_sync_at=utcnow(), last_sync_result=f'Fehler: {e}'[:500])
-            record_error(self.app, f'FTP-Sync: {e}')
+            error = str(e)
+        if error is None:
+            self.sync_failures = 0
+            msg = f"{result.get('new_files', 0)} neue Dateien, {result.get('total_files', 0)} gesamt"
+        else:
+            self.sync_failures += 1
+            minutes = round(self.next_sync_delay() / 60)
+            logger.warning("FTP-Sync: %d. Fehlschlag in Folge, nächster Versuch in %d min",
+                           self.sync_failures, minutes)
+            msg = f"Fehler: {error} (nächster Versuch in {minutes} min)"
+        update_state(self.app, last_sync_at=utcnow(), last_sync_result=msg[:500])
+        if error is not None:
+            record_error(self.app, f'FTP-Sync: {error}')
+
+    def next_sync_delay(self):
+        """Abstand bis zum nächsten automatischen Sync, nach Fehlschlägen verdoppelt."""
+        if not self.sync_failures:
+            return self.sync_interval
+        delay = self.sync_interval * 2 ** min(self.sync_failures, 16)
+        return min(delay, max(self.sync_interval, SYNC_BACKOFF_MAX_SECONDS))
 
     # ── Druckerüberwachung (MQTT) ───────────────────────────────────────
     def _tick_services(self):

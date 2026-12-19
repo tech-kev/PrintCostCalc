@@ -269,7 +269,8 @@ def describe_ftp_error(exc):
     """Fehler beim FTP-Test als kurze Meldung."""
     import ftplib
     import ssl
-    if isinstance(exc, UnsafeTarget):
+    from utils.ftp_sync import PrinterRefused
+    if isinstance(exc, (UnsafeTarget, PrinterRefused)):
         return str(exc)
     if isinstance(exc, ftplib.error_perm):
         return 'Anmeldung abgelehnt – Zugriffscode prüfen'

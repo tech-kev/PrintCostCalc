@@ -401,11 +401,13 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     // Sync filament weight field to single filament row
+    // (neu rechnen: der calc-input-Listener lief schon vorher, noch mit dem alten Gramm-Wert)
     filamentWeight.addEventListener('input', function () {
         var rows = filamentsList.querySelectorAll('.filament-row');
         if (rows.length === 1) {
             rows[0].querySelector('.fil-grams').value = this.value;
             updateFilamentsJson();
+            calculate();
         }
     });
 
