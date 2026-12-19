@@ -57,6 +57,10 @@ class Settings(db.Model):
     # Puffer für festgelegte Nachfüllspulen (Wiegen ist ungenau): ist die Spule auf weniger als so viel
     # Gramm knapp, kommt die Nachfüllspule vorsorglich dazu ins AMS
     plan_refill_buffer_g = db.Column(db.Float, default=30.0)
+    # Düsenwechsel im Planer: Zeit je Wechsel und Kosten je Wechsel in Spulenwechseln
+    # (0 = Düsenwechsel anzeigen, aber Drucke nicht nach Düse bündeln)
+    plan_nozzle_change_minutes = db.Column(db.Float, default=10.0)
+    plan_nozzle_change_weight = db.Column(db.Float, default=3.0)
     plan_timezone = db.Column(db.String(64), default='Europe/Berlin')
     plan_ams_source = db.Column(db.String(10), default='auto')   # 'auto' (MQTT, sonst manuell) | 'manuell'
 
