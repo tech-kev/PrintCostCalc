@@ -180,7 +180,8 @@ def test_neutral_without_nozzles():
         assert [s['start'] for s in r['steps']] == [s['start'] for s in base['steps']]
         assert [s['action_text'] for s in r['steps']] == [s['action_text'] for s in base['steps']]
         assert r['totals']['nozzle_changes'] == 0
-        assert all(s['nozzle'] is None and s['nozzle_change'] is None for s in r['steps'])
+        # Jeder Schritt druckt mit der eingebauten Düse (unbekannt → None), gewechselt wird nie
+        assert all(s['nozzle'] == nz and s['nozzle_change'] is None for s in r['steps'])
 
 
 def test_small_cases_match_brute_force():

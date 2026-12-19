@@ -1569,7 +1569,8 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
     if shown_ins:
         shown_ins[0] += len(prefetch)
     # Düse entlang der Reihenfolge; ihre Wechselzeit zählt wie in der Bewertung zur Zeit vor dem Start
-    track = problem.nozzle_track(order) if problem.nz_any else None
+    # (auch ohne Düsen an den Plates: dann druckt jeder Schritt mit der eingebauten)
+    track = problem.nozzle_track(order) if problem.nz_any or problem.nz0 else None
     extra = ([problem.nz_time * c for c, _, _ in track] if track and problem.nz_time else None)
     tl, tinfo = problem._timeline(order, shown_ins, extra, detail=True)
     base = problem.now
