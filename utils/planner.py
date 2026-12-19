@@ -83,6 +83,7 @@ class Item:
     meta: dict = field(default_factory=dict)
     pin: int = None                      # feste Position (0-basiert) oder None
     external: list = field(default_factory=list)   # Ressourcen als externe Spule (ohne AMS-Slot)
+    nozzle: tuple = None                 # Düse (Durchmesser, Flussart) aus utils.nozzle; None = passt zu jeder
 
 
 @dataclass
@@ -100,6 +101,11 @@ class Config:
     # nicht nutzt (running_needs), können währenddessen schon umgerüstet werden ("jetzt schon rein").
     running_s: int = 0
     running_needs: frozenset = frozenset()
+    # Düsenwechsel: eingebaute Düse zu Beginn (None = unbekannt → passt), Zeit je Wechsel und Kosten je
+    # Wechsel in Spulenwechseln (0 = anzeigen, aber nicht bündeln)
+    nozzle: tuple = None
+    nozzle_change_s: int = 0
+    nozzle_weight: float = 0.0
 
 
 def parse_hhmm(value, default):
