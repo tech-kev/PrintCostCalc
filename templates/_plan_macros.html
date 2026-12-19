@@ -89,6 +89,21 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
 {%- endif -%}
 {%- endmacro %}
 
+{# Geplanter Düsenwechsel vor einem Schritt: Abzeichen „Düse wechseln“ + „0.4 HF → 0.4 Standard“.
+   nc = st.nozzle_change ({from_label, to_label, text, why}); missed = laut Drucker nicht gemacht #}
+{% macro nozzle_change(nc, missed=false) -%}
+<span class="badge {{ 'text-bg-secondary' if missed else 'text-bg-warning' }} text-nowrap" data-nozzle-change><i class="bi bi-funnel"></i> Düse wechseln</span>
+<span class="min-w-0 plan-action-text">
+{%- if nc.from_label and nc.to_label -%}
+<strong>{{ nc.from_label }}</strong> <i class="bi bi-arrow-right" aria-hidden="true"></i><span class="visually-hidden">→</span> <strong>{{ nc.to_label }}</strong>
+{%- elif nc.to_label -%}
+auf <strong>{{ nc.to_label }}</strong>
+{%- else -%}
+{{ nc.text or '' }}
+{%- endif -%}
+</span>
+{%- endmacro %}
+
 {% macro plate_img(plate, cls='plan-thumb', lazy=true) -%}
 {%- if plate.has_preview -%}
 <img src="{{ url_for('plan.preview', plate_id=plate.id, v=(plate.file.parsed_at.strftime('%Y%m%d%H%M%S') if plate.file.parsed_at else '0')) }}" class="{{ cls }}" alt="Plate {{ plate.plate_index }}"{% if lazy %} loading="lazy"{% endif %}>
