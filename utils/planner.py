@@ -1450,11 +1450,12 @@ def _comeback_reason(problem, order, raw, res_info, a, pos, k, out, off, base_ev
                 f'wäre {fmt_duration(dt)} später fertig' if dt > 0 else f'wäre {fmt_duration(-dt)} früher fertig')
     steps_txt = ('Schritt ' if len(seg) == 1 else 'Schritte ') + ', '.join(str(q + 1 + off) for q in seg)
     text += f'. {steps_txt} stattdessen vor Schritt {k + 1 + off} zu drucken {ins_txt} und {time_txt}'
-    d_nz = nz - b_nz
+    # Düsenwechsel nur nennen, wenn sie die Entscheidung beeinflussen (Gewicht > 0)
+    d_nz = nz - b_nz if problem.nz_w else 0
     if d_nz > 0:
-        text += f', kostet aber {_n_nozzle(d_nz)} mehr'
+        text += f', kostet {"außerdem" if d_ins > 0 else "aber"} {_n_nozzle(d_nz)} mehr'
     elif d_nz < 0:
-        text += f', spart aber {_n_nozzle(-d_nz)}'
+        text += f', spart {"außerdem" if d_ins < 0 else "aber"} {_n_nozzle(-d_nz)}'
     if cost - b_cost >= URGENT_VIOLATION / 2:
         text += ', verstößt aber gegen die Priorität „dringend“ bzw. „am niedrigsten“'
     elif cost < b_cost - problem.config.stability_margin:

@@ -226,3 +226,15 @@ def test_copies_with_different_nozzle_are_not_interchangeable():
     # ohne Gewicht und Zeit bleiben sie austauschbar (wie ohne Düse)
     p0 = Problem([item(0, HF), item(1, STD)], ['A', None, None, None], cfg(nozzle_weight=0, nozzle_change_s=0))
     assert p0.cls[0] == p0.cls[1]
+
+
+def test_spool_comeback_reason_names_nozzle_difference():
+    # D muss für P1 raus und kommt für P2 wieder. P2 vorzuziehen spart eine Einlage, kostet aber einen
+    # Düsenwechsel mehr (Standard → HF → Standard) – der Vergleich muss das nennen, sonst bleibt unklar, warum
+    items = [item(0, STD, res=('A', 'B', 'C', 'D')), item(1, STD, res=('A', 'B', 'C', 'E')),
+             item(2, HF, res=('A', 'B', 'C', 'D'))]
+    r = run(items, cfg(), initial=('A', 'B', 'C', 'D'), base_order=['P0', 'P1', 'P2'])
+    assert r['order'] == ['P0', 'P1', 'P2']
+    whys = [a['why'] for st in r['steps'] for a in st['actions'] if a.get('why')]
+    assert any('spart 1 Wechsel' in w and 'kostet aber einen Düsenwechsel mehr' in w for w in whys), whys
+    # Gewicht 0 (Düse beeinflusst die Entscheidung nicht → nicht nennen): test_weight_and_time_zero_keep_the_order
