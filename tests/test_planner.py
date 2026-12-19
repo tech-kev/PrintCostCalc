@@ -813,3 +813,41 @@ def test_present_window_allows_change_during_running_print_but_keeps_absence():
     s = r['steps'][0]
     assert [(a['type'], a['res'], a.get('now')) for a in s['actions']] == [('out', 'Gelb', True), ('in', 'Blau', True)]
     assert s['start'] == datetime(2026, 12, 2, 6, 0) and not s['warnings']
+
+
+# ── Begründung „kommt wieder rein“ (SOF-162) ─────────────────────────────
+
+def test_comeback_reason_explains_why_spool_had_to_leave():
+    # Das dringende Plate braucht alle 4 Slots → Weiß muss raus und kommt für das nächste wieder rein.
+    # Weiß vorzuziehen spart den Wechsel, verstößt aber gegen „dringend“.
+    items = [it('U', 'Rot', 'Gelb', 'Grün', 'Schwarz', prio='dringend'), it('W', 'Weiß')]
+    r = run(items, initial=['Weiß', 'Rot', 'Gelb', 'Grün'])
+    assert r['order'] == ['U', 'W']
+    s1, s2 = r['steps']
+    assert outs_of(s1) == ['Weiß'] and ins_of(s1) == ['Schwarz']
+    assert not any(a.get('why') for a in s1['actions']), 'neue Spule ist kein Wiedereinlegen'
+    why = next(a['why'] for a in s2['actions'] if a['type'] == 'in' and a['res'] == 'Weiß')
+    assert why in s2['reasons']
+    assert 'kommt wieder rein für Schritt 2' in why and 'musste in Schritt 1 raus' in why
+    assert 'alle Slots gebraucht' in why
+    assert 'Schritt 2 stattdessen vor Schritt 1 zu drucken spart 1 Wechsel' in why
+    assert 'Priorität' in why
+
+
+def test_comeback_reason_names_later_finish_in_night_mode():
+    # 12:00, Nacht 22–8 Uhr. Der 20-h-Druck mit 4 Spulen läuft jetzt gestartet durch die Nacht. Weiß (11 h)
+    # vorzuziehen spart einen Wechsel, endet aber in der Nacht – der lange Druck startet erst morgens.
+    night = [{'name': 'Nacht', 'days': list(range(7)), 'start': dtime(22, 0), 'end': dtime(8, 0)}]
+    items = [it('Lang', 'Rot', 'Gelb', 'Grün', 'Schwarz', h=20), it('W', 'Weiß', h=11)]
+    r = run(items, initial=['Weiß', 'Rot', 'Gelb', 'Grün'], base=False, mode='nacht', absences=night)
+    assert r['order'] == ['Lang', 'W']
+    why = next(a['why'] for a in r['steps'][1]['actions'] if a.get('why'))
+    assert 'spart 1 Wechsel' in why and 'später fertig' in why
+
+
+def test_comeback_reason_mentions_pinned_step():
+    items = [it('U', 'Rot', 'Gelb', 'Grün', 'Schwarz'), it('W', 'Weiß')]
+    items[0].pin = 0
+    r = run(items, initial=['Weiß', 'Rot', 'Gelb', 'Grün'])
+    why = next(a['why'] for a in r['steps'][1]['actions'] if a.get('why'))
+    assert why.endswith('(Schritt 1 ist fixiert)')
