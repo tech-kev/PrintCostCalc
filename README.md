@@ -38,6 +38,7 @@
 | 💰 | **Endpreis anpassen** | Manuelles Aufrunden auf 50ct oder 1€ |
 | 💾 | **Import / Export** | Kalkulationen, Profile und Einstellungen als JSON sichern und wiederherstellen |
 | 👥 | **Benutzerverwaltung** | Admin/User-System mit Login |
+| 🔐 | **Login über Authentik (OIDC)** | Optional per OpenID Connect anmelden, Passwort-Login bleibt als Notzugang |
 | 🗂️ | **Druckplanung** | Vorab geslicte Druckdateien in Projekten verwalten, Spulen zuordnen, Druckreihenfolge mit wenigen AMS-Wechseln planen |
 | 🧾 | **Kalkulation aus Projekt** | Ein Druckplanungs-Projekt per Klick in eine Kostenkalkulation übernehmen (Zeit, Gramm, Spulenpreise) |
 | 📡 | **Druckerüberwachung** | Laufende Drucke per lokalem MQTT erkennen und Plates automatisch als gedruckt markieren (nur lesend) |
@@ -166,6 +167,8 @@ Oben rechts in der Navigation (auf Login/Setup oben rechts) lässt sich die Dars
 | `DATABASE_URL` | Andere Datenbank als die SQLite-Datei in `instance/` | SQLite |
 | `PCC_WORKER_MODE` | `auto` (Standard), `off` = in diesem Prozess keinen Hintergrund-Worker starten | `auto` |
 
+Die Variablen für den Login über Authentik (`OIDC_*`, `APP_BASE_URL`) stehen im Abschnitt [Login über Authentik](#login-über-authentik-oidc).
+
 ### Datenbank, Migrationen und Backups
 
 - Beim Start prüft die App die Tabelle `schema_version` und führt fehlende, nummerierte Migrationen aus. Mehrere gleichzeitig startende Prozesse (Web + PrintSync) warten über `instance/migrate.lock` aufeinander.
@@ -176,6 +179,82 @@ Oben rechts in der Navigation (auf Login/Setup oben rechts) lässt sich die Dars
 ### Hintergrund-Worker
 
 FTP-Sync und Druckerüberwachung laufen in **genau einem** Hintergrund-Worker. Alle Prozesse (Docker/gunicorn, `printcostcalc.service`, `printsync.service`) versuchen, die Sperre `instance/worker.lock` zu bekommen; nur der Halter arbeitet, die anderen versuchen es alle 60 s erneut und übernehmen, falls der Halter ausfällt. Den Zustand (PID, letzter Sync, MQTT-Status, letzter Fehler) zeigen die Einstellungen unter „Druckplanung“.
+
+---
+
+## Login über Authentik (OIDC)
+
+Optional meldet man sich per OpenID Connect an, zum Beispiel über [Authentik](https://goauthentik.io). Ab Werk ist das aus. Der Passwort-Login bleibt immer als Notzugang erhalten.
+
+![Login-Seite mit Authentik-Button](screenshots/login-authentik.png)
+![Konto: Mit Authentik verbinden](screenshots/konto-authentik.png)
+
+**So funktioniert es**
+
+- Authorization Code Flow mit PKCE (S256), `state` und `nonce`, umgesetzt mit [Authlib](https://authlib.org). Das ID-Token wird vollständig geprüft:
+  - Signatur per JWKS, nur RS256. Bei unbekannter Schlüssel-ID lädt die App den JWKS neu, damit eine Schlüssel-Rotation keinen Login bricht.
+  - `iss`, `aud` (= Client-ID), `exp`/`iat` mit 60 s Toleranz und `nonce`.
+- Konten werden **nur über `(issuer, sub)`** zugeordnet (Tabelle `oidc_identity`), nie über die E-Mail. Eine gleiche E-Mail oder ein gleicher Benutzername verknüpft nichts.
+- Ein unbekannter Authentik-Login wird abgelehnt: „Kein Konto mit diesem Authentik-Login verknüpft. Bitte an den Admin wenden.“
+- Benutzername, Rolle und Passwort in PrintCostCalc werden beim Login über Authentik nicht verändert.
+- Nach dem Login bekommt man eine eigene Sitzung, wie beim Passwort-Login: Cookie `HttpOnly`, `SameSite=Lax`, bei HTTPS `Secure`. Die alte Sitzung wird dabei verworfen.
+  - Tokens von Authentik landen weder im Browser noch in der Sitzung.
+  - Nur mit `OIDC_RP_LOGOUT=true` speichert die App das ID-Token serverseitig, als `id_token_hint` fürs Abmelden.
+- Discovery und JWKS lädt die App erst beim ersten Klick auf den Button. Ist Authentik nicht erreichbar, startet die App trotzdem, der Passwort-Login geht, und der Button zeigt eine Meldung.
+- MFA erledigt Authentik. PrintCostCalc hat keine eigene 2FA.
+- FTP-Sync, Druckerüberwachung (MQTT), API-Aufrufe und bestehende Sitzungen sind davon nicht betroffen.
+
+**Variablen** (Docker: `environment`, Installer: `/opt/printcostcalc/.env`, danach Dienste neu starten)
+
+| Variable | Standard | Zweck |
+|---|---|---|
+| `OIDC_ENABLED` | `false` | Schaltet Button und Routen frei. Ohne den Schalter gibt es weder Button noch Routen (404). |
+| `OIDC_ISSUER` | – | z. B. `https://auth.example.org/application/o/printcostcalc/`. Endpunkte kommen aus `<issuer>.well-known/openid-configuration`. |
+| `OIDC_CLIENT_ID` | – | aus Authentik |
+| `OIDC_CLIENT_SECRET` / `OIDC_CLIENT_SECRET_FILE` | – | Client-Secret (confidential Client), wahlweise als Datei (Docker-Secret) |
+| `OIDC_SCOPES` | `openid profile email` | Authentik liefert `groups` im Scope `profile` mit. |
+| `OIDC_BUTTON_LABEL` | `Mit Authentik anmelden` | Text des Buttons |
+| `OIDC_AUTO_CREATE` | `false` | Unbekannte Logins als einfachen Benutzer (nie Admin) anlegen. Nur zusammen mit `OIDC_ALLOWED_GROUPS`. Ein vorhandenes Konto mit gleichem Namen wird nie übernommen. |
+| `OIDC_ALLOWED_GROUPS` | leer | Kommagetrennt, z. B. `Admins`. Ist der Wert gesetzt, muss eine der Gruppen im `groups`-Claim stehen (zusätzlich zur Freigabe in Authentik). |
+| `OIDC_ONLY` | `false` | Blendet das Passwortformular aus. Notzugang siehe unten. |
+| `OIDC_RP_LOGOUT` | `false` | Beim Abmelden auch bei Authentik abmelden (`end_session_endpoint` mit `id_token_hint`). Ab Werk meldet man sich nur in PrintCostCalc ab, andere Apps bleiben angemeldet. |
+| `APP_BASE_URL` | – | Öffentliche Adresse, z. B. `https://printcostcalc.example.org`. Daraus entsteht die `redirect_uri`. Hinter einem Reverse Proxy unbedingt setzen, sonst sieht die App `http://` oder die interne IP. |
+
+**In Authentik eintragen**
+
+- Redirect-URI (strict): `https://<app-adresse>/auth/oidc/callback`
+- Login-Start in der App: `/auth/oidc/login`
+- Nur mit `OIDC_RP_LOGOUT=true`: Post-Logout-Redirect `https://<app-adresse>/login`
+- Der Provider braucht einen Signaturschlüssel (RS256).
+
+**Konten verknüpfen**
+
+1. **Per CLI** (der Admin, ohne dass sich jemand anmelden muss). Den `sub` zeigt Authentik am Benutzer, er besteht aus 64 Hex-Zeichen:
+   ```bash
+   # Installer (liest OIDC_ISSUER aus /opt/printcostcalc/.env)
+   cd /opt/printcostcalc
+   sudo -u printcostcalc venv/bin/python manage_users.py link-oidc <benutzername> <sub>
+   sudo -u printcostcalc venv/bin/python manage_users.py unlink-oidc <benutzername>
+
+   # Docker
+   docker compose exec -u app printcostcalc python manage_users.py link-oidc <benutzername> <sub>
+   docker compose exec -u app printcostcalc python manage_users.py unlink-oidc <benutzername>
+   ```
+   `manage_users.py list` zeigt die verknüpften `sub`. Mit `--issuer` lässt sich ein anderer Issuer angeben.
+2. **Selbst:** Mit Passwort anmelden, im Benutzermenü „Authentik-Login“ öffnen und „Mit Authentik verbinden“ wählen. Dort lässt sich die Verbindung auch wieder trennen.
+
+In der Benutzerverwaltung tragen verknüpfte Konten das Abzeichen „Authentik“.
+
+**Notzugang**
+
+- Der Passwort-Login funktioniert weiter. Das lokale Admin-Konto bleibt immer nutzbar.
+- Mit `OIDC_ONLY=true` ist das Passwortformular ausgeblendet. Admins melden sich dann über **`/login?local=1`** mit Passwort an, andere Benutzer dort nicht.
+- Weitere Notwege: `OIDC_ONLY` bzw. `OIDC_ENABLED` aus der Konfiguration entfernen und den Dienst neu starten, oder `manage_users.py reset-password <benutzername>`.
+- Benutzer ohne bekanntes Passwort, zum Beispiel automatisch angelegte, warten bei einem Authentik-Ausfall.
+
+**Android/Apps:** PrintCostCalc hat keine native App. Die PWA nutzt die normale Browser-Sitzung, der Login läuft also wie im Browser über Authentik. Für eine spätere native App gilt:
+- Den Login über den Server abwickeln (Custom Tab auf `/auth/oidc/login`, danach ein einmaliger, kurzlebiger Code für die App).
+- Kein Client-Secret in die App und keine WebView für den Login, sonst funktionieren Passkeys nicht.
 
 ---
 
@@ -318,6 +397,7 @@ Passt nichts, erscheint der Druck unter „Nicht zuordenbare Drucke“ – mit *
 PrintCostCalc ist für den Betrieb im Heimnetz gebaut, lässt sich aber auch hinter einem Reverse-Proxy (z. B. Cloudflare + Nginx Proxy Manager) im Internet betreiben.
 
 - **Anmeldung:** Passwörter brauchen mindestens 12 Zeichen. Nach 10 Fehlversuchen für einen Benutzernamen (bzw. 30 von einer IP) innerhalb von 15 Minuten wird die Anmeldung für den Rest des Zeitfensters gesperrt. Die IP-Sperre greift nur, wenn die Client-IP verlässlich ist: bei direkter Verbindung oder mit gesetztem `PCC_TRUSTED_PROXIES`.
+- **Login über Authentik (optional):** siehe [Login über Authentik](#login-über-authentik-oidc). Zuordnung nur über `(issuer, sub)`, der Passwort-Login bleibt Notzugang.
 - **Sitzung:** Cookies sind `HttpOnly` und `SameSite=Lax`; bei HTTPS (auch per `X-Forwarded-Proto` vom Proxy) zusätzlich `Secure`. Abmelden geht nur per POST.
 - **CSRF:** Alle ändernden Anfragen (Formulare und API) brauchen ein CSRF-Token. Formulare enthalten es als verstecktes Feld, `fetch()`-Aufrufe der App senden es automatisch im Header `X-CSRFToken`.
 - **Header:** Content-Security-Policy mit Nonce für Skripte (keine Inline-Handler), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, bei HTTPS HSTS.
@@ -363,6 +443,8 @@ sudo -u printcostcalc venv/bin/python manage_users.py list
 sudo -u printcostcalc venv/bin/python manage_users.py create <username>
 sudo -u printcostcalc venv/bin/python manage_users.py reset-password <username>
 ```
+
+Verknüpfung mit Authentik: `link-oidc <username> <sub>` und `unlink-oidc <username>`, siehe [Login über Authentik](#login-über-authentik-oidc).
 
 ---
 

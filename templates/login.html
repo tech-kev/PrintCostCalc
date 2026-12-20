@@ -10,11 +10,27 @@
         <div class="card shadow-sm">
             <div class="card-body p-4">
                 <h5 class="card-title mb-3">Anmelden</h5>
+                {% if oidc_button %}
+                <a href="{{ url_for('oidc_login') }}" class="btn btn-primary w-100" id="oidc-login">
+                    <i class="bi bi-shield-lock"></i> {{ oidc_button }}
+                </a>
+                {% endif %}
+                {% if local_mode %}
+                <div class="alert alert-warning small mt-3 mb-3">
+                    Notzugang: Anmeldung mit Passwort, nur für Admins.
+                </div>
+                {% endif %}
+                {% if password_form %}
+                {% if oidc_button and not local_mode %}
+                <div class="d-flex align-items-center my-3 text-muted small">
+                    <hr class="flex-grow-1"><span class="px-2">oder mit Passwort</span><hr class="flex-grow-1">
+                </div>
+                {% endif %}
                 <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="mb-3">
                         <label for="username" class="form-label">Benutzername</label>
                         <input type="text" class="form-control" id="username" name="username"
-                               required autofocus>
+                               required {% if not oidc_button or local_mode %}autofocus{% endif %}>
                     </div>
                     <div class="mb-3">
                         <label for="password" class="form-label">Passwort</label>
@@ -25,8 +41,9 @@
                         <input type="checkbox" class="form-check-input" id="remember" name="remember">
                         <label class="form-check-label" for="remember">Angemeldet bleiben</label>
                     </div>
-                    <button type="submit" class="btn btn-primary w-100">Anmelden</button>
+                    <button type="submit" class="btn {{ 'btn-outline-secondary' if oidc_button and not local_mode else 'btn-primary' }} w-100">Anmelden</button>
                 </form>
+                {% endif %}
             </div>
         </div>
     </div>
