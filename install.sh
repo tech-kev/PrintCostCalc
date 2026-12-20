@@ -318,6 +318,12 @@ PORT=${PORT}
 # Anzahl Reverse-Proxys vor der App, z. B. 2 für Cloudflare + Nginx Proxy Manager.
 # Nur dann wertet die App X-Forwarded-For aus (echte Client-IP für Login-Sperre und Logs).
 PCC_TRUSTED_PROXIES=0
+# Login über OIDC (Authentik), siehe README „Login über Authentik“. Ab Werk aus.
+#OIDC_ENABLED=true
+#OIDC_ISSUER=https://auth.example.org/application/o/printcostcalc/
+#OIDC_CLIENT_ID=
+#OIDC_CLIENT_SECRET=
+#APP_BASE_URL=https://printcostcalc.example.org
 ENVEOF
     chown printcostcalc:printcostcalc "$INSTALL_DIR/.env"
     chmod 600 "$INSTALL_DIR/.env"

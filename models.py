@@ -15,6 +15,28 @@ class User(UserMixin, db.Model):
     is_admin = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     calculations = db.relationship('Calculation', backref='user', lazy=True, cascade='all, delete-orphan')
+    oidc_identities = db.relationship('OidcIdentity', backref='user', lazy=True, cascade='all, delete-orphan')
+
+
+class OidcIdentity(db.Model):
+    """Verknüpfung eines Kontos mit einem Login beim Identity Provider (Authentik).
+
+    Zuordnung ausschließlich über (issuer, subject), nie über die E-Mail. issuer wird ohne
+    abschließenden Schrägstrich gespeichert (utils.oidc.normalize_issuer).
+    """
+    __tablename__ = 'oidc_identity'
+    __table_args__ = (
+        db.UniqueConstraint('issuer', 'subject', name='uq_oidc_identity_issuer_subject'),
+        db.UniqueConstraint('user_id', 'issuer', name='uq_oidc_identity_user_issuer'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False, index=True)
+    issuer = db.Column(db.String(255), nullable=False)
+    subject = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    last_login_at = db.Column(db.DateTime, nullable=True)
+    # Nur bei OIDC_RP_LOGOUT: letztes ID-Token als id_token_hint fürs Abmelden bei Authentik (serverseitig)
+    last_id_token = db.Column(db.Text, nullable=True)
 
 
 class Settings(db.Model):

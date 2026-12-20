@@ -57,6 +57,29 @@ def _read_key(path):
         return None
 
 
+def env_bool(name, default=False):
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on', 'ja')
+
+
+def read_secret(name):
+    """Wert aus NAME oder aus der Datei in NAME_FILE (Docker-Secret). NAME hat Vorrang."""
+    value = (os.environ.get(name) or '').strip()
+    if value:
+        return value
+    path = (os.environ.get(f'{name}_FILE') or '').strip()
+    if not path:
+        return ''
+    try:
+        with open(path, encoding='utf-8') as f:
+            return f.read().strip()
+    except OSError as exc:
+        logging.getLogger('config').error("%s_FILE nicht lesbar (%s): %s", name, path, exc.strerror)
+        return ''
+
+
 class Config:
     INSTANCE_DIR = os.environ.get('PCC_INSTANCE_DIR') or os.path.join(basedir, 'instance')
     SECRET_KEY = load_secret_key(INSTANCE_DIR)
@@ -73,3 +96,16 @@ class Config:
 
     # CSRF-Token gilt so lange wie die Sitzung (Seiten bleiben auf dem Handy oft stundenlang offen)
     WTF_CSRF_TIME_LIMIT = None
+
+    # Login über OIDC (Authentik). Endpunkte kommen aus der Discovery, geladen erst beim ersten Login.
+    OIDC_ENABLED = env_bool('OIDC_ENABLED')
+    OIDC_ISSUER = (os.environ.get('OIDC_ISSUER') or '').strip()
+    OIDC_CLIENT_ID = (os.environ.get('OIDC_CLIENT_ID') or '').strip()
+    OIDC_CLIENT_SECRET = read_secret('OIDC_CLIENT_SECRET')
+    OIDC_SCOPES = (os.environ.get('OIDC_SCOPES') or '').strip() or 'openid profile email'
+    OIDC_BUTTON_LABEL = (os.environ.get('OIDC_BUTTON_LABEL') or '').strip() or 'Mit Authentik anmelden'
+    OIDC_AUTO_CREATE = env_bool('OIDC_AUTO_CREATE')
+    OIDC_ALLOWED_GROUPS = [g.strip() for g in (os.environ.get('OIDC_ALLOWED_GROUPS') or '').split(',') if g.strip()]
+    OIDC_ONLY = env_bool('OIDC_ONLY')
+    OIDC_RP_LOGOUT = env_bool('OIDC_RP_LOGOUT')
+    APP_BASE_URL = (os.environ.get('APP_BASE_URL') or '').strip().rstrip('/')

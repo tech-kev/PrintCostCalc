@@ -69,6 +69,14 @@ def csp_nonce():
     return g.csp_nonce
 
 
+def _form_action():
+    """'self' – plus Authentik, wenn OIDC an ist: „Mit Authentik verbinden“ und das Abmelden bei
+    Authentik sind POST-Formulare, die dorthin weiterleiten; form-action gilt auch für Weiterleitungen."""
+    from utils import oidc
+    origin = oidc.issuer_origin() if oidc.enabled() else None
+    return f"form-action 'self' {origin}" if origin else "form-action 'self'"
+
+
 def _csp():
     return '; '.join([
         "default-src 'self'",
@@ -83,7 +91,7 @@ def _csp():
         "worker-src 'self'",
         "object-src 'none'",
         "base-uri 'self'",
-        "form-action 'self'",
+        _form_action(),
         "frame-ancestors 'none'",
     ])
 

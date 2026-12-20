@@ -340,3 +340,25 @@ def test_upgrade_from_schema_3_adds_parse_attempts(tmp_path, monkeypatch):
     assert [r[:3] for r in after] == before and all(r[3] == 0 for r in after)
     assert _versions(db_path)[-1] == migrations.latest_version()
     assert glob.glob(str(instance / 'backups' / 'printcostcalc_*_v3.db'))
+
+
+def test_m019_oidc_identity_table(tmp_path):
+    """Login über OIDC: Tabelle oidc_identity mit Unique-Index auf (issuer, subject); Benutzer bleiben."""
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    db_path = str(instance / 'printcostcalc.db')
+    _run_init(str(instance), db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute('DELETE FROM schema_version WHERE version >= 19')
+    conn.execute('DROP TABLE oidc_identity')                  # Schema wie vor Migration 19
+    conn.execute("INSERT INTO user (id, username, password_hash, is_admin) VALUES (1, 'kevin', 'x', 1)")
+    conn.commit()
+    conn.close()
+    res = _run_init(str(instance), db_path)
+    assert res['from'] == 18 and res['to'] >= 19
+    conn = sqlite3.connect(db_path)
+    assert conn.execute('SELECT username FROM user').fetchall() == [('kevin',)]
+    conn.execute("INSERT INTO oidc_identity (user_id, issuer, subject) VALUES (1, 'https://idp/app', 'abc')")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO oidc_identity (user_id, issuer, subject) VALUES (2, 'https://idp/app', 'abc')")
+    conn.close()

@@ -30,6 +30,9 @@
                                     {% else %}
                                     <span class="badge bg-secondary">Benutzer</span>
                                     {% endif %}
+                                    {% if user.oidc_identities %}
+                                    <span class="badge text-bg-info" title="Mit Authentik verknüpft">Authentik</span>
+                                    {% endif %}
                                 </td>
                                 <td>{{ user.created_at.strftime('%d.%m.%Y') if user.created_at else '-' }}</td>
                                 <td class="text-end">

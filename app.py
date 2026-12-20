@@ -7,7 +7,7 @@ from functools import wraps
 from io import BytesIO
 
 from flask import (Flask, abort, flash, jsonify, redirect, render_template,
-                   request, send_file, url_for)
+                   request, send_file, session, url_for)
 from flask_login import (LoginManager, current_user, login_required,
                          login_user, logout_user)
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -35,6 +35,7 @@ login_manager.login_message = 'Bitte melde dich an.'
 login_manager.login_message_category = 'warning'
 
 
+import oidc_routes  # noqa: E402
 import plan_routes  # noqa: E402
 
 
@@ -48,6 +49,7 @@ def _static_cache_buster(endpoint, values):
             pass
 
 plan_routes.register(app)
+oidc_routes.register(app)
 
 
 @login_manager.user_loader
@@ -97,7 +99,12 @@ def login():
         return redirect(url_for('calculation_new'))
     if User.query.count() == 0:
         return redirect(url_for('setup'))
+    page = oidc_routes.login_page_context()
     if request.method == 'POST':
+        if not page['password_form']:
+            # OIDC_ONLY: Passwort-Login nur über den Notzugang /login?local=1 (nur Admins)
+            flash('Die Anmeldung läuft über Authentik.', 'warning')
+            return render_template('login.html', **page), 403
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         remember = request.form.get('remember') == 'on'
@@ -107,19 +114,21 @@ def login():
             app.logger.warning("Login blocked (too many failures) for user '%s' from %s",
                                log_safe(username), request.remote_addr)
             flash(f'Zu viele Fehlversuche – bitte in {max(1, round(wait / 60))} Minuten erneut versuchen.', 'danger')
-            return render_template('login.html'), 429
+            return render_template('login.html', **page), 429
         user = User.query.filter_by(username=username).first()
         # Auch bei unbekanntem Benutzer einen Hash prüfen: gleiche Laufzeit, keine Benutzernamen-Erkennung
         hash_ok = check_password_hash(user.password_hash if user else _dummy_hash(), password)
-        if user and hash_ok:
+        # Notzugang bei OIDC_ONLY: nur Admins
+        if user and hash_ok and (not page['local_mode'] or user.is_admin):
             login_throttle.succeeded(keys[0][1])
             login_user(user, remember=remember)
-            app.logger.info("User '%s' logged in", log_safe(username))
+            app.logger.info("User '%s' logged in%s", log_safe(username),
+                            ' (Notzugang, OIDC_ONLY)' if page['local_mode'] else '')
             return redirect(url_for('calculation_new'))
         login_throttle.failed(keys)
         app.logger.warning("Failed login attempt for user '%s' from %s", log_safe(username), request.remote_addr)
         flash('Ungültiger Benutzername oder Passwort.', 'danger')
-    return render_template('login.html')
+    return render_template('login.html', **page)
 
 
 _DUMMY_HASH = []
@@ -140,8 +149,11 @@ def _password_error(password):
 @app.route('/logout', methods=['POST'])
 @login_required
 def logout():
+    # Ab Werk nur lokal abmelden; mit OIDC_RP_LOGOUT zusätzlich bei Authentik (nur OIDC-Sitzungen)
+    target = oidc_routes.logout_redirect_target(current_user)
     logout_user()
-    return redirect(url_for('login'))
+    session.pop(oidc_routes.SESSION_FLAG, None)
+    return redirect(target or url_for('login'))
 
 
 @app.route('/setup', methods=['GET', 'POST'])

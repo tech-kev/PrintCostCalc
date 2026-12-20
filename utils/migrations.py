@@ -256,6 +256,11 @@ def _m018_duesenwechsel_einstellungen(conn):
     add_column_if_missing(conn, 'settings', 'plan_nozzle_change_weight', 'FLOAT DEFAULT 3.0')
 
 
+def _m019_oidc_login(conn):
+    from models import OidcIdentity
+    create_tables_if_missing(conn, OidcIdentity)
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -275,6 +280,7 @@ MIGRATIONS = [
     (16, 'FTP-Sync: Fehlschläge und nächster Versuch für die Anzeige', _m016_sync_status),
     (17, 'Druckplanung: Düse (Durchmesser, Flussart) je Plate', _m017_duese_je_plate),
     (18, 'Druckplanung: Zeit und Gewicht je Düsenwechsel', _m018_duesenwechsel_einstellungen),
+    (19, 'Login über OIDC (Authentik): Verknüpfung Konto ↔ (issuer, sub)', _m019_oidc_login),
 ]
 
 
