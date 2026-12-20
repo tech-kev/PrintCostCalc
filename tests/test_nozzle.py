@@ -1,5 +1,5 @@
 """Düsen-Schlüssel: Normalisierung, Vergleich, Beschriftung."""
-from utils.nozzle import (as_key, compatible, flow_from_type_code, norm_diameter, nozzle_key, nozzle_label,
+from utils.nozzle import (as_key, compatible, flow_from_flag3, flow_from_type_code, norm_diameter, nozzle_key, nozzle_label,
                           plate_nozzle_key)
 
 
@@ -33,8 +33,22 @@ def test_flow_from_type_code():
     assert flow_from_type_code('HH01') == 'high_flow'
     assert flow_from_type_code('HE00') == 'high_flow'
     assert flow_from_type_code('HU05') == 'high_flow'
-    for unknown in ('hardened_steel', 'stainless_steel', '', None, 'HX01', 'HS'):
+    # wie Bambu Studio: X1C ('HX01') und A2L ('HA00') haben nur Standard; H2C hängt den Durchmesser an
+    assert flow_from_type_code('HX01') == 'standard' and flow_from_type_code('HA00') == 'standard'
+    assert flow_from_type_code('HS01-0.4') == 'standard' and flow_from_type_code('HH01-0.6') == 'high_flow'
+    assert flow_from_type_code(' hh01 ') == 'high_flow'
+    # kein Düsen-Code (Material, Werkzeug wie der Cutter, unbekannte Flussart)
+    for unknown in ('hardened_steel', 'stainless_steel', '', None, 'HS', 'CS01', 'HT01', 'HB01', 'HSXX'):
         assert flow_from_type_code(unknown) is None
+
+
+def test_flow_from_flag3():
+    """P1/A1: Bits 10–12 von flag3 – 0 = Bambu-Hotend (Standard), 1 = E3D High Flow (wie Bambu Studio)."""
+    assert flow_from_flag3(31) == 'standard' and flow_from_flag3(671) == 'standard'     # A1, P1P (ha-bambulab)
+    assert flow_from_flag3(1 << 10) == 'high_flow' and flow_from_flag3((1 << 10) | 671) == 'high_flow'
+    assert flow_from_flag3(2 << 10) is None
+    for bad in (None, '31', True, 1.5):
+        assert flow_from_flag3(bad) is None
 
 
 def test_compatible():

@@ -228,7 +228,8 @@ def todo():
     data = view.build_planner(s, ws, spools, spool_err)
     events = _open_events()
     store.prune_todo_checks({st['item'].meta['plate'].id for st in data['result']['steps']}
-                            | {p.id for p in data['printing']})
+                            | {p.id for p in data['printing']},
+                            nozzle_keys={st['nozzle_check'] for st in data['result']['steps'] if st.get('nozzle_check')})
     return render_template('plan_todo.html', settings=s, d=data, ws=ws, spool_err=spool_err, events=events,
                            checks=store.get_checks(), now_local=view.local_now(s),
                            spool_by_id=view.spool_map(spools), plate_label=view.plate_label,

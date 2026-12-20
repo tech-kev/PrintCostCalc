@@ -89,6 +89,23 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
 {%- endif -%}
 {%- endmacro %}
 
+{# Eingebaute Düse im Kopf. Live vom Drucker (MQTT verbunden): data-printer-nozzle. Mit Planer-Daten (d.nozzle) auch
+   die Düse, mit der der Planer rechnet, wenn der Drucker sie gerade nicht (vollständig) meldet: data-assumed-nozzle.
+   Erwartet settings und ws im Kontext. #}
+{% macro installed_nozzle_badge(d=none) -%}
+{%- set live = settings.mqtt_enabled and ws and ws.mqtt_status == 'verbunden' -%}
+{%- set printer = (ws.printer_state or {}).get('nozzle') if live and ws else none -%}
+{%- set nz = d.nozzle if d and d.nozzle and d.nozzle.key else none -%}
+{%- if nz and (nz.source != 'mqtt' or not printer) -%}
+{%- set why = {'mqtt': 'Drucker gerade nicht verbunden – zuletzt gemeldete Düse',
+               'mqtt-druck': 'Der Drucker meldet nur den Durchmesser – Standard/HF vom letzten Druck mit dieser Düse übernommen',
+               'druck': 'Keine Meldung vom Drucker – Düse des laufenden bzw. zuletzt gedruckten Plates'}[nz.source] -%}
+<span class="badge fw-normal border border-dashed text-nowrap {{ 'bg-info-subtle text-info-emphasis border-info-subtle' if nz.key[1] == 'high_flow' else 'bg-body-secondary text-body' }}" title="Der Planer rechnet mit dieser Düse. {{ why }}" data-assumed-nozzle><i class="bi bi-funnel"></i> Düse {{ nz.label }} <span class="text-body-secondary">({{ 'zuletzt gemeldet' if nz.source == 'mqtt' else 'angenommen' }})</span></span>
+{%- elif printer and printer|nozzle_label(true) -%}
+<span class="badge fw-normal border text-nowrap {{ 'bg-info-subtle text-info-emphasis border-info-subtle' if printer.flow == 'high_flow' else 'bg-body-secondary text-body' }}" title="Eingebaute Düse laut Drucker{{ ' (Flussart nicht gemeldet)' if not printer.flow }}" data-printer-nozzle><i class="bi bi-funnel"></i> Düse {{ printer|nozzle_label(true) }}</span>
+{%- endif -%}
+{%- endmacro %}
+
 {# Geplanter Düsenwechsel vor einem Schritt: Abzeichen „Düse wechseln“ + „0.4 HF → 0.4 Standard“.
    nc = st.nozzle_change ({from_label, to_label, text, why}); missed = laut Drucker nicht gemacht #}
 {% macro nozzle_change(nc, missed=false) -%}

@@ -53,20 +53,31 @@ def plate_nozzle_key(nozzles):
     return keys[0] if len(keys) == 1 else None
 
 
+# Zweites Zeichen des Typcodes → Flussart (wie Bambu Studio, DevNozzleSystem.cpp: _str2_nozzle_flow_type).
+# A/X melden A2L bzw. X1C – dort gibt es nur Standard. U = TPU High Flow zählt als High Flow; T/B (andere
+# Bauformen) bleiben offen.
+_FLOW_CODES = {'S': 'standard', 'A': 'standard', 'X': 'standard', 'H': 'high_flow', 'E': 'high_flow',
+               'U': 'high_flow'}
+
+
 def flow_from_type_code(code):
     """Flussart aus dem Typcode des Druckers: 'HS01' → 'standard', 'HH01' → 'high_flow'.
 
-    Zweites Zeichen: S = Standard, H/E = High Flow, U = TPU High Flow. Ältere Modelle melden nur das Material
-    ('hardened_steel', 'stainless_steel') – daraus lässt sich die Flussart nicht ablesen → None."""
-    code = (code or '').strip()
-    if len(code) != 4 or not code[2:].isdigit() or not code[0].isalpha():
+    Aufbau wie in Bambu Studio: erstes Zeichen H = Düse (andere Buchstaben sind Werkzeuge wie der Cutter),
+    zweites die Flussart, dann zwei Ziffern für das Material; der H2C hängt den Durchmesser an ('HS01-0.4').
+    Ältere Modelle melden nur das Material ('hardened_steel', 'stainless_steel') → None."""
+    code = (code or '').strip().split('-', 1)[0].upper()
+    if len(code) != 4 or code[0] != 'H' or not code[2:].isdigit():
         return None
-    second = code[1].upper()
-    if second == 'S':
-        return 'standard'
-    if second in ('H', 'E', 'U'):
-        return 'high_flow'
-    return None
+    return _FLOW_CODES.get(code[1])
+
+
+def flow_from_flag3(flag3):
+    """Flussart aus print.flag3 (P1/A1 ohne Typcode): Bits 10–12 = 0 Bambu-Hotend (Standard), 1 = E3D High Flow
+    – so wertet es Bambu Studio aus (DeviceManager.cpp, flag_e3d). Sonst None."""
+    if isinstance(flag3, bool) or not isinstance(flag3, int):
+        return None
+    return {0: 'standard', 1: 'high_flow'}.get((flag3 >> 10) & 0b111)
 
 
 def compatible(a, b):

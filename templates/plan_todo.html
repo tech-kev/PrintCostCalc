@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button, stand_hint, nozzle_badge, nozzle_change with context %}
+{% from "_plan_macros.html" import color_dot, prio_badge, res_dot, need_chip, plate_img, project_badge, plate_edit_button, stand_hint, nozzle_badge, nozzle_change, installed_nozzle_badge with context %}
 {% from "_plan_ams.html" import ams_now_slots, ams_now_hint, ams_assign_modal, frozen_hint, present_button with context %}
 {% block title %}Nächste Schritte — PrintCostCalc{% endblock %}
 {% block body_attrs %}data-plan-autorefresh="1" data-plan-stamp="{{ plan_stamp }}"{% endblock %}
@@ -18,6 +18,7 @@
         <div>
             <h4 class="mb-0"><i class="bi bi-list-check"></i> Nächste Schritte</h4>
             {{ stand_hint() }}
+            {% set nozzle_badge_html = installed_nozzle_badge(d) %}{% if nozzle_badge_html|trim %}<div class="small mt-1">{{ nozzle_badge_html }}</div>{% endif %}
         </div>
         <div class="d-flex gap-1">
             {{ present_button(d) }}
@@ -225,7 +226,7 @@
                     {% if nc %}
                     <li class="list-group-item" data-nozzle-step>
                         <label class="d-flex align-items-center gap-2 mb-0">
-                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ p.id }}-nozzle" {{ 'checked' if (p.id ~ '-nozzle') in checks.todo }}>
+                            <input type="checkbox" class="form-check-input mt-0" data-todo-check="{{ st.nozzle_check }}" {{ 'checked' if st.nozzle_check in checks.todo }}>
                             {{ nozzle_change(nc) }}
                         </label>
                         {% if nc.why %}<div class="small text-body-secondary mt-1 plan-why"><i class="bi bi-info-circle"></i> {{ nc.why }}</div>{% endif %}

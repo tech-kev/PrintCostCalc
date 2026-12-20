@@ -1243,6 +1243,10 @@ def test_installed_nozzle_from_mqtt_running_or_last_print(setup_db, client):
     # der Drucker meldet etwas anderes → das gilt (Durchmesser als Zahl, Flussart unbekannt)
     _set_nozzle({'diameter': 0.6, 'flow': None, 'type': 'hardened_steel'})
     assert _build()['nozzle'] == {'key': ('0.6', None), 'label': '0.6', 'source': 'mqtt'}
+    # nur der Durchmesser gemeldet, und der passt zum laufenden Druck → dessen Flussart (sonst verschwände ein
+    # geplanter Wechsel HF ↔ Standard, bevor er gemacht ist)
+    _set_nozzle({'diameter': '0.4', 'flow': None, 'type': 'hardened_steel'})
+    assert _build()['nozzle'] == {'key': ('0.4', 'high_flow'), 'label': '0.4 HF', 'source': 'mqtt-druck'}
     _set_nozzle({'diameter': 0, 'flow': None, 'type': ''})              # unbrauchbare Meldung → wie keine
     assert _build()['nozzle']['source'] == 'druck'
     # Überwachung aus: die letzte Meldung zählt nicht mehr
@@ -1251,6 +1255,18 @@ def test_installed_nozzle_from_mqtt_running_or_last_print(setup_db, client):
     db.session.commit()
     assert _build()['nozzle'] == {'key': ('0.4', 'high_flow'), 'label': '0.4 HF', 'source': 'druck'}
     _nozzle_teardown()
+
+
+def test_nozzle_change_done_by_source():
+    from utils.plan_view import nozzle_change_done
+    to_std = {'to': ['0.4', 'standard']}
+    assert nozzle_change_done(to_std, ('0.4', 'standard'), 'mqtt') is True
+    assert nozzle_change_done(to_std, ('0.4', 'high_flow'), 'mqtt') is False
+    # Flussart nur angenommen: gleicher Durchmesser sagt nichts, ein anderer heißt „nicht gemacht“
+    assert nozzle_change_done(to_std, ('0.4', 'high_flow'), 'mqtt-druck') is None
+    assert nozzle_change_done(to_std, ('0.6', 'standard'), 'mqtt-druck') is False
+    assert nozzle_change_done(to_std, ('0.4', 'high_flow'), 'druck') is None
+    assert nozzle_change_done(None, ('0.4', 'standard'), 'mqtt') is None
 
 
 def test_nozzle_reaches_planner_and_cache_key(setup_db, client, monkeypatch):
@@ -1405,11 +1421,12 @@ def test_mixed_nozzles_are_bundled_and_shown_with_checkbox(setup_db, client):
         page = client.get(url).get_data(as_text=True)
         assert len(shown.findall(_text(page))) >= 1, url
     todo = client.get('/plan/jetzt').get_data(as_text=True)
-    assert f'data-todo-check="{plate.id}-nozzle"' in todo
-    assert todo.count('-nozzle"') == 1, 'nur der Schritt mit Düsenwechsel bekommt den Haken'
+    check = f'{plate.id}-nozzle-0.4_high_flow-0.4_standard'
+    assert f'data-todo-check="{check}"' in todo
+    assert len(re.findall(r'data-todo-check="[^"]*-nozzle-', todo)) == 1, 'nur der Schritt mit Düsenwechsel bekommt den Haken'
     # Haken wird wie die AMS-Wechsel auf dem Server gemerkt
-    assert client.post('/api/plan/checks', json={'kind': 'todo', 'keys': [f'{plate.id}-nozzle'], 'checked': True}).status_code == 200
-    assert re.search(rf'data-todo-check="{plate.id}-nozzle"[^>]*checked', client.get('/plan/jetzt').get_data(as_text=True))
+    assert client.post('/api/plan/checks', json={'kind': 'todo', 'keys': [check], 'checked': True}).status_code == 200
+    assert re.search(rf'data-todo-check="{check}"[^>]*checked', client.get('/plan/jetzt').get_data(as_text=True))
     # Düse gewechselt (Drucker meldet Standard): jetzt zuerst die Standard-Drucke, der Wechsel steht vor den HF
     _set_nozzle(MQTT_STD)
     d = _build()
@@ -1418,6 +1435,36 @@ def test_mixed_nozzles_are_bundled_and_shown_with_checkbox(setup_db, client):
     assert steps[0].get('nozzle_change') is None and d['result']['totals']['nozzle_changes'] == 1
     assert steps[2]['nozzle_change']['text'] == 'Düse wechseln: 0.4 Standard → 0.4 HF'
     assert 'nozzle_change' not in PlanQueueEntry.query.filter_by(plate_id=plate.id).first().snapshot
+    PlanQueueEntry.query.delete()
+    db.session.commit()
+    _nozzle_teardown()
+
+
+def test_nozzle_check_does_not_come_back_checked(setup_db, client):
+    """Haken am Düsenwechsel: Fällt der Wechsel weg (Düse inzwischen gewechselt), verschwindet auch der Haken –
+    braucht dieselbe Plate später wieder einen Wechsel, steht er offen da."""
+    import re
+    from models import PlanQueueEntry, db
+    from utils.plan_store import get_checks, queue_add
+    _nozzle_setup(client)
+    hf, std = _black('5_chk-hf.gcode.3mf', NOZZLE_HF), _black('5_chk-std.gcode.3mf', NOZZLE_STD)
+    queue_add([hf.plates[0].id, std.plates[0].id])
+    db.session.commit()
+
+    def boxes():
+        html = client.get('/plan/jetzt').get_data(as_text=True)
+        return re.findall(r'data-todo-check="(\d+-nozzle-[^"]*)"([^>]*)', html)
+
+    _set_nozzle(MQTT_STD)                            # Standard drin: erst Standard, dann Wechsel auf HF
+    key = f'{hf.plates[0].id}-nozzle-0.4_standard-0.4_high_flow'
+    assert [k for k, _ in boxes()] == [key]
+    client.post('/api/plan/checks', json={'kind': 'todo', 'keys': [key], 'checked': True})
+    assert 'checked' in boxes()[0][1]
+    _set_nozzle(MQTT_HF)                             # gewechselt: HF zuerst, Wechsel jetzt vor der Standard-Plate
+    assert [k for k, c in boxes()] == [f'{std.plates[0].id}-nozzle-0.4_high_flow-0.4_standard']
+    assert key not in get_checks()['todo']
+    _set_nozzle(MQTT_STD)                            # wieder Standard: derselbe Wechsel wie am Anfang – offen
+    assert boxes() == [(key, ' ')]
     PlanQueueEntry.query.delete()
     db.session.commit()
     _nozzle_teardown()
@@ -1483,7 +1530,14 @@ def _check_nozzles(d, label):
     Rückgabe: Anzahl der Schritte mit Düsenwechsel."""
     from utils.nozzle import as_key, compatible, nozzle_label, plate_nozzle_key
     r, cfg, nz = d['result'], d['config'], d['nozzle']
-    assert nz['key'] == cfg.nozzle and nz['source'] in ('mqtt', 'druck', None), f'{label}: Düse {nz}'
+    assert nz['key'] == cfg.nozzle and nz['source'] in ('mqtt', 'mqtt-druck', 'druck', None), f'{label}: Düse {nz}'
+    if nz['source'] == 'mqtt-druck':
+        # Drucker meldet nur den Durchmesser – der gilt, die Flussart kommt aus einem Druck
+        from utils.worker import get_state
+        reported = as_key((get_state().printer_state or {}).get('nozzle'))
+        assert reported and reported[1] is None and reported[0] == nz['key'][0] and nz['key'][1], f'{label}: Düse {nz}'
+    # Haken-Schlüssel nur an Schritten mit Düsenwechsel
+    assert all(bool(st.get('nozzle_check')) == bool(st.get('nozzle_change')) for st in r['steps']), label
     assert (nz['key'] is None) == (nz['source'] is None) == (nz['label'] is None), f'{label}: Düse {nz}'
     if nz['key'] is not None:
         assert nz['label'] == nozzle_label(nz['key'], long=True)

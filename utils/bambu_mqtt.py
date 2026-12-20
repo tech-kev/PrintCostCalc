@@ -14,7 +14,7 @@ Ausgewertete Felder (alle unter "print"), Namen geprüft gegen pybambu models.py
   gcode_state, subtask_name, gcode_file, mc_percent, mc_remaining_time, plate_idx,
   ams.ams[].id, ams.ams[].tray[].{id, tray_type, tray_color (RRGGBBAA), tray_info_idx,
   tray_sub_brands, tray_uuid, cols}, ams.tray_exist_bits,
-  device.nozzle.info[].{id, diameter, type} bzw. nozzle_diameter, nozzle_type (Info.info_update).
+  device.nozzle.info[].{id, diameter, type} bzw. nozzle_diameter, nozzle_type, flag3 (Info.info_update).
 P1/P2/A1-Drucker senden nur geänderte Werte → Berichte werden in einen Gesamtzustand
 gemergt (Listen mit "id" werden pro id zusammengeführt, wie in pybambu).
 """
@@ -27,7 +27,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from utils.nozzle import flow_from_type_code, norm_diameter
+from utils.nozzle import flow_from_flag3, flow_from_type_code, norm_diameter
 
 logger = logging.getLogger(__name__)
 
@@ -101,14 +101,18 @@ def extract_nozzle(state):
     entries = [e for e in info if isinstance(e, dict)] if isinstance(info, list) else []
     # Düse 0 zuerst (bei Druckern mit zwei Düsen die rechte), sonst die erste brauchbare
     entries.sort(key=lambda e: str(e.get('id')) != '0')
-    candidates = [(e.get('diameter'), e.get('type')) for e in entries]
-    candidates.append((p.get('nozzle_diameter'), p.get('nozzle_type')))
-    for diameter, code in candidates:
+    candidates = [(e.get('diameter'), e.get('type'), False) for e in entries]
+    candidates.append((p.get('nozzle_diameter'), p.get('nozzle_type'), True))
+    for diameter, code, legacy in candidates:
         d = norm_diameter(diameter)
         if d is None:
             continue
         code = code.strip() if isinstance(code, str) else ''
-        return {'diameter': d, 'flow': flow_from_type_code(code), 'type': code}
+        flow = flow_from_type_code(code)
+        if flow is None and legacy:
+            # P1/A1 melden nur das Material – die Flussart steht dann in flag3 (wie in Bambu Studio)
+            flow = flow_from_flag3(p.get('flag3'))
+        return {'diameter': d, 'flow': flow, 'type': code}
     return None
 
 

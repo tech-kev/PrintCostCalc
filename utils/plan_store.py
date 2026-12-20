@@ -402,12 +402,16 @@ def spools_left_ams(spool_ids, commit=False):
         set_checks('spool', [f'spool:{i}' for i in ids], False, commit=commit)
 
 
-def prune_todo_checks(plate_ids):
-    """Haken von AMS-Wechseln für Plates entfernen, die nicht mehr im Plan stehen."""
+def prune_todo_checks(plate_ids, nozzle_keys=None):
+    """Haken von AMS-Wechseln für Plates entfernen, die nicht mehr im Plan stehen. Mit nozzle_keys bleiben von
+    den Düsenwechsel-Haken nur die der aktuell geplanten Wechsel – fällt ein Wechsel weg (Düse inzwischen
+    gewechselt), kommt er später nicht schon abgehakt wieder."""
     q = get_queue()
     data = dict(q.checks or {})
     todo = data.get('todo') or []
-    keep = [k for k in todo if k.split('-', 1)[0] in {str(p) for p in plate_ids}]
+    plates = {str(p) for p in plate_ids}
+    keep = [k for k in todo if k.split('-', 1)[0] in plates
+            and (nozzle_keys is None or '-nozzle' not in k or k in nozzle_keys)]
     if len(keep) != len(todo):
         data['todo'] = keep
         q.checks = data
