@@ -4,6 +4,7 @@ Beispiel-Reports: tests/fixtures/bambu_reports_pybambu.json – Auszug aus den M
 ha-bambulab/pybambu (MIT), nur die ausgewerteten Felder.
 """
 import copy
+import re
 import json
 import os
 
@@ -82,15 +83,26 @@ def test_extract_nozzle_p2s(reports):
 
 
 def test_extract_nozzle_older_printers(reports):
-    """Ohne Flussart: X1C meldet den Typcode 'HX01', A1/P1P nur das Material – die Flussart bleibt offen."""
-    assert extract_nozzle(copy.deepcopy(reports['MOCK-X1CMULTIAMS'])) == {'diameter': '0.4', 'flow': None, 'type': 'HX01'}
+    """Ältere Modelle wie Bambu Studio: X1C meldet 'HX01' (nur Standard), A1/P1P nur das Material – die Flussart
+    steht dort in flag3 (Bits 10–12: 0 = Bambu-Hotend, 1 = E3D High Flow). Ohne flag3 bleibt sie offen."""
+    assert extract_nozzle(copy.deepcopy(reports['MOCK-X1CMULTIAMS'])) == {
+        'diameter': '0.4', 'flow': 'standard', 'type': 'HX01'}
     for name in ('MOCK-A1', 'MOCK-P1PNOAMS'):
         assert extract_nozzle(copy.deepcopy(reports[name])) == {
-            'diameter': '0.4', 'flow': None, 'type': 'stainless_steel'}
+            'diameter': '0.4', 'flow': 'standard', 'type': 'stainless_steel'}
+    e3d = _nozzle_state(nozzle_diameter='0.4', nozzle_type='hardened_steel')
+    e3d['print']['flag3'] = (1 << 10) | 671
+    assert extract_nozzle(e3d)['flow'] == 'high_flow'
     # alte X1C-Firmware: device.nozzle.info ist eine Zahl, keine Liste → alte Felder
     old = {'print': {'device': {'nozzle': {'0': {'info': 8, 'temp': 23}, 'info': 69}},
                      'nozzle_diameter': '0.6', 'nozzle_type': 'hardened_steel'}}
     assert extract_nozzle(old) == {'diameter': '0.6', 'flow': None, 'type': 'hardened_steel'}
+    # flag3 gilt nur für die alten Felder; ein Typcode hat Vorrang (P2S meldet beides)
+    p2s = _nozzle_state(nozzle_diameter='0.4', nozzle_type='HH01')
+    p2s['print']['flag3'] = 0
+    assert extract_nozzle(p2s)['flow'] == 'high_flow'
+    # H2C: Typcode mit angehängtem Durchmesser
+    assert extract_nozzle(_nozzle_state(nozzle_diameter='0.4', nozzle_type='HS01-0.4'))['flow'] == 'standard'
     # beim P2S steht der Typcode auch im alten Feld
     assert extract_nozzle(_nozzle_state(nozzle_diameter='0.4', nozzle_type='HH01'))['flow'] == 'high_flow'
 
@@ -654,15 +666,20 @@ def test_nozzle_in_plan_header_and_page_stamp(plan_db, flask_app, client):
         report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'type': 'HS01'}]}}}})
         assert client.get('/api/plan/status').get_json()['stamp'] != stamp
         assert 'Düse 0.4 Standard</span>' in client.get('/plan/planner').get_data(as_text=True)
-        # ältere Drucker ohne Flussart: nur der Durchmesser, mit Hinweis im Tooltip
-        report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'type': 'HX01'}]}}}})
+        # Drucker ohne Flussart: nur der Durchmesser, mit Hinweis im Tooltip
+        report({'print': {'device': {'nozzle': {'info': [{'id': 0, 'type': 'HT01'}]}}}})
         html = client.get('/plan/planner').get_data(as_text=True)
         assert 'Düse 0.4</span>' in html and 'Flussart nicht gemeldet' in html
         # Verbindung weg → keine (möglicherweise veraltete) Düse im Kopf
         st = get_state()
         st.mqtt_status = 'getrennt'
         db.session.commit()
-        assert 'data-printer-nozzle' not in client.get('/plan/planner').get_data(as_text=True)
+        html = client.get('/plan/planner').get_data(as_text=True)
+        assert 'data-printer-nozzle' not in html
+        # … der Planer rechnet aber mit der zuletzt gemeldeten – das steht gekennzeichnet im Kopf
+        assert re.search(r'data-assumed-nozzle><i class="bi bi-funnel"></i> Düse 0.4\s*<span[^>]*>\(zuletzt gemeldet\)', html)
+        assert 'zuletzt gemeldet' in client.get('/plan/jetzt').get_data(as_text=True)
+        assert 'data-assumed-nozzle' not in client.get('/plan').get_data(as_text=True)     # Ordner: ohne Planer
     finally:
         s = Settings.query.first()
         st = get_state()

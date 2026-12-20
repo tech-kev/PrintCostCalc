@@ -361,7 +361,8 @@
     ]
    },
    "nozzle_diameter": "0.4",
-   "nozzle_type": "stainless_steel"
+   "nozzle_type": "stainless_steel",
+   "flag3": 31
   }
  },
  "MOCK-P1PNOAMS": {
@@ -379,7 +380,8 @@
     "ams": []
    },
    "nozzle_diameter": "0.4",
-   "nozzle_type": "stainless_steel"
+   "nozzle_type": "stainless_steel",
+   "flag3": 671
   }
  }
 }

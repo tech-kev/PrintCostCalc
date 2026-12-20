@@ -40,7 +40,8 @@ Kosten
       Leerlauf wert – lange Drucke wandern dadurch von selbst in Nacht und Arbeitszeit.
       Modus "wechsel": nur als Gleichstandsregel.
   * Anzahl der Düsenwechsel, je Wechsel `nozzle_weight` Spuleneinlagen – dadurch stehen Drucke mit gleicher
-    Düse von selbst zusammen. In einer "keine Wechsel davor"-Zone kostet er wie eine Einlage extra.
+    Düse von selbst zusammen. In einer "keine Wechsel davor"-Zone kommt NOCHANGE_PENALTY × `nozzle_weight` dazu
+    (wie bei Spulen: je Einlage NOCHANGE_PENALTY). Mit Gewicht 0 zählt nur noch seine Zeit (Modus "nacht").
   * Priorität "dringend" steht hart vorne, "niedrigst" hart am Ende. "hoch" zieht nach vorne,
     "niedrig" nach hinten – weich: eine Position ist einen halben bzw. einen viertel Spulenwechsel
     wert, Wechsel werden dafür also nicht in Serie erkauft. Die harten Regeln zählen je Plate, das
@@ -1489,17 +1490,28 @@ def _nozzle_reason(problem, order, track, pos, off, base_eval):
         if track[q][0] and compatible(keys[track[q][1]], keys[after]):
             k = q
             break
-    if k is None:
+    if k is None or not problem.nz_w:
         if back is not None:
             text += f' – {nozzle_label(keys[before], long=True)} kommt in Schritt {back + 1 + off} wieder rein'
+        if not problem.nz_w and (k is not None or back is not None):
+            # Gewicht 0: Der Planer zieht Drucke mit gleicher Düse nicht gezielt zusammen – ein Vergleich
+            # „spart einen Düsenwechsel“ läse sich sonst wie ein Fehler
+            text += ('; nach Düse gebündelt wird nicht (Einstellung „1 Düsenwechsel zählt wie … Spulenwechsel“ '
+                     'steht auf 0)')
         return text
     text += (f'; {to_label} war bis Schritt {k + off} eingebaut' if k + off else
              f'; {to_label} war vor Schritt 1 eingebaut')
+    # Fixierter Schritt: Der Wechsel steht fest, ein Vergleich mit dem Vorziehen ergäbe keinen Sinn
+    if pos in problem.pinned:
+        return text + f' (Schritt {pos + 1 + off} ist fixiert)'
     # Drucke mit dieser Düse ab hier bis zum nächsten Düsenwechsel – fixierte bleiben, wo sie sind
     nxt = next((q for q in range(pos + 1, n) if track[q][0]), n)
     seg = [q for q in range(pos, nxt) if problem.item_nz[order[q]] and q not in problem.pinned]
-    # Fixierte Plates dazwischen müssten mitwandern – dann gibt es keinen sinnvollen Vergleich
-    pinned = sorted(p for p in problem.pinned if k <= p < pos) or ([pos] if not seg else [])
+    seg_set = set(seg)
+    alt = list(order[:k]) + [order[q] for q in seg] + [order[q] for q in range(k, n) if q not in seg_set]
+    # Fixierte Plates, die dabei ihren Platz verlören (dazwischen oder im verschobenen Block) – dann gibt es
+    # keinen sinnvollen Vergleich
+    pinned = sorted(p for p in problem.pinned if alt[p] != order[p])
     if pinned:
         nums = ', '.join(str(p + 1 + off) for p in pinned)
         return text + f' (Schritt {nums} ist fixiert)'
@@ -1507,8 +1519,6 @@ def _nozzle_reason(problem, order, track, pos, off, base_eval):
         if not base_eval:
             base_eval.append(problem.evaluate(list(order)))
         b_cost, b_ins, b_end, b_nz = base_eval[0]
-        seg_set = set(seg)
-        alt = list(order[:k]) + [order[q] for q in seg] + [order[q] for q in range(k, n) if q not in seg_set]
         cost, ins, end, nz = problem.evaluate(alt)
     except Exception:
         return text

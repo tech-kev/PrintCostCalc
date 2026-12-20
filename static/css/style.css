@@ -561,3 +561,8 @@ details > summary.card-body {
 details > summary.card-body::-webkit-details-marker {
     display: none;
 }
+
+/* Angenommene Düse im Planer-Kopf (nicht live vom Drucker) */
+.border-dashed {
+    border-style: dashed !important;
+}

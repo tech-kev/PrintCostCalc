@@ -238,3 +238,36 @@ def test_spool_comeback_reason_names_nozzle_difference():
     whys = [a['why'] for st in r['steps'] for a in st['actions'] if a.get('why')]
     assert any('spart 1 Wechsel' in w and 'kostet aber einen Düsenwechsel mehr' in w for w in whys), whys
     # Gewicht 0 (Düse beeinflusst die Entscheidung nicht → nicht nennen): test_weight_and_time_zero_keep_the_order
+
+
+def test_reason_for_pinned_step_does_not_compare():
+    # Der Wechsel-Schritt selbst ist fixiert – „vorziehen“ ginge nicht, also kein Vergleich (früher stand hier
+    # u. U. „das wäre sogar besser, die Suche hat es nicht gefunden“)
+    items = [item(0, STD), item(1, HF), item(2, STD, pin=2)]
+    r = run(items, cfg(), base_order=['P0', 'P1', 'P2'])
+    st = r['steps'][2]
+    assert st['id'] == 'P2' and st['nozzle_change']
+    why = st['nozzle_change']['why']
+    assert why.endswith('(Schritt 3 ist fixiert)') and 'stattdessen' not in why, why
+
+
+def test_reason_names_pinned_plate_that_would_move():
+    # Schritt 5 (HF) vor Schritt 4 zu ziehen, verschöbe die fixierte Plate in Schritt 4 – kein Vergleich, sondern
+    # der Hinweis auf sie; Schritt 3 lässt sich ohne Fixierung vergleichen
+    items = [item(0, HF), item(1, STD), item(2, HF), item(3, STD, pin=3), item(4, HF)]
+    r = run(items, cfg(nozzle=HF, nozzle_weight=0.1), base_order=['P0', 'P1', 'P2', 'P3', 'P4'])
+    assert r['order'] == ['P0', 'P1', 'P2', 'P3', 'P4']
+    why = {st['id']: (st['nozzle_change'] or {}).get('why') for st in r['steps']}
+    assert why['P4'].endswith('(Schritt 4 ist fixiert)') and 'stattdessen' not in why['P4'], why['P4']
+    assert why['P3'].endswith('(Schritt 4 ist fixiert)'), why['P3']
+    assert 'Schritt 3 stattdessen vor Schritt 2' in why['P2'], why['P2']
+
+
+def test_reason_with_weight_zero_says_bundling_is_off():
+    items = [item(i, [STD, HF][i % 2]) for i in range(4)]
+    r = run(items, cfg(nozzle_weight=0, nozzle_change_s=0), base_order=['P0', 'P1', 'P2', 'P3'])
+    whys = [st['nozzle_change']['why'] for st in r['steps'] if st['nozzle_change']]
+    assert len(whys) == 3
+    # ab dem zweiten Wechsel war die Düse schon mal drin – statt „spart einen Düsenwechsel“ der Hinweis
+    assert all('spart' not in w and 'stattdessen' not in w for w in whys), whys
+    assert all('nach Düse gebündelt wird nicht' in w for w in whys[1:]), whys

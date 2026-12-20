@@ -461,27 +461,34 @@ def _setting(settings, name, default):
 def installed_nozzle(settings, worker_state, printing_plates=()):
     """Eingebaute Düse als (Schlüssel, Quelle).
 
-    'mqtt':  Der Drucker meldet sie (auch der letzte bekannte Wert, wenn die Verbindung gerade weg ist).
-    'druck': Ohne Meldung die Düse der gerade druckenden, sonst der zuletzt gedruckten Plate mit Düsenangabe.
-    None:    unbekannt – der Planer nimmt dann an, dass die Düse zum ersten Druck passt."""
+    'mqtt':       Der Drucker meldet sie (auch der letzte bekannte Wert, wenn die Verbindung gerade weg ist).
+    'mqtt-druck': Der Drucker meldet nur den Durchmesser; die Flussart stammt von der gerade druckenden bzw.
+                  zuletzt gedruckten Plate mit gleichem Durchmesser.
+    'druck':      Ohne Meldung die Düse der gerade druckenden, sonst der zuletzt gedruckten Plate mit Düsenangabe.
+    None:         unbekannt – der Planer nimmt dann an, dass die Düse zum ersten Druck passt."""
     ps = (worker_state.printer_state or {}) if worker_state else {}
+
+    def from_prints():
+        # zuletzt gestartete zuerst, dann die zuletzt gedruckten
+        printing = sorted(printing_plates or (),
+                          key=lambda p: (p.started_at is not None, p.started_at or datetime.min, p.id), reverse=True)
+        for p in printing:
+            yield plate_nozzle_key(p.nozzles)
+        for p in (PlanPlate.query.filter(PlanPlate.printed_at.isnot(None))
+                  .order_by(PlanPlate.printed_at.desc(), PlanPlate.id.desc()).limit(NOZZLE_LOOKBACK)):
+            yield plate_nozzle_key(p.nozzles)
+
     if settings.mqtt_enabled:
         key = as_key(ps.get('nozzle'))
         if key is not None:
-            return key, 'mqtt'
-    # zuletzt gestartete zuerst
-    for p in sorted(printing_plates or (), key=lambda p: (p.started_at is not None, p.started_at or datetime.min, p.id),
-                    reverse=True):
-        key = plate_nozzle_key(p.nozzles)
-        if key is not None:
-            return key, 'druck'
-    recent = (PlanPlate.query.filter(PlanPlate.printed_at.isnot(None))
-              .order_by(PlanPlate.printed_at.desc(), PlanPlate.id.desc()).limit(NOZZLE_LOOKBACK).all())
-    for p in recent:
-        key = plate_nozzle_key(p.nozzles)
-        if key is not None:
-            return key, 'druck'
-    return None, None
+            if key[1] is not None:
+                return key, 'mqtt'
+            # Ohne Flussart passt die Düse sonst zu Standard und HF – ein geplanter Wechsel HF ↔ Standard
+            # verschwände dann, bevor er gemacht ist. Die Flussart des letzten Drucks mit diesem Durchmesser gilt.
+            flow = next((k[1] for k in from_prints() if k is not None and k[0] == key[0] and k[1]), None)
+            return ((key[0], flow), 'mqtt-druck') if flow else (key, 'mqtt')
+    key = next((k for k in from_prints() if k is not None), None)
+    return (key, 'druck') if key is not None else (None, None)
 
 
 def nozzle_change_snapshot(change):
@@ -499,11 +506,25 @@ def nozzle_change_snapshot(change):
 
 def nozzle_change_done(change, nozzle, source):
     """Ist der Düsenwechsel des laufenden Schritts gemacht? True/False nur, wenn der Drucker die Düse meldet –
-    sonst None (die aus dem laufenden Druck abgeleitete Düse sagt darüber nichts)."""
+    sonst None (die aus dem laufenden Druck abgeleitete Düse sagt darüber nichts). Meldet er nur den
+    Durchmesser, zählt nur ein falscher Durchmesser als „nicht gemacht“."""
     to = as_key((change or {}).get('to'))
-    if to is None or nozzle is None or source != 'mqtt':
+    if to is None or nozzle is None:
         return None
-    return compatible(nozzle, to)
+    if source == 'mqtt':
+        return compatible(nozzle, to)
+    if source == 'mqtt-druck':
+        return False if nozzle[0] != to[0] else None
+    return None
+
+
+def nozzle_check_key(plate_id, change):
+    """Haken für den Düsenwechsel in „Nächste Schritte“. Enthält von und nach: Ändert sich der Wechsel (andere
+    Düse eingebaut), erscheint er wieder offen statt mit einem alten Haken."""
+    def part(key):
+        key = as_key(key)
+        return '_'.join(x for x in key if x) if key else 'x'
+    return f'{plate_id}-nozzle-{part(change.get("from"))}-{part(change.get("to"))}'
 
 
 # ── Ergebnis-Cache der Planberechnung ────────────────────────────────────
@@ -743,6 +764,10 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
             base = (plate.printed_count or 0) + (1 if plate.status == 'druckt' else 0)
             seen[plate.id] = seen.get(plate.id, base) + 1
             st['label'] = st['item'].label = _copy_label(plate, seen[plate.id])
+    # Haken-Schlüssel für den Düsenwechsel („Nächste Schritte“), je Plate und Wechsel
+    for st in result['steps']:
+        st['nozzle_check'] = (nozzle_check_key(st['item'].meta['plate'].id, st['nozzle_change'])
+                              if st.get('nozzle_change') else None)
     for w in result['warnings']:
         sp = (resources.get(w['resource']) or {}).get('spool')
         w['spool_id'] = sp['id'] if sp else None

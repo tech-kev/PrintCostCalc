@@ -1,15 +1,10 @@
 {# Kopf der Druckplanung: Titel, Reiter, Statusmeldungen. Erwartet: settings, ws, spool_err, events, plan_stand #}
-{% from "_plan_macros.html" import stand_hint with context %}
-{# Eingebaute Düse laut Drucker (MQTT) – nur bei bestehender Verbindung, sonst kann sie veraltet sein #}
-{% set printer_nozzle = (ws.printer_state or {}).get('nozzle') if settings.mqtt_enabled and ws.mqtt_status == 'verbunden' else none %}
-{% set printer_nozzle_text = printer_nozzle|nozzle_label(true) if printer_nozzle else '' %}
+{% from "_plan_macros.html" import stand_hint, installed_nozzle_badge with context %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <div class="d-flex flex-wrap align-items-baseline column-gap-3">
         <h3 class="mb-0"><i class="bi bi-kanban"></i> Druckplanung</h3>
         {{ stand_hint() }}
-        {% if printer_nozzle_text %}
-        <span class="badge fw-normal border text-nowrap {{ 'bg-info-subtle text-info-emphasis border-info-subtle' if printer_nozzle.flow == 'high_flow' else 'bg-body-secondary text-body' }}" title="Eingebaute Düse laut Drucker{{ ' (Flussart nicht gemeldet)' if not printer_nozzle.flow }}" data-printer-nozzle><i class="bi bi-funnel"></i> Düse {{ printer_nozzle_text }}</span>
-        {% endif %}
+        {{ installed_nozzle_badge(d if d is defined else none) }}
     </div>
     <div class="d-flex flex-wrap gap-2">
         <ul class="nav nav-pills">
