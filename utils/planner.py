@@ -1421,8 +1421,15 @@ def _comeback_reason(problem, order, raw, res_info, a, pos, k, out, off, base_ev
     name = _res_name(res_info, res)
     reuse = a['moved_from'] if a.get('moved_from') is not None else pos
     need_at = out['moved_from'] if out.get('moved_from') is not None else k
-    text = (f'{name} kommt wieder rein für Schritt {reuse + 1 + off} – musste in Schritt {k + 1 + off} raus, '
-            f'weil {"dort" if need_at == k else f"für Schritt {need_at + 1 + off}"} alle Slots gebraucht wurden')
+    where = "dort" if need_at == k else f"für Schritt {need_at + 1 + off}"
+    if len(raw[need_at]['need']) >= SLOTS:
+        why = f'{where} alle Slots gebraucht wurden'
+    else:
+        # Nicht alle Slots belegt: Eine neue Spule brauchte einen Slot, und diese war am längsten nicht dran
+        taker = next((b['res'] for b in raw[k]['actions'] if b['type'] == 'in' and b['slot'] == out['slot']), None)
+        what = f' für {_res_name(res_info, taker)}' if taker is not None else ''
+        why = f'{where} ein Slot{what} gebraucht wurde und sie erst in Schritt {reuse + 1 + off} wieder dran ist'
+    text = f'{name} kommt wieder rein für Schritt {reuse + 1 + off} – musste in Schritt {k + 1 + off} raus, weil {why}'
     # Drucke mit dieser Spule ab dem Wiedereinlegen, bis sie das nächste Mal rausgeht
     n = len(raw)
     nxt_out = next((q for q in range(pos + 1, n)
@@ -1458,12 +1465,18 @@ def _comeback_reason(problem, order, raw, res_info, a, pos, k, out, off, base_ev
     elif d_nz < 0:
         text += f', spart {"außerdem" if d_ins < 0 else "aber"} {_n_nozzle(-d_nz)}'
     if cost - b_cost >= URGENT_VIOLATION / 2:
-        text += ', verstößt aber gegen die Priorität „dringend“ bzw. „am niedrigsten“'
+        text += _prio_violation_text(d_ins < 0 or dt <= -900 or d_nz < 0)
     elif cost < b_cost - problem.config.stability_margin:
         text += ' – das wäre sogar besser, die Suche hat es nicht gefunden'
     elif cost < b_cost:
         text += ' – das wäre minimal besser; der Plan bleibt aber stabil, solange es keine klare Verbesserung gibt'
     return text
+
+
+def _prio_violation_text(gain):
+    """Anhang für eine Alternative, die gegen die Priorität verstößt. "aber" nur, wenn sie einen Vorteil hätte."""
+    return ((', verstößt aber' if gain else ', verstößt außerdem')
+            + ' gegen die Priorität „dringend“ bzw. „am niedrigsten“')
 
 
 def _n_nozzle(n):
@@ -1535,7 +1548,7 @@ def _nozzle_reason(problem, order, track, pos, off, base_eval):
     text += (f'. {steps_txt} stattdessen vor Schritt {k + 1 + off} zu drucken '
              + ', '.join(parts[:-1]) + f' und {parts[-1]}')
     if cost - b_cost >= URGENT_VIOLATION / 2:
-        text += ', verstößt aber gegen die Priorität „dringend“ bzw. „am niedrigsten“'
+        text += _prio_violation_text(d_nz < 0 or d_ins < 0 or dt <= -900)
     elif cost < b_cost - problem.config.stability_margin:
         text += ' – das wäre sogar besser, die Suche hat es nicht gefunden'
     elif cost < b_cost:
@@ -1644,7 +1657,9 @@ def _describe(problem, items, order, sim, res_info, config, retire=(), replaced=
             reasons.append(nozzle_change['why'])
         for a in outs:
             name = _res_name(res_info, a['res'])
-            if a['res'] in retire:
+            # "leer" nur, wenn sie danach nicht mehr gebraucht wird: Eine Spule, die erst später aufgebraucht
+            # wird (z. B. als Nachfüllpaar), geht hier nur raus, weil sie bis dahin nicht dran ist
+            if a['res'] in retire and a.get('next_use') is None:
                 reasons.append(f'{name} raus, weil laut Prognose leer bzw. nicht mehr ausreichend')
             elif isinstance(a['res'], str) and a['res'].startswith('unknown:'):
                 reasons.append(f'Slot {a["slot"] + 1} raus, weil die Belegung unbekannt ist und der Slot gebraucht wird')

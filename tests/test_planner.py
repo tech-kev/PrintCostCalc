@@ -834,6 +834,29 @@ def test_comeback_reason_explains_why_spool_had_to_leave():
     assert 'Priorität' in why
 
 
+def test_comeback_reason_for_spool_used_up_later_names_slot_taker():
+    # Schwarz (50 g) wird erst im letzten Schritt mit Nachfüllspule aufgebraucht. Im ersten Schritt muss sie
+    # nur raus, weil Blau einen Slot braucht – nicht, weil sie leer wäre; auch nicht „alle Slots gebraucht“.
+    res = dict(RES)
+    res['Schwarz'] = dict(res['Schwarz'], remaining=50)
+    items = [it('H', 'Weiß', 'Blau', prio='dringend'), it('O', 'Orange'), it('R', 'Rot'),
+             it('L', 'Schwarz', grams=100, prio='niedrigst')]
+    r = plan(items, res, ['Orange', 'Rot', 'Weiß', 'Schwarz'], Config(now=NOW), base_order=[x.id for x in items],
+             replacement_for=lambda k, n: ('Schwarz82', {'label': 'Ort 82 (Schwarz)', 'name': 'Schwarz',
+                                                         'location': '82', 'remaining': 1000}))
+    assert r['order'] == ['H', 'O', 'R', 'L']
+    s1, s4 = r['steps'][0], r['steps'][3]
+    assert outs_of(s1) == ['Schwarz'] and ins_of(s1) == ['Blau']
+    assert 'Schwarz (Ort 5) raus, weil erst wieder in Schritt 4 gebraucht' in s1['reasons']
+    assert not any('leer' in x for x in s1['reasons'])
+    why = next(a['why'] for a in s4['actions'] if a['type'] == 'in' and a['res'] == 'Schwarz')
+    assert ('musste in Schritt 1 raus, weil dort ein Slot für Blau (Ort 8) gebraucht wurde '
+            'und sie erst in Schritt 4 wieder dran ist') in why
+    assert 'alle Slots' not in why
+    # Die Alternative hat keinen Vorteil → kein „aber“
+    assert 'verstößt außerdem gegen die Priorität' in why
+
+
 def test_comeback_reason_names_later_finish_in_night_mode():
     # 12:00, Nacht 22–8 Uhr. Der 20-h-Druck mit 4 Spulen läuft jetzt gestartet durch die Nacht. Weiß (11 h)
     # vorzuziehen spart einen Wechsel, endet aber in der Nacht – der lange Druck startet erst morgens.
