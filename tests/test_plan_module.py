@@ -912,7 +912,7 @@ def test_pages_embed_stamp_and_live_progress(setup_db, client):
 
     def page_stamp(url):
         page = client.get(url).get_data(as_text=True)
-        assert 'Planungsstand:' in page and 'data-plan-offline' in page
+        assert 'Seite berechnet:' in page and 'data-plan-offline' in page
         return html_mod.unescape(re.search(r'data-plan-stamp="([^"]*)"', page).group(1)), page
 
     for url in ('/plan', '/plan/planner', '/plan/jetzt'):
@@ -1043,6 +1043,12 @@ def test_plan_freezes_while_spools_are_changed(setup_db, client):
     d = _build()
     assert not d['frozen'] and get_queue().plan_state['ams'][:2] == ['spool:1', 'spool:2']
     order = d['result']['order']
+    # Planungsstand bleibt, solange sich die Grundlage nicht ändert (Seite neu laden zählt nicht)
+    q = get_queue()
+    q.plan_state = {**q.plan_state, 'at': '2026-12-01T08:00:00'}
+    db.session.commit()
+    assert _build()['plan_at'] == datetime(2026, 12, 1, 8, 0)
+    assert get_queue().plan_state['at'] == '2026-12-01T08:00:00'
     # Wechsel beginnt: Gelb raus (Slot leer → Zuordnung weg), Grün rein
     from utils.plan_store import clear_stale_mqtt_assignments
     clear_stale_mqtt_assignments([rot, _tray(1, empty=True), _tray(2, empty=True), _tray(3, empty=True)])
@@ -1050,6 +1056,9 @@ def test_plan_freezes_while_spools_are_changed(setup_db, client):
     _set_ams([rot, gruen, _tray(2, empty=True), _tray(3, empty=True)])
     d = _build()
     assert d['frozen'] and not d['frozen_confirmed'] and d['result']['order'] == order
+    assert d['plan_at'] == datetime(2026, 12, 1, 8, 0)        # eingefroren: Stand von vor dem Wechsel
+    page = client.get('/plan/jetzt').get_data(as_text=True)
+    assert 'Planungsstand: 01.12. 08:00' in page and 'Seite berechnet:' in page
     assert 'Plan eingefroren' in client.get('/plan/jetzt').get_data(as_text=True)
     # Zugeordnet, aber Plan unverändert und kein Druck gestartet → bleibt eingefroren
     assign_mqtt_slot(1, 3, gruen)
@@ -1062,6 +1071,7 @@ def test_plan_freezes_while_spools_are_changed(setup_db, client):
     client.patch(f'/api/plan/plates/{first.id}', json={'status': 'druckt'})
     d = _build()
     assert not d['frozen'] and get_queue().plan_state['ams'][:2] == ['spool:1', 'spool:3']
+    assert d['plan_at'] != datetime(2026, 12, 1, 8, 0)        # neu gerechnet → neuer Planungsstand
     # "Neu berechnen" verwirft den gemerkten Stand
     assert client.post('/api/plan/recalc').status_code == 200
     assert get_queue().plan_state is None
