@@ -327,6 +327,7 @@ def initial_ams(settings, worker_state, resources, spool_by_id):
 
 
 ABSENCE_DT = '%Y-%m-%dT%H:%M'      # Zeitpunkte in den Einstellungen (wie datetime-local)
+PLAN_AT_FMT = '%Y-%m-%dT%H:%M:%S'  # Planungsstand in plan_state (lokale Zeit)
 
 
 def _weekly_absence(a):
@@ -774,13 +775,29 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         w['fixed'] = bool(sp and overrides.get(sp['id']))
         w['candidates'] = replacement_candidates(sp, spools, unsure) if sp else []
 
+    # Planungsstand: wann die Grundlage des Plans (Reihenfolge, AMS-Ausgangsstand, Slot-Belegung) zuletzt neu
+    # entstanden ist. Eingefroren gilt der gemerkte Stand; sonst bleibt der Zeitpunkt, solange sich die
+    # Grundlage nicht ändert – neu geladen wird die Seite ständig, das ist „Seite berechnet“.
+    new_state = None
+    if frozen:
+        plan_at = state.get('at')
+    else:
+        new_state = {'ams': init_keys, 'order': result['order'], 'entries': entries_sig,
+                     'printing': printing_sig,
+                     'after': {str(st['id']): list(st['ams_after']) for st in result['steps']},
+                     'repl': {w['resource']: w['replacement'] for w in result['warnings']
+                              if w.get('replacement')}}
+        same = state.get('at') and {k: v for k, v in state.items() if k != 'at'} == new_state
+        plan_at = state['at'] if same else wall_now.strftime(PLAN_AT_FMT)
+        new_state['at'] = plan_at
+    try:
+        plan_at = datetime.strptime(plan_at, PLAN_AT_FMT) if plan_at else None
+    except (TypeError, ValueError):
+        plan_at = None
+
     if save:
-        if not frozen:
-            q.plan_state = {'ams': init_keys, 'order': result['order'], 'entries': entries_sig,
-                            'printing': printing_sig,
-                            'after': {str(st['id']): list(st['ams_after']) for st in result['steps']},
-                            'repl': {w['resource']: w['replacement'] for w in result['warnings']
-                                     if w.get('replacement')}}
+        if new_state is not None and new_state != state:
+            q.plan_state = new_state
         # Berechnete Reihenfolge und Zeiten merken → stabiler Plan, Fertigstellung je Projekt
         if result['order'] != [e.id for e in open_entries][:len(result['order'])]:
             store.queue_set_order(result['order'])
@@ -860,6 +877,7 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'plan_keys': plan_keys,
         'frozen': frozen,
         'frozen_confirmed': confirmed,
+        'plan_at': plan_at,
         'trays': trays,
         'ams_source': ams_source,
         # Eingebaute Düse: Schlüssel, Beschriftung („0.4 HF“ / „0.4 Standard“) und Quelle ('mqtt' | 'druck' | None)

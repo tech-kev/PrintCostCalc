@@ -1,9 +1,18 @@
 {# Makros der Druckplanung #}
 
-{# Zeitpunkt, zu dem die Seite berechnet wurde, plus Hinweis, wenn der Server nicht erreichbar ist (plan.js) #}
+{# Planungsstand (Grundlage der Reihenfolge, nur mit berechnetem Plan) und Zeitpunkt, zu dem die Seite berechnet
+   wurde, plus Hinweis, wenn der Server nicht erreichbar ist (plan.js) #}
 {% macro stand_hint() -%}
-<span class="small text-body-secondary text-nowrap" title="Zu diesem Zeitpunkt wurde die Seite berechnet. Fortschritt und Restzeit des laufenden Drucks laufen live mit.">
-    <i class="bi bi-clock-history"></i> Planungsstand: {{ plan_stand.strftime('%H:%M') }}
+{%- set plan_at = d.plan_at if d is defined and d.plan_at else none -%}
+<span class="small text-body-secondary d-inline-flex flex-wrap column-gap-3">
+    {%- if plan_at %}
+    <span class="text-nowrap" title="Auf diesem Stand basieren Reihenfolge der Schritte und Slot-Belegung. Ändert sich erst, wenn der Planer neu rechnet – im eingefrorenen Plan bleibt er stehen.">
+        <i class="bi bi-diagram-3"></i> Planungsstand: {{ plan_at.strftime('%H:%M') if plan_at.date() == plan_stand.date() else plan_at.strftime('%d.%m. %H:%M') }}
+    </span>
+    {%- endif %}
+    <span class="text-nowrap" title="Zu diesem Zeitpunkt wurde die Seite zuletzt geladen. Start- und Endzeiten gehen davon aus, Fortschritt und Restzeit des laufenden Drucks laufen live mit.">
+        <i class="bi bi-clock-history"></i> Seite berechnet: {{ plan_stand.strftime('%H:%M') }}
+    </span>
     <span class="badge text-bg-danger d-none" data-plan-offline><i class="bi bi-wifi-off"></i> Server nicht erreichbar</span>
 </span>
 {%- endmacro %}
