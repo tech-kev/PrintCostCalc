@@ -148,10 +148,25 @@ def _nozzle_dimension(seed, items, cfg):
         by_id[x.id] = x
 
 
-def scenario(seed, nozzles=True):
+def _series_dimension(seed, cfg):
+    """Serien mit Gültigkeitszeitraum und ausgefallenen Tagen – eigener Zufallsgenerator wie bei den Düsen."""
+    rnd = random.Random(f'series-{seed}')
+    day = lambda: datetime(2026, 12, 1).date() + timedelta(days=rnd.randint(-2, 9))  # noqa: E731
+    for i, a in enumerate(cfg.absences):
+        if a.get('once') or rnd.random() < 0.6:
+            continue
+        a = cfg.absences[i] = dict(a, skip=[day() for _ in range(rnd.randint(0, 3))])
+        if rnd.random() < 0.4:
+            a['valid_from'] = day()
+        if rnd.random() < 0.4:
+            a['valid_until'] = day()
+
+
+def scenario(seed, nozzles=True, series=True):
     """Alle Eingaben eines Szenarios; `plan(**scenario(seed))` stellt es nach.
 
-    nozzles=False: dasselbe Szenario ohne die Düsen-Dimension (Stand vor dem Düsenwechsel)."""
+    nozzles=False: dasselbe Szenario ohne die Düsen-Dimension (Stand vor dem Düsenwechsel),
+    series=False: ohne Gültigkeit und Ausnahmen der Serien (Stand vor dem Wochenkalender)."""
     rnd = random.Random(seed)
     res = _resources(rnd)
     items = _items(rnd, res)
@@ -187,6 +202,8 @@ def scenario(seed, nozzles=True):
     rnd.shuffle(base)
     if nozzles:
         _nozzle_dimension(seed, items, cfg)
+    if series:
+        _series_dimension(seed, cfg)
     return dict(items=items, resources=res, initial_slots=initial, config=cfg, base_order=base,
                 replacement_for=replacement_for, buffer_for=(lambda k: 30) if repl_mode == 'fixed' else None,
                 slot_hints=hints)
@@ -450,10 +467,10 @@ def test_nozzle_dimension_keeps_existing_seeds():
     aus einem eigenen; früher gemeldete Seeds stellen dann andere Fälle nach."""
     digest = hashlib.sha1()
     for seed in range(120):
-        plain = scenario(seed, nozzles=False)
+        plain = scenario(seed, nozzles=False, series=False)
         assert all(x.nozzle is None for x in plain['items'])
         assert (plain['config'].nozzle, plain['config'].nozzle_change_s, plain['config'].nozzle_weight) == (None, 0, 0.0)
-        assert _fingerprint(scenario(seed)) == _fingerprint(plain), f'Seed {seed}: Düsen-Würfe ändern das Szenario'
+        assert _fingerprint(scenario(seed, series=False)) == _fingerprint(plain), f'Seed {seed}: Düsen-Würfe ändern das Szenario'
         digest.update(_fingerprint(plain).encode())
     assert digest.hexdigest() == 'f8b65d41dc2354f760b7b5dea9eaa68a22fba383'
 

@@ -196,68 +196,175 @@ def test_export_import_contains_plan_settings(setup_db, client):
     db.session.commit()
     data = json.loads(client.get('/export').get_data(as_text=True))
     assert data['settings']['plan_mode'] == 'nacht' and data['settings']['printer_serial'] == 'TESTSERIAL'
-    data['settings']['plan_absences'] = [{'name': 'Nacht', 'days': [0, 1], 'start': '23:30', 'end': '05:00'}]
+    data['settings']['plan_absences'] = [
+        {'name': 'Nacht', 'days': [0, 1], 'start': '23:30', 'end': '05:00'},
+        {'id': 'x', 'name': 'Arbeit', 'days': [2], 'start': '06:00', 'end': '14:00', 'skip': ['2099-01-07'],
+         'valid_from': '2099-01-01'},
+        {'id': 'x', 'days': [2], 'start': '15:00', 'end': '16:00', 'pause_from': '2099-01-01T00:00'},
+        {'name': 'kaputt', 'days': [], 'start': '1', 'end': None}, 'quatsch']
     from io import BytesIO
     r = client.post('/import', data={'import_settings': 'on',
                                      'file': (BytesIO(json.dumps(data).encode()), 'x.json')},
                     content_type='multipart/form-data')
     assert r.status_code == 302
     db.session.refresh(s)
-    assert s.plan_absences[0]['start'] == '23:30'
+    assert [a['start'] for a in s.plan_absences] == ['23:30', '06:00', '15:00']
+    assert s.plan_absences[1]['skip'] == ['2099-01-07'] and s.plan_absences[1]['valid_from'] == '2099-01-01'
+    assert len({a['id'] for a in s.plan_absences}) == 3
 
 
 def test_settings_form_saves_plan_section(setup_db, client):
     from models import Settings, db
     login(client)
+    before = Settings.query.first()
+    before.plan_absences = [{'name': 'Nacht', 'days': [0], 'start': '23:30', 'end': '05:00'}]
+    db.session.commit()
     r = client.post('/settings', data={
         'spoolman_url': 'http://spoolman.test', 'default_markup': '20', 'default_vat': '19', 'currency': '€',
         'default_prep_cost_per_hour': '15', 'default_postprocessing_cost_per_hour': '15',
         'ftp_host': '', 'ftp_access_code': '', 'plan_section': '1', 'printer_serial': 'abc123',
         'mqtt_enabled': 'on', 'plan_color_sure': '8', 'plan_color_unsure': '5', 'plan_mode': 'nacht',
-        'plan_change_minutes': '3', 'plan_change_value_minutes': '45', 'plan_timezone': 'Nirgendwo/Stadt',
-        'abs_name': ['Nacht', 'Arbeit', 'kaputt', 'ohne Tage'], 'abs_days': ['0,1,2,3,4,5,6', '0,1,2,3,4', '1', ''],
-        'abs_start': ['23:30', '05:50', '25:00', '08:00'], 'abs_end': ['05:00', '16:00', '06:00', '09:00'],
-        'abs_nochange': ['0', '1', '0', '0']})
+        'plan_change_minutes': '3', 'plan_change_value_minutes': '45', 'plan_timezone': 'Nirgendwo/Stadt'})
     assert r.status_code == 302
     s = Settings.query.first()
     db.session.refresh(s)
     assert s.printer_serial == 'ABC123' and s.mqtt_enabled
     assert s.plan_color_sure == 8 and s.plan_color_unsure == 8   # unsicher ≥ sicher
-    assert s.plan_absences == [
-        {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:30', 'end': '05:00', 'no_change_before': False},
-        {'name': 'Arbeit', 'days': [0, 1, 2, 3, 4], 'start': '05:50', 'end': '16:00', 'no_change_before': True}]
+    # Abwesenheiten speichert der Kalender selbst, das Formular lässt sie in Ruhe
+    assert s.plan_absences == [{'name': 'Nacht', 'days': [0], 'start': '23:30', 'end': '05:00'}]
     assert s.plan_change_value_minutes == 45
     assert s.plan_timezone == 'Europe/Berlin'
 
 
-def test_settings_absence_pause(setup_db, client):
+def _reset_absences(series=(), once=()):
     from models import Settings, db
+    s = Settings.query.first()
+    s.plan_absences, s.plan_absences_once, s.plan_present = list(series), list(once), {}
+    db.session.commit()
+    return s
+
+
+def test_absence_series_api(setup_db, client):
+    """Serie anlegen, ändern, pausieren, löschen; Ungültiges mit Meldung ablehnen."""
+    from models import db
     from utils.plan_view import absences_config
     login(client)
-    r = client.post('/settings', data={
-        'spoolman_url': '', 'default_markup': '20', 'default_vat': '19', 'currency': '€',
-        'default_prep_cost_per_hour': '15', 'default_postprocessing_cost_per_hour': '15',
-        'ftp_host': '', 'ftp_access_code': '', 'plan_section': '1', 'plan_mode': 'nacht',
-        'abs_name': ['Nacht', 'Arbeit', 'Sport', 'Kaputt'], 'abs_days': ['0,1,2,3,4,5,6', '0,1,2,3,4', '2', '3'],
-        'abs_start': ['23:30', '05:50', '18:00', '18:00'], 'abs_end': ['05:00', '16:00', '20:00', '20:00'],
-        'abs_nochange': ['0', '0', '0', '0'],
-        'abs_pause_from': ['', '2099-01-05T00:00', '2020-01-01T00:00', '2099-02-01T00:00'],
-        'abs_pause_until': ['2099-01-01T12:00', '2099-01-09T23:59', '2020-01-02T00:00', '2099-01-01T00:00']})
-    assert r.status_code == 302
-    s = Settings.query.first()
+    s = _reset_absences([{'name': 'Nacht', 'days': [0, 6], 'start': '22:30', 'end': '05:50'}])      # Altbestand ohne ID
+    ok = {'name': 'Arbeit', 'days': [0, 1, 2, 3], 'start': '06:00', 'end': '16:00', 'no_change_before': True}
+    for bad in ({'days': []}, {'start': '25:00'}, {'end': '06:00'}, {'days': 'x'},
+                {'valid_from': '2099-02-01', 'valid_until': '2099-01-01'}, {'pause_from': '2099-01-01T00:00'},
+                {'pause_from': '2099-01-02T00:00', 'pause_until': '2099-01-01T00:00'}):
+        r = client.post('/api/plan/absences/series', json={**ok, **bad})
+        assert r.status_code == 400 and r.get_json()['error'], bad
+    work = client.post('/api/plan/absences/series', json=ok).get_json()['series']
+    assert work == {**ok, 'id': work['id']}
     db.session.refresh(s)
-    nacht, arbeit, sport, kaputt = s.plan_absences
-    assert nacht['pause_until'] == '2099-01-01T12:00' and nacht['pause_from'] < '2099'   # ohne "von" = ab sofort
-    assert (arbeit['pause_from'], arbeit['pause_until']) == ('2099-01-05T00:00', '2099-01-09T23:59')
-    assert 'pause_until' not in sport, 'abgelaufene Pause fällt weg'
-    assert 'pause_until' not in kaputt, 'von nach bis → keine Pause'
-    cfg = absences_config(s)
-    assert cfg[1]['pause_until'] == datetime(2099, 1, 9, 23, 59) and cfg[2]['pause_until'] is None
-    page = client.get('/settings').get_data(as_text=True)
-    assert 'pausiert bis 01.01. 12:00' in page and 'Pause ab 05.01. 00:00' in page
+    assert [a['id'] for a in s.plan_absences] == ['i0', work['id']]          # Altbestand hat jetzt eine feste ID
+    url = f"/api/plan/absences/series/{work['id']}"
+    r = client.put(url, json={**ok, 'end': '15:00', 'valid_until': '2099-12-31',
+                              'pause_from': '', 'pause_until': '2099-01-09T23:59'}).get_json()['series']
+    assert r['end'] == '15:00' and r['valid_until'] == '2099-12-31' and r['pause_from'] < '2099'   # ohne „von“: ab sofort
+    assert 'pause_until' not in client.put(url, json={**ok, 'pause_from': '2020-01-01T00:00',
+                                                      'pause_until': '2020-01-02T00:00'}).get_json()['series']
+    db.session.refresh(s)
+    assert [a['name'] for a in absences_config(s)] == ['Nacht', 'Arbeit']
+    assert client.delete('/api/plan/absences/series/i0').status_code == 200
+    assert client.delete('/api/plan/absences/series/i0').status_code == 404
+    assert client.put('/api/plan/absences/series/weg', json=ok).status_code == 404
+    db.session.refresh(s)
+    assert [a['id'] for a in s.plan_absences] == [work['id']]
+    _reset_absences()
 
 
-def test_once_absences_api_settings_and_planner(setup_db, client):
+def test_absence_series_single_dates(setup_db, client):
+    """„Nur dieser Termin“: ausfallen lassen, durch einen anderen ersetzen, wiederherstellen."""
+    from models import db
+    login(client)
+    s = _reset_absences([{'id': 'arbeit', 'name': 'Arbeit', 'days': [0, 1, 2, 3], 'start': '06:00', 'end': '16:00'}])
+    skip = '/api/plan/absences/series/arbeit/skip'
+    assert client.post(skip, json={'date': '2099-01-09'}).status_code == 400         # Freitag: kein Termin
+    # Ersatz ungültig → auch der Termin bleibt
+    assert client.post(skip, json={'date': '2099-01-06', 'replace': {'from': '2099-01-06T08:00',
+                                                                     'until': '2099-01-06T07:00'}}).status_code == 400
+    db.session.refresh(s)
+    assert 'skip' not in s.plan_absences[0] and s.plan_absences_once == []
+    assert client.post(skip, json={'date': '2099-01-06', 'replace': {
+        'name': 'Arbeit kurz', 'from': '2099-01-06T06:00', 'until': '2099-01-06T12:00'}}).status_code == 200
+    assert client.post(skip, json={'date': '2099-01-05'}).status_code == 200
+    week = client.get('/api/plan/absences/week?start=2099-01-07').get_json()
+    assert (week['monday'], week['kw'], week['range']) == ('2099-01-05', 2, '05.01. – 11.01.2099')
+    assert [(b['name'], b['date'], b['skipped']) for b in week['blocks']] == [
+        ('Arbeit', '2099-01-05', True), ('Arbeit', '2099-01-06', True), ('Arbeit kurz', '2099-01-06', False),
+        ('Arbeit', '2099-01-07', False), ('Arbeit', '2099-01-08', False)]
+    assert week['days'][0]['free'] == [[0, 1440]] and week['days'][1]['free'] == [[0, 360], [720, 1440]]
+    # Serie ändern behält die Ausnahmen
+    r = client.put('/api/plan/absences/series/arbeit', json={'name': 'Arbeit', 'days': [0, 1], 'start': '07:00', 'end': '16:00'})
+    assert r.get_json()['series']['skip'] == ['2099-01-05', '2099-01-06']
+    assert client.delete(skip + '/2099-01-05').status_code == 200
+    db.session.refresh(s)
+    assert s.plan_absences[0]['skip'] == ['2099-01-06']
+    _reset_absences()
+
+
+def test_absence_once_becomes_series_and_rights(setup_db, client):
+    """Einmaliger Termin → Serie; Serien ändern nur Admins, einmalige Termine und Ausnahmen jeder."""
+    from models import User, db
+    login(client)
+    s = _reset_absences()
+    once = client.post('/api/plan/absences/once', json={'name': 'Sport', 'from': '2099-01-06T18:00',
+                                                         'until': '2099-01-06T20:00'}).get_json()['absences'][0]
+    data = {'name': 'Sport', 'days': [1], 'start': '18:00', 'end': '20:00', 'valid_from': '2099-01-05', 'once_id': once['id']}
+    series = client.post('/api/plan/absences/series', json=data).get_json()['series']
+    db.session.refresh(s)
+    assert s.plan_absences_once == [] and series['valid_from'] == '2099-01-05' and 'once_id' not in series
+    names = lambda start: [b['name'] for b in client.get(f'/api/plan/absences/week?start={start}').get_json()['blocks']]  # noqa: E731
+    assert names('2098-12-31') == [] and names('2099-01-05') == ['Sport'] and names('2099-06-01') == ['Sport']
+    user = User.query.filter_by(is_admin=True).first()
+    user.is_admin = False
+    db.session.commit()
+    try:
+        url = f"/api/plan/absences/series/{series['id']}"
+        assert client.post('/api/plan/absences/series', json=data).status_code == 403
+        assert client.put(url, json=data).status_code == 403 and client.delete(url).status_code == 403
+        assert client.post(url + '/skip', json={'date': '2099-01-06'}).status_code == 200
+        assert client.post('/api/plan/absences/once', json={'from': '2099-01-07T08:00', 'until': '2099-01-07T09:00'}).status_code == 200
+    finally:
+        user.is_admin = True
+        db.session.commit()
+    _reset_absences()
+
+
+def test_absence_week_view_matches_planner():
+    """Kalenderwoche: Nacht vom Sonntag davor, Pause mitten im Termin, Sperrzone nur in freier Zeit."""
+    from datetime import date
+    from types import SimpleNamespace
+    from utils.absences import monday_of, week_view
+    s = SimpleNamespace(plan_present={}, plan_absences=[
+        {'id': 'n', 'name': 'Nacht', 'days': [0, 6], 'start': '22:30', 'end': '05:50'},
+        {'id': 'a', 'name': 'Arbeit', 'days': [0, 1], 'start': '06:00', 'end': '16:00', 'no_change_before': True,
+         'pause_from': '2026-12-22T12:00', 'pause_until': '2026-12-23T00:00'}],
+        plan_absences_once=[{'id': 'e', 'name': 'Reise', 'from': '2026-12-26T10:00', 'until': '2026-12-29T10:00'}])
+    now = datetime(2026, 12, 24, 9, 30)
+    assert monday_of('quatsch', now) == monday_of('9999-12-31', now) == date(2026, 12, 21)
+    w = week_view(s, date(2026, 12, 21), now)
+    assert (w['kw'], w['range'], w['prev'], w['next'], w['current']) == (
+        52, '21.12. – 27.12.2026', '2026-12-14', '2026-12-28', True)
+    assert w['now'] == 3 * 1440 + 570 and w['days'][3]['today']
+    assert [(b['id'], b['from'], b['to']) for b in w['blocks']] == [
+        ('n', -90, 350), ('a', 360, 960), ('n', 1350, 1790), ('a', 1800, 2400), ('e', 7800, 12120), ('n', 9990, 10430)]
+    assert w['blocks'][3]['parts'] == [[1800, 2160]]                              # ab 12:00 pausiert
+    assert w['days'][0]['free'] == [[350, 360], [960, 1350]]
+    assert w['days'][1]['free'] == [[350, 360], [720, 1440]]
+    assert w['days'][5]['free'] == [[0, 600]] and w['days'][6]['free'] == []
+    assert w['zones'] == [[350, 360], [1790, 1800]]
+    # über den Jahreswechsel: KW 53, Reise reicht noch hinein, „jetzt“ nur in der aktuellen Woche
+    w = week_view(s, date(2026, 12, 28), now)
+    assert (w['kw'], w['range'], w['now']) == (53, '28.12.2026 – 03.01.2027', None)
+    assert w['days'][0]['free'] == [] and w['days'][1]['free'] == [[960, 1440]]    # Reise bis 10, Arbeit bis 16 Uhr
+
+
+def test_once_absences_api_and_planner(setup_db, client):
+    from datetime import timedelta
     from models import Settings, db
     from utils.plan_view import absences_config, clean_once_absences
     login(client)
@@ -274,24 +381,21 @@ def test_once_absences_api_settings_and_planner(setup_db, client):
     db.session.refresh(s)
     cfg = [a for a in absences_config(s) if a.get('once')]
     assert cfg[1]['start'] == datetime(2099, 1, 2, 13, 0) and cfg[0]['no_change_before']
-    assert 'onceAbsenceModal' in client.get('/plan/planner').get_data(as_text=True)
+    for url in ('/plan/planner', '/plan/jetzt', '/settings'):
+        assert 'id="absenceModal"' in client.get(url).get_data(as_text=True), url
     todo = client.get('/plan/jetzt').get_data(as_text=True)
     assert 'Fr 02.01. 13:00–18:00' in todo and 'Do 01.01. 08:00 – Sa 03.01. 10:00' in todo
-    assert client.delete(f"/api/plan/absences/once/{once[1]['id']}").get_json()['absences'][0]['name'] == 'Abwesend'
-    # Einstellungsformular: Zeilen übernehmen, Ungültiges/Vorbei verwerfen
-    r = client.post('/settings', data={
-        'spoolman_url': '', 'default_markup': '20', 'default_vat': '19', 'currency': '€',
-        'default_prep_cost_per_hour': '15', 'default_postprocessing_cost_per_hour': '15',
-        'ftp_host': '', 'ftp_access_code': '', 'plan_section': '1',
-        'once_id': [once[0]['id'], '', ''], 'once_name': ['Urlaub', 'alt', 'kaputt'],
-        'once_from': ['2099-01-01T08:00', '2020-01-01T08:00', '2099-01-05T10:00'],
-        'once_until': ['2099-01-03T10:00', '2020-01-01T09:00', '2099-01-05T09:00'], 'once_nochange': ['0', '0', '0']})
-    assert r.status_code == 302
-    db.session.refresh(s)
-    assert s.plan_absences_once == [{'id': once[0]['id'], 'name': 'Urlaub', 'from': '2099-01-01T08:00',
-                                     'until': '2099-01-03T10:00', 'no_change_before': False}]
-    assert 'Urlaub' in client.get('/settings').get_data(as_text=True)
+    url = f"/api/plan/absences/once/{once[1]['id']}"
+    r = client.put(url, json={'name': 'Theater', 'from': '2099-01-02T19:00', 'until': '2099-01-02T22:00'})
+    assert r.get_json()['absences'][1] == {'id': once[1]['id'], 'name': 'Theater', 'from': '2099-01-02T19:00',
+                                           'until': '2099-01-02T22:00', 'no_change_before': False}
+    assert client.put('/api/plan/absences/once/weg', json={'until': '2099-01-02T22:00'}).status_code == 404
+    assert [a['name'] for a in client.delete(url).get_json()['absences']] == ['Abwesend']
     assert clean_once_absences([{'from': 'x', 'until': ''}], datetime(2026, 1, 1)) == []
+    # Vergangenes bleibt zum Zurückblättern noch eine Weile stehen
+    past = [{'from': '2026-01-01T08:00', 'until': '2026-01-01T10:00'}]
+    assert clean_once_absences(past, datetime(2026, 1, 10)) and not clean_once_absences(past, datetime(2026, 1, 10) + timedelta(days=35))
+    _reset_absences()
 
 
 def test_spoolman_down_module_keeps_working(setup_db, client, monkeypatch):
@@ -958,21 +1062,6 @@ def test_spool_taken_out_of_manual_ams_is_no_longer_prepared(setup_db, client):
     set_checks('spool', ['spool:2', 'spool:9'], False)
     Settings.query.first().plan_ams_source = 'auto'
     db.session.commit()
-
-
-def test_absence_week_rows_like_settings():
-    """Planer-Wochenübersicht = Einstellungen: Minuten, Wochentage, "pausiert" nur während der Pause."""
-    from datetime import datetime
-    from types import SimpleNamespace
-    from utils.plan_view import absence_week_rows
-    s = SimpleNamespace(plan_absences=[
-        {'name': 'Nacht', 'days': [0, 6], 'start': '22:00', 'end': '05:50'},
-        {'name': 'Arbeit', 'days': [4], 'start': '06:00', 'end': '13:00', 'no_change_before': True,
-         'pause_from': '2026-12-03T23:02', 'pause_until': '2026-12-06T23:59'}])
-    rows = absence_week_rows(s, datetime(2026, 12, 4, 10, 0))
-    assert rows[0] == {'name': 'Nacht', 'days': [0, 6], 'start': 1320, 'end': 350, 'paused': False, 'nochange': False}
-    assert rows[1]['paused'] and rows[1]['nochange']
-    assert not absence_week_rows(s, datetime(2026, 12, 7, 0, 0))[1]['paused']
 
 
 def _build():

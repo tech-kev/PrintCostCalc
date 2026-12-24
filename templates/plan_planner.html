@@ -210,20 +210,18 @@
     <div class="small text-body-secondary">Modus: <strong>{{ 'Wenig Wechsel + Abwesenheiten nutzen' if d.config.mode == 'nacht' else 'Wenig Wechsel' }}</strong>
         · Start {{ d.now.strftime('%d.%m. %H:%M') }}
         {% if d.current_absences or d.present_until %}· {{ present_button(d, 'py-0 px-2') }}{% endif %}
-        · <a href="#" data-action="once-absence" class="text-nowrap"><i class="bi bi-calendar-plus"></i> Abwesenheit eintragen</a>
+        · <a href="#" data-absence-new class="text-nowrap"><i class="bi bi-calendar-plus"></i> Abwesenheit eintragen</a>
         {% if current_user.is_admin %}· <a href="{{ url_for('settings_page') }}#druckplanung">Einstellungen</a>{% endif %}
         · <a href="{{ url_for('plan.todo') }}"><i class="bi bi-phone"></i> Handy-Ansicht</a></div>
 </div>
-{% if d.absences %}
 {% set n_paused = d.absences|rejectattr('once')|selectattr('pause_until')|selectattr('pause_until', 'gt', d.now)|list|length %}
 {% set n_once = d.absences|selectattr('once')|selectattr('end', 'gt', d.now)|list|length %}
 <details class="card shadow-sm mb-3 plan-week-details">
     <summary class="card-body py-2 small"><i class="bi bi-calendar-week"></i> <strong>Abwesenheiten</strong>
         {% if n_paused %}<span class="badge text-bg-warning ms-1"><i class="bi bi-pause-fill"></i> {{ n_paused }} pausiert</span>{% endif %}
         {% if n_once %}<span class="badge bg-body-secondary text-body border ms-1">{{ n_once }} einmalig</span>{% endif %}</summary>
-    <div class="card-body pt-0"><div class="aw" data-absence-week='{{ d.absence_rows|tojson|forceescape }}'></div></div>
+    <div class="card-body pt-0"><div class="ac" data-absence-calendar="reload"></div></div>
 </details>
-{% endif %}
 
 <div class="row g-3 mb-3">
     <div class="col-6 col-lg-3"><div class="card shadow-sm h-100"><div class="card-body py-2">
@@ -313,6 +311,7 @@
 
 {% block modals %}
 {% include '_plan_modals.html' %}
+{% include '_absence_modal.html' %}
 {{ ams_assign_modal(d, d.resources) }}
 <!-- AMS manuell -->
 <div class="modal fade" id="amsModal" tabindex="-1" aria-hidden="true">
@@ -376,5 +375,5 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/plan.js') }}"></script>
-<script src="{{ url_for('static', filename='js/absence_week.js') }}"></script>
+<script src="{{ url_for('static', filename='js/absences.js') }}"></script>
 {% endblock %}

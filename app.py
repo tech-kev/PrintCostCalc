@@ -526,14 +526,14 @@ def settings_page():
         return redirect(url_for('settings_page'))
     from utils.worker import get_state, worker_alive
     ws = get_state()
-    from utils.plan_view import local_now, to_local
+    from utils.plan_view import to_local
     upd = None
     if current_user.is_admin:
         from utils import updater
         upd = {'available': updater.available(), 'version': updater.version(app.root_path),
                'status': updater.status(app.root_path)}
     return render_template('settings.html', settings=s, ws=ws, worker_alive=worker_alive(ws), update=upd,
-                           to_local=lambda d: to_local(d, s), plan_now=local_now(s).strftime('%Y-%m-%dT%H:%M'))
+                           to_local=lambda d: to_local(d, s))
 
 
 @app.route('/api/update', methods=['GET', 'POST'])
@@ -557,16 +557,8 @@ PLAN_SETTING_KEYS = ['printer_serial', 'mqtt_enabled', 'plan_color_sure', 'plan_
                      'plan_nozzle_change_minutes', 'plan_nozzle_change_weight']
 
 
-def _hhmm(value, default):
-    import re as _re
-    value = (value or '').strip()
-    m = _re.fullmatch(r'(\d{1,2}):(\d{2})', value)
-    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-        return default
-    return f'{int(m.group(1)):02d}:{m.group(2)}'
-
-
 def _save_plan_settings(s, form):
+    """Abschnitt „Druckplanung“ – die Abwesenheiten speichert der Kalender selbst (/api/plan/absences/…)."""
     s.printer_serial = (form.get('printer_serial') or '').strip().upper()[:64]
     s.mqtt_enabled = form.get('mqtt_enabled') == 'on'
     sure = max(0.0, _float(form.get('plan_color_sure'), 10))
@@ -579,33 +571,6 @@ def _save_plan_settings(s, form):
     s.plan_nozzle_change_minutes = max(0.0, _float(form.get('plan_nozzle_change_minutes'), 10))
     # 0 = Düsenwechsel nur anzeigen, Drucke nicht nach Düse bündeln
     s.plan_nozzle_change_weight = max(0.0, _float(form.get('plan_nozzle_change_weight'), 3))
-    from utils.plan_view import local_now, parse_local_dt
-    now = local_now(s)
-    absences = []
-    nochange = form.getlist('abs_nochange')
-    pause_from, pause_until = form.getlist('abs_pause_from'), form.getlist('abs_pause_until')
-    for i, (name, days, start, end) in enumerate(zip(form.getlist('abs_name'), form.getlist('abs_days'),
-                                                     form.getlist('abs_start'), form.getlist('abs_end'))):
-        start, end = _hhmm(start, None), _hhmm(end, None)
-        day_list = sorted({int(d) for d in (days or '').split(',') if d.strip().isdigit() and 0 <= int(d) < 7})
-        if start and end and start != end and day_list:
-            absence = {'name': (name or '').strip()[:40] or 'Abwesend', 'days': day_list,
-                       'start': start, 'end': end,
-                       'no_change_before': i < len(nochange) and nochange[i] == '1'}
-            # Vorübergehend deaktiviert: ohne "von" ab sofort; abgelaufene Pausen fallen weg
-            pf = parse_local_dt(pause_from[i] if i < len(pause_from) else None)
-            pu = parse_local_dt(pause_until[i] if i < len(pause_until) else None)
-            if pu and pu > now and (pf is None or pf < pu):
-                absence['pause_from'] = (pf or now).strftime('%Y-%m-%dT%H:%M')
-                absence['pause_until'] = pu.strftime('%Y-%m-%dT%H:%M')
-            absences.append(absence)
-    s.plan_absences = absences
-    from utils.plan_view import clean_once_absences
-    once_nochange = form.getlist('once_nochange')
-    s.plan_absences_once = clean_once_absences(
-        [{'id': i, 'name': n, 'from': f, 'until': u, 'no_change_before': k < len(once_nochange) and once_nochange[k] == '1'}
-         for k, (i, n, f, u) in enumerate(zip(form.getlist('once_id'), form.getlist('once_name'),
-                                              form.getlist('once_from'), form.getlist('once_until')))], now)
     tz = (form.get('plan_timezone') or 'Europe/Berlin').strip()
     try:
         from zoneinfo import ZoneInfo
@@ -668,27 +633,8 @@ def _imp_timezone(v):
 
 
 def _imp_absences(v):
-    if not isinstance(v, list):
-        return _INVALID
-    out = []
-    for a in v:
-        if not isinstance(a, dict):
-            continue
-        start, end = _hhmm(str(a.get('start') or ''), None), _hhmm(str(a.get('end') or ''), None)
-        days = sorted({int(d) for d in a.get('days') or [] if str(d).isdigit() and 0 <= int(d) < 7}) \
-            if isinstance(a.get('days'), list) else []
-        if not start or not end or start == end or not days:
-            continue
-        entry = {'name': str(a.get('name') or '').strip()[:40] or 'Abwesend', 'days': days,
-                 'start': start, 'end': end, 'no_change_before': bool(a.get('no_change_before'))}
-        from utils.plan_view import parse_local_dt
-        pf, pu = parse_local_dt(a.get('pause_from')), parse_local_dt(a.get('pause_until'))
-        if pu:
-            entry['pause_until'] = pu.strftime('%Y-%m-%dT%H:%M')
-            if pf:
-                entry['pause_from'] = pf.strftime('%Y-%m-%dT%H:%M')
-        out.append(entry)
-    return out
+    from utils.absences import import_series
+    return import_series(v) if isinstance(v, list) else _INVALID
 
 
 def _imp_once_absences(v):

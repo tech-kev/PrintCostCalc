@@ -63,11 +63,12 @@ class Settings(db.Model):
     plan_night_end = db.Column(db.String(5), default='07:00')
     plan_night_min_hours = db.Column(db.Float, default=6.0)
     plan_change_minutes = db.Column(db.Float, default=5.0)
-    # Wochenplan: [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': '23:30', 'end': '05:00'}]
+    # Serien (jede Woche): [{'id', 'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': '23:30', 'end': '05:00', …}],
+    # alle Felder siehe utils/absences.py
     plan_absences = db.Column(db.JSON, default=lambda: [
         {'name': 'Nacht', 'days': [0, 1, 2, 3, 4, 5, 6], 'start': '23:00', 'end': '07:00'}])
     # Einmalig (z. B. ein Nachmittag unterwegs): [{'id', 'name', 'from': '2026-12-05T13:00', 'until': …,
-    # 'no_change_before'}] – lokale Zeit; abgelaufene fallen beim Speichern weg
+    # 'no_change_before'}] – lokale Zeit; abgelaufene fallen nach einigen Wochen weg
     plan_absences_once = db.Column(db.JSON, default=list)
     # „Bin da“: kurzes Anwesenheitsfenster {'from': '2026-12-15T22:38', 'until': '2026-12-15T23:08'} – darin
     # gelten keine Abwesenheiten (Spulen einlegen, Druck starten), danach wieder wie eingetragen

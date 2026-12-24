@@ -172,6 +172,18 @@ def test_absence_pause_removes_and_trims_occurrences():
         [(datetime(2026, 12, 2, 12, 0), datetime(2026, 12, 2, 16, 0))]
 
 
+def test_absence_series_validity_and_skipped_dates():
+    """Serie mit Gültigkeit (einschließlich) und ausgefallenem Tag – auch die Sperrzone davor entfällt."""
+    from datetime import date
+    from utils.planner import absence_intervals, nochange_zones
+    work = dict(WORK, no_change_before=True, valid_from=date(2026, 12, 1), valid_until=date(2026, 12, 3),
+                skip=[date(2026, 12, 2)])
+    now = datetime(2026, 11, 30, 0, 0)                                    # Montag
+    days = [x[0].day for x in absence_intervals(now, [work], days=7)]
+    assert days == [1, 3]
+    assert [z[1].day for z in nochange_zones(now, [work], days=7)] == [1, 3]
+
+
 def test_paused_absence_allows_start():
     items = [it('A', 'Rot', h=1), it('B', 'Blau', h=1)]
     items[0].pin = 0
