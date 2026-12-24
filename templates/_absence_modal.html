@@ -1,0 +1,123 @@
+{# Popup „Abwesenheit“ für den Wochenkalender, den Planer und die Handy-Ansicht. Logik: static/js/absences.js #}
+<div class="modal fade" id="absenceModal" tabindex="-1" aria-labelledby="absTitle" aria-hidden="true" data-admin="{{ '1' if current_user.is_admin else '0' }}">
+    <div class="modal-dialog modal-dialog-scrollable">
+        <form class="modal-content" id="absenceForm" novalidate>
+            <div class="modal-header">
+                <h5 class="modal-title" id="absTitle">Abwesenheit</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+                <div class="alert alert-danger py-2 small d-none" id="absError" role="alert"></div>
+
+                <div class="btn-group w-100 mb-3" role="group" aria-label="Was ändern?" data-abs-show="scope">
+                    <input type="radio" class="btn-check" name="abs_scope" id="absScopeOne" value="one" autocomplete="off">
+                    <label class="btn btn-outline-primary" for="absScopeOne" id="absScopeOneLabel">Nur dieser Termin</label>
+                    <input type="radio" class="btn-check" name="abs_scope" id="absScopeSeries" value="series" autocomplete="off">
+                    <label class="btn btn-outline-primary" for="absScopeSeries"><i class="bi bi-arrow-repeat"></i> Ganze Serie</label>
+                </div>
+
+                <div data-abs-show="skipped">
+                    <p class="mb-2">Dieser Termin der Serie fällt aus.</p>
+                    <button type="button" class="btn btn-outline-primary" id="absRestore"><i class="bi bi-arrow-counterclockwise"></i> Termin wiederherstellen</button>
+                </div>
+
+                <div data-abs-show="fields">
+                    <div class="mb-3">
+                        <label class="form-label mb-1" for="absName">Name</label>
+                        <input type="text" class="form-control" id="absName" maxlength="40" placeholder="z. B. Arbeit, Nacht, Unterwegs">
+                    </div>
+
+                    <div data-abs-show="once">
+                        <div class="row g-2 mb-2">
+                            <div class="col-12 col-sm-6">
+                                <label class="form-label mb-1" for="absFrom">Weg ab</label>
+                                <input type="datetime-local" class="form-control" id="absFrom">
+                            </div>
+                            <div class="col-12 col-sm-6">
+                                <label class="form-label mb-1" for="absUntil">Wieder da</label>
+                                <input type="datetime-local" class="form-control" id="absUntil">
+                            </div>
+                        </div>
+                        <div class="d-flex flex-wrap gap-1 mb-3" role="group" aria-label="Dauer">
+                            {% for h in [1, 2, 3, 4, 6, 8] %}<button type="button" class="btn btn-sm btn-outline-secondary" data-abs-hours="{{ h }}">{{ h }} h</button>{% endfor %}
+                        </div>
+                    </div>
+
+                    <div class="form-check form-switch mb-3" data-abs-show="repeat">
+                        <input class="form-check-input" type="checkbox" role="switch" id="absRepeat">
+                        <label class="form-check-label" for="absRepeat"><i class="bi bi-arrow-repeat"></i> Jede Woche wiederholen (Serie)</label>
+                    </div>
+
+                    <div data-abs-show="series">
+                        <div class="mb-3">
+                            <div class="form-label mb-1" id="absDaysLabel">Beginnt am</div>
+                            <div class="btn-group w-100" role="group" aria-labelledby="absDaysLabel">
+                                {% for wd in ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] %}
+                                <input type="checkbox" class="btn-check" id="absDay{{ loop.index0 }}" value="{{ loop.index0 }}" data-abs-day autocomplete="off">
+                                <label class="btn btn-outline-secondary px-1" for="absDay{{ loop.index0 }}">{{ wd }}</label>
+                                {% endfor %}
+                            </div>
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-6">
+                                <label class="form-label mb-1" for="absStart">Weg ab</label>
+                                <input type="time" class="form-control" id="absStart">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label mb-1" for="absEnd">Wieder da</label>
+                                <input type="time" class="form-control" id="absEnd">
+                            </div>
+                        </div>
+                        <div class="form-text mb-3" id="absDuration"></div>
+                    </div>
+
+                    <div class="form-check mb-3">
+                        <input class="form-check-input" type="checkbox" id="absNoChange">
+                        <label class="form-check-label" for="absNoChange">Direkt davor keine Spulenwechsel
+                            <span class="d-block small text-body-secondary">z. B. morgens vor der Arbeit – der Planer legt die Spulen möglichst schon vorher ein.</span></label>
+                    </div>
+
+                    <div data-abs-show="series">
+                        <details class="border rounded p-2 mb-2" id="absValidBox">
+                            <summary>Zeitraum der Serie <span class="small text-body-secondary" id="absValidInfo"></span></summary>
+                            <div class="row g-2 mt-0">
+                                <div class="col-6">
+                                    <label class="form-label small mb-1" for="absValidFrom">Gilt ab</label>
+                                    <input type="date" class="form-control form-control-sm" id="absValidFrom">
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label small mb-1" for="absValidUntil">Gilt bis</label>
+                                    <input type="date" class="form-control form-control-sm" id="absValidUntil">
+                                </div>
+                                <div class="col-12 form-text mt-1">Leer = unbegrenzt.</div>
+                            </div>
+                        </details>
+                        <details class="border rounded p-2 mb-2" id="absPauseBox">
+                            <summary>Pausieren <span class="small text-body-secondary" id="absPauseInfo"></span></summary>
+                            <div class="row g-2 mt-0">
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small mb-1" for="absPauseFrom">Pause von</label>
+                                    <input type="datetime-local" class="form-control form-control-sm" id="absPauseFrom">
+                                </div>
+                                <div class="col-12 col-sm-6">
+                                    <label class="form-label small mb-1" for="absPauseUntil">bis</label>
+                                    <input type="datetime-local" class="form-control form-control-sm" id="absPauseUntil">
+                                </div>
+                                <div class="col-12 d-flex align-items-start gap-2">
+                                    <div class="form-text mt-0 flex-grow-1">z. B. Urlaub: In dieser Zeit gilt die Serie nicht, danach von selbst wieder.</div>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" id="absPauseClear">Keine Pause</button>
+                                </div>
+                            </div>
+                        </details>
+                        <div class="small" id="absSkips"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-danger me-auto" id="absDelete">Löschen</button>
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="submit" class="btn btn-primary" id="absSave">Speichern</button>
+            </div>
+        </form>
+    </div>
+</div>

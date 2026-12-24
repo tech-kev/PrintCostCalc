@@ -103,7 +103,8 @@ class Item:
 class Config:
     mode: str = 'wechsel'                # 'wechsel' | 'nacht' (= Abwesenheiten nutzen)
     now: datetime = None
-    # [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': time, 'end': time, 'no_change_before': bool}]
+    # Serien: [{'name': 'Nacht', 'days': [0..6] (Mo=0), 'start': time, 'end': time, 'no_change_before': bool,
+    #           'valid_from'/'valid_until': date|None, 'skip': [date]}], einmalige: siehe absence_dates
     absences: list = field(default_factory=list)
     change_s: int = 300
     change_value_s: int = 3600          # so viel Leerlauf ist ein Spulenwechsel wert
@@ -159,42 +160,44 @@ def without_pause(ws, we, pause_from, pause_until):
     return parts
 
 
+def absence_dates(a, first, days):
+    """Termine einer Abwesenheit [(beginn, ende)] mit Beginn in den `days` Tagen ab `first` (date).
+
+    Einmalige Abwesenheiten ('once': True) haben konkrete Zeitpunkte als start/end und zählen, sobald sie den
+    Zeitraum berühren. Serien laufen je Wochentag; über Mitternacht zählt der Tag des Beginns. Sie gelten nur
+    von valid_from bis valid_until (jeweils einschließlich, None = offen), Tage in `skip` entfallen."""
+    start, end = a.get('start'), a.get('end')
+    if a.get('once'):
+        lo = datetime.combine(first, time())
+        ok = start and end and end > start and end > lo and start < lo + timedelta(days=days)
+        return [(start, end)] if ok else []
+    if start is None or end is None or start == end:
+        return []
+    out = []
+    for d in range(days):
+        day = first + timedelta(days=d)
+        if (day.weekday() not in (a.get('days') or range(7)) or day in (a.get('skip') or ())
+                or (a.get('valid_from') and day < a['valid_from'])
+                or (a.get('valid_until') and day > a['valid_until'])):
+            continue
+        ws, we = datetime.combine(day, start), datetime.combine(day, end)
+        out.append((ws, we if we > ws else we + timedelta(days=1)))
+    return out
+
+
+def active_parts(a, ws, we):
+    """Teile eines Termins, in denen die Abwesenheit wirklich gilt: ohne Pause (pause_from–pause_until, nur
+    Serien) und ohne kurzes Anwesenheitsfenster („Bin da“, present_from–present_until)."""
+    parts = [(ws, we)] if a.get('once') else without_pause(ws, we, a.get('pause_from'), a.get('pause_until'))
+    return [x for ps, pe in parts for x in without_pause(ps, pe, a.get('present_from'), a.get('present_until'))]
+
+
 def absence_intervals(now, absences, days=14):
     """Konkrete Abwesenheiten [(beginn, ende, name)] ab dem Vortag, überlappende zusammengefasst.
-
-    Einmalige Abwesenheiten ('once': True) haben konkrete Zeitpunkte als start/end.
-    Über Mitternacht gehende Abwesenheiten zählen zum Wochentag ihres Beginns. Während einer
-    Pause (pause_from–pause_until) fällt die Abwesenheit weg, angeschnittene Termine werden gekürzt.
-    Ebenso während eines kurzen Anwesenheitsfensters („Bin da“, present_from–present_until)."""
-    raw = []
+    Während einer Pause fällt die Abwesenheit weg, angeschnittene Termine werden gekürzt (active_parts)."""
     base = now.date() - timedelta(days=1)
-    horizon = (datetime.combine(base, time()), datetime.combine(base + timedelta(days=days + 2), time()))
-
-    def add(ws, we, a):
-        for ps, pe in without_pause(ws, we, a.get('present_from'), a.get('present_until')):
-            raw.append((ps, pe, a.get('name') or 'Abwesend'))
-
-    for a in absences or []:
-        # Einmalig: start/end sind konkrete Zeitpunkte (datetime)
-        if a.get('once') and a.get('start') and a.get('end') and a['end'] > a['start'] \
-                and a['end'] > horizon[0] and a['start'] < horizon[1]:
-            add(a['start'], a['end'], a)
-    for d in range(days + 2):
-        day = base + timedelta(days=d)
-        for a in absences or []:
-            if a.get('once'):
-                continue
-            start, end = a.get('start'), a.get('end')
-            if start is None or end is None or start == end:
-                continue
-            if day.weekday() not in (a.get('days') or range(7)):
-                continue
-            ws = datetime.combine(day, start)
-            we = datetime.combine(day, end)
-            if we <= ws:
-                we += timedelta(days=1)
-            for ps, pe in without_pause(ws, we, a.get('pause_from'), a.get('pause_until')):
-                add(ps, pe, a)
+    raw = [(ps, pe, a.get('name') or 'Abwesend') for a in absences or []
+           for ws, we in absence_dates(a, base, days + 2) for ps, pe in active_parts(a, ws, we)]
     raw.sort()
     out = []
     for ws, we, name in raw:

@@ -176,29 +176,12 @@
                             0 = Düsenwechsel nur anzeigen, nicht gezielt bündeln (seine Zeit zählt weiter zur Gesamtdauer).</div>
                     </div>
 
-                    <label class="form-label mb-1">Abwesenheiten (Wochenplan)</label>
-                    <div class="form-text mt-0 mb-2">Zeiten, in denen niemand einen Druck wechseln kann. <strong>Ab</strong> = spätester Druckstart
-                        (z. B. bevor du ins Bett gehst), <strong>Bis</strong> = ab dann kannst du wieder wechseln. Endet ein Druck während
-                        einer Abwesenheit, steht der Drucker bis „Bis“. Über Mitternacht zählt der Tag des Beginns.
-                        Beispiel: Nacht 23:30–05:00 täglich, Arbeit 05:50–16:00 Mo–Fr → ein Nachtdruck muss bis 05:50 fertig sein.</div>
-                    <div id="absenceList" class="d-flex flex-column gap-2 mb-2">
-                        {% set absences = settings.plan_absences or [] %}
-                        {% for a in absences %}{% include '_absence_row.html' %}{% endfor %}
+                    <div class="mb-4" id="abwesenheiten">
+                        <h6 class="mb-1">Abwesenheiten</h6>
+                        <div class="form-text mt-0 mb-2">Zeiten, in denen niemand am Drucker ist. In den Kalender ziehen = neu eintragen,
+                            Block antippen = bearbeiten, Block oder Rand ziehen = verschieben oder verlängern. Änderungen gelten sofort.</div>
+                        <div class="ac" data-absence-calendar></div>
                     </div>
-                    <template id="absenceTemplate">{% with a = {'name': '', 'days': [0, 1, 2, 3, 4], 'start': '08:00', 'end': '16:00'} %}{% include '_absence_row.html' %}{% endwith %}</template>
-                    <button type="button" class="btn btn-sm btn-outline-primary mb-3" id="absenceAdd"><i class="bi bi-plus-lg"></i> Abwesenheit hinzufügen</button>
-                    <div class="mb-3">
-                        <div class="small text-body-secondary mb-1">Wochenübersicht</div>
-                        <div id="absenceWeek" class="aw"></div>
-                    </div>
-                    <label class="form-label mb-1">Einmalige Abwesenheiten</label>
-                    <div class="form-text mt-0 mb-2">Zusätzlich zum Wochenplan, z. B. ein Nachmittag unterwegs. Abgelaufene verschwinden beim
-                        Speichern von selbst. Schneller geht es im Planer bzw. in der Handy-Ansicht über „Abwesenheit eintragen“.</div>
-                    <div id="onceList" class="d-flex flex-column gap-2 mb-2">
-                        {% for a in settings.plan_absences_once or [] %}{% include '_once_absence_row.html' %}{% endfor %}
-                    </div>
-                    <template id="onceTemplate">{% with a = {'name': 'Unterwegs', 'from': '', 'until': ''} %}{% include '_once_absence_row.html' %}{% endwith %}</template>
-                    <button type="button" class="btn btn-sm btn-outline-primary mb-3" id="onceAdd"><i class="bi bi-plus-lg"></i> Einmalige Abwesenheit hinzufügen</button>
                     <div class="mb-1">
                         <label for="plan_timezone" class="form-label">Zeitzone</label>
                         <input type="text" class="form-control" id="plan_timezone" name="plan_timezone"
@@ -305,8 +288,11 @@
     </div>
 </div>
 {% endblock %}
+{% block modals %}
+{% include '_absence_modal.html' %}
+{% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/absence_week.js') }}"></script>
+<script src="{{ url_for('static', filename='js/absences.js') }}"></script>
 {% if update and update.available %}
 <script nonce="{{ csp_nonce() }}">
 // ── Update aus der Weboberfläche ──
@@ -365,115 +351,6 @@
 </script>
 {% endif %}
 <script nonce="{{ csp_nonce() }}">
-// ── Abwesenheiten (Wochenplan) ──
-(function () {
-    var list = document.getElementById('absenceList');
-    if (!list) return;
-    var tpl = document.getElementById('absenceTemplate');
-    var week = document.getElementById('absenceWeek');
-    var DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
-    function mins(v) { var p = (v || '').split(':'); return p.length === 2 ? (+p[0]) * 60 + (+p[1]) : null; }
-    function rows() {
-        return Array.prototype.map.call(list.querySelectorAll('.absence-row'), function (r) {
-            var nc = r.querySelector('[data-abs-nochange]');
-            return {
-                name: r.querySelector('[name=abs_name]').value || 'Abwesend',
-                days: Array.prototype.filter.call(r.querySelectorAll('[data-day]'), function (b) { return b.classList.contains('active'); })
-                    .map(function (b) { return +b.dataset.day; }),
-                start: mins(r.querySelector('[name=abs_start]').value), end: mins(r.querySelector('[name=abs_end]').value),
-                paused: pausedNow(r), nochange: !!(nc && nc.checked)
-            };
-        });
-    }
-    function localNow() {
-        var d = new Date();
-        d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-        return d.toISOString().slice(0, 16);
-    }
-    function pausedNow(r) {
-        var from = r.querySelector('[name=abs_pause_from]').value, until = r.querySelector('[name=abs_pause_until]').value;
-        var now = localNow();
-        return !!until && until > now && (!from || from <= now);
-    }
-    function sync(r) {
-        var days = Array.prototype.filter.call(r.querySelectorAll('[data-day]'), function (b) { return b.classList.contains('active'); })
-            .map(function (b) { return b.dataset.day; });
-        r.querySelector('[name=abs_days]').value = days.join(',');
-    }
-    function draw() { window.drawAbsenceWeek(week, rows()); }
-    list.addEventListener('click', function (e) {
-        var day = e.target.closest('[data-day]');
-        if (day) { day.classList.toggle('active'); sync(day.closest('.absence-row')); draw(); }
-        var del = e.target.closest('[data-absence-remove]');
-        if (del) { del.closest('.absence-row').remove(); draw(); }
-        var open = e.target.closest('[data-pause-open]');
-        if (open) {
-            var r = open.closest('.absence-row');
-            var from = r.querySelector('[name=abs_pause_from]'), until = r.querySelector('[name=abs_pause_until]');
-            if (!from.value) from.value = localNow();
-            open.classList.add('d-none');
-            r.querySelector('[data-pause-fields]').classList.remove('d-none');
-            until.required = true;
-            until.focus();
-        }
-        var clear = e.target.closest('[data-pause-clear]');
-        if (clear) {
-            var row = clear.closest('.absence-row');
-            row.querySelector('[name=abs_pause_from]').value = '';
-            row.querySelector('[name=abs_pause_until]').value = '';
-            row.querySelector('[name=abs_pause_until]').required = false;
-            row.querySelector('[data-pause-fields]').classList.add('d-none');
-            row.querySelector('[data-pause-open]').classList.remove('d-none');
-            var badge = row.querySelector('[data-pause-badge]');
-            if (badge) badge.remove();
-            row.classList.remove('absence-paused');
-            draw();
-        }
-    });
-    list.addEventListener('input', function (e) {
-        if (e.target.matches('[name^=abs_pause]')) {
-            var r = e.target.closest('.absence-row');
-            r.classList.toggle('absence-paused', pausedNow(r));
-        }
-        draw();
-    });
-    list.addEventListener('change', function (e) {
-        if (e.target.matches('[data-abs-nochange]')) {
-            e.target.closest('.absence-row').querySelector('[name=abs_nochange]').value = e.target.checked ? '1' : '0';
-            draw();
-        }
-    });
-    document.getElementById('absenceAdd').addEventListener('click', function () {
-        list.appendChild(tpl.content.cloneNode(true));
-        draw();
-    });
-    draw();
-})();
-
-// ── Einmalige Abwesenheiten ──
-(function () {
-    var list = document.getElementById('onceList');
-    if (!list) return;
-    function iso(d) { return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
-    list.addEventListener('click', function (e) {
-        var del = e.target.closest('[data-once-remove]');
-        if (del) del.closest('.once-row').remove();
-    });
-    list.addEventListener('change', function (e) {
-        if (e.target.matches('[data-once-nochange]')) {
-            e.target.closest('.once-row').querySelector('[name=once_nochange]').value = e.target.checked ? '1' : '0';
-        }
-    });
-    document.getElementById('onceAdd').addEventListener('click', function () {
-        list.appendChild(document.getElementById('onceTemplate').content.cloneNode(true));
-        var row = list.lastElementChild, start = new Date();
-        start.setSeconds(0, 0);
-        start.setMinutes(Math.ceil(start.getMinutes() / 15) * 15);
-        row.querySelector('[name=once_from]').value = iso(start);
-        row.querySelector('[name=once_until]').value = iso(new Date(start.getTime() + 4 * 3600000));
-    });
-})();
-
 // Rückmeldung mit Text aus der Antwort – immer als Text, nie als HTML
 function showResult(el, cls, icon, text) {
     var span = document.createElement('span');

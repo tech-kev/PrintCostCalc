@@ -22,7 +22,7 @@
         </div>
         <div class="d-flex gap-1">
             {{ present_button(d) }}
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-action="once-absence" title="Einmalige Abwesenheit eintragen"><i class="bi bi-calendar-plus"></i> Weg</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-absence-new title="Abwesenheit eintragen"><i class="bi bi-calendar-plus"></i> Weg</button>
             <a href="{{ url_for('plan.planner') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-list-ol"></i> Planer</a>
         </div>
     </div>
@@ -308,9 +308,11 @@
 
 {% block modals %}
 {% include '_plan_modals.html' %}
+{% include '_absence_modal.html' %}
 {{ ams_assign_modal(d, d.resources) }}
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/plan.js') }}"></script>
+<script src="{{ url_for('static', filename='js/absences.js') }}"></script>
 {% endblock %}

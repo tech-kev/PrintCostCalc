@@ -7,7 +7,7 @@ from flask_login import current_user, login_required
 
 from models import (PLAN_PRIORITIES, Calculation, PlanAmsSlot, PlanFile, PlanPlate, PlanPlateFilament,
                     PlanPrintEvent, PlanProject, PrinterFile, db)
-from utils import plan_store as store
+from utils import absences, plan_store as store
 from utils import plan_view as view
 from utils.colors import color_name, norm_hex
 from utils.nozzle import as_key as nozzle_as_key, nozzle_label
@@ -537,35 +537,89 @@ def event_assign(eid):
     return jsonify({'status': 'ok', 'plate_status': plate.status})
 
 
+def _absence_change(change, series=False):
+    """Eine Änderung an den Abwesenheiten ausführen und speichern: change(settings, now) → JSON-Felder.
+    Serien (series=True) sind Einstellungen und damit Admins vorbehalten; einmalige Termine und einzelne
+    Ausnahmen darf jeder eintragen."""
+    if series and not current_user.is_admin:
+        return jsonify({'error': 'Serien dürfen nur Admins ändern.'}), 403
+    s = store.settings()
+    try:
+        result = change(s, view.local_now(s))
+    except ValueError as err:
+        db.session.rollback()
+        return jsonify({'error': str(err)}), 400
+    except LookupError:
+        db.session.rollback()
+        return jsonify({'error': 'Diese Abwesenheit gibt es nicht mehr – bitte die Seite neu laden.'}), 404
+    store.get_queue().updated_at = store.utcnow()
+    db.session.commit()
+    return jsonify({'status': 'ok', **(result or {})})
+
+
+@bp.route('/api/plan/absences/week')
+@login_required
+def absences_week():
+    """Wochenkalender: alle Termine der Woche, in der `start` (YYYY-MM-DD) liegt."""
+    s = store.settings()
+    now = view.local_now(s)
+    return jsonify(absences.week_view(s, absences.monday_of(request.args.get('start'), now), now))
+
+
 @bp.route('/api/plan/absences/once', methods=['POST'])
 @login_required
 def once_absence_add():
-    """Einmalige Abwesenheit eintragen (Schnell-Dialog im Planer / auf dem Handy)."""
     d = _json()
-    s = store.settings()
-    now = view.local_now(s)
-    entry = {'name': d.get('name'), 'from': d.get('from') or now.strftime('%Y-%m-%dT%H:%M'),
-             'until': d.get('until'), 'no_change_before': bool(d.get('no_change_before'))}
-    start, end = view.parse_local_dt(entry['from']), view.parse_local_dt(entry['until'])
-    if not start or not end or end <= start:
-        return jsonify({'error': '„Bis“ muss nach „Von“ liegen.'}), 400
-    if end <= now:
-        return jsonify({'error': 'Der Zeitraum liegt in der Vergangenheit.'}), 400
-    s.plan_absences_once = view.clean_once_absences(list(s.plan_absences_once or []) + [entry], now)
-    store.get_queue().updated_at = store.utcnow()
-    db.session.commit()
-    return jsonify({'status': 'ok', 'absences': s.plan_absences_once})
+
+    def change(s, now):
+        absences.save_once(s, d, now)
+        return {'absences': s.plan_absences_once}
+    return _absence_change(change)
 
 
-@bp.route('/api/plan/absences/once/<entry_id>', methods=['DELETE'])
+@bp.route('/api/plan/absences/once/<entry_id>', methods=['PUT', 'DELETE'])
 @login_required
-def once_absence_delete(entry_id):
-    s = store.settings()
-    s.plan_absences_once = view.clean_once_absences(
-        [a for a in s.plan_absences_once or [] if str(a.get('id')) != entry_id], view.local_now(s))
-    store.get_queue().updated_at = store.utcnow()
-    db.session.commit()
-    return jsonify({'status': 'ok', 'absences': s.plan_absences_once})
+def once_absence_edit(entry_id):
+    d = _json() if request.method == 'PUT' else None
+
+    def change(s, now):
+        if d is None:
+            absences.delete_once(s, entry_id, now)
+        else:
+            absences.save_once(s, d, now, entry_id)
+        return {'absences': s.plan_absences_once}
+    return _absence_change(change)
+
+
+@bp.route('/api/plan/absences/series', methods=['POST'])
+@login_required
+def absence_series_add():
+    d = _json()
+    return _absence_change(lambda s, now: {'series': absences.save_series(s, d, now)}, series=True)
+
+
+@bp.route('/api/plan/absences/series/<series_id>', methods=['PUT', 'DELETE'])
+@login_required
+def absence_series_edit(series_id):
+    if request.method == 'DELETE':
+        return _absence_change(lambda s, now: absences.delete_series(s, series_id), series=True)
+    d = _json()
+    return _absence_change(lambda s, now: {'series': absences.save_series(s, d, now, series_id)}, series=True)
+
+
+@bp.route('/api/plan/absences/series/<series_id>/skip', methods=['POST'])
+@login_required
+def absence_series_skip(series_id):
+    """„Nur dieser Termin“: Tag ausfallen lassen, optional durch einen einmaligen Termin ersetzen."""
+    d = _json()
+    replace = d.get('replace') if isinstance(d.get('replace'), dict) else None
+    return _absence_change(lambda s, now: absences.skip_date(s, series_id, d.get('date'), now, replace))
+
+
+@bp.route('/api/plan/absences/series/<series_id>/skip/<day>', methods=['DELETE'])
+@login_required
+def absence_series_restore(series_id, day):
+    return _absence_change(lambda s, now: absences.restore_date(s, series_id, day))
 
 
 @bp.route('/api/plan/absences/present', methods=['POST'])

@@ -331,13 +331,16 @@ PLAN_AT_FMT = '%Y-%m-%dT%H:%M:%S'  # Planungsstand in plan_state (lokale Zeit)
 
 
 def _weekly_absence(a):
-    """Eine Wochenplan-Abwesenheit aus den Einstellungen (Strings) → Config-Eintrag (time-Objekte), None = ungültig."""
+    """Eine Abwesenheits-Serie aus den Einstellungen (Strings) → Config-Eintrag (time-Objekte), None = ungültig."""
     start = parse_hhmm(a.get('start'), None)
     end = parse_hhmm(a.get('end'), None)
     days = [int(d) for d in (a.get('days') or []) if str(d).isdigit() and 0 <= int(d) < 7]
     if start is None or end is None or start == end or not days:
         return None
-    return {'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days, 'start': start, 'end': end,
+    return {'id': a.get('id'), 'name': (a.get('name') or 'Abwesend').strip()[:40], 'days': days,
+            'start': start, 'end': end,
+            'valid_from': parse_local_date(a.get('valid_from')), 'valid_until': parse_local_date(a.get('valid_until')),
+            'skip': [d for d in map(parse_local_date, a.get('skip') or []) if d],
             'no_change_before': bool(a.get('no_change_before')),
             'pause_from': parse_local_dt(a.get('pause_from')),
             'pause_until': parse_local_dt(a.get('pause_until'))}
@@ -363,10 +366,15 @@ def present_window(settings):
     return (start, end) if start and end and end > start else None
 
 
+def series_list(settings):
+    """Abwesenheits-Serien aus den Einstellungen, jede mit ID (ältere Einträge ohne ID: nach Position)."""
+    return [dict(a, id=str(a.get('id') or f'i{i}')) for i, a in enumerate(settings.plan_absences or [])]
+
+
 def absences_config(settings):
     """Abwesenheiten aus den Einstellungen (Strings) → planner.Config.absences (time-Objekte). Das
     Anwesenheitsfenster von „Bin da“ bekommt jede Abwesenheit mit, es wird aus ihren Terminen ausgeschnitten."""
-    out = [x for x in (_weekly_absence(a) for a in settings.plan_absences or []) if x]
+    out = [x for x in (_weekly_absence(a) for a in series_list(settings)) if x]
     out += [x for x in (_once_absence(a) for a in settings.plan_absences_once or []) if x]
     present = present_window(settings)
     if present:
@@ -399,13 +407,17 @@ def mark_present(settings, now):
     return names
 
 
+# Vergangene einmalige Abwesenheiten so lange behalten, damit sie beim Zurückblättern im Kalender noch stehen
+KEEP_ONCE = timedelta(days=35)
+
+
 def clean_once_absences(entries, now):
-    """Einmalige Abwesenheiten prüfen: gültige, noch nicht vorbei, nach Beginn sortiert."""
+    """Einmalige Abwesenheiten prüfen: gültige, nicht länger als KEEP_ONCE vorbei, nach Beginn sortiert."""
     import uuid
     out = []
     for a in entries or []:
         start, end = parse_local_dt(a.get('from')), parse_local_dt(a.get('until'))
-        if not start or not end or end <= start or end <= now:
+        if not start or not end or end <= start or end <= now - KEEP_ONCE:
             continue
         out.append({'id': str(a.get('id') or uuid.uuid4().hex[:8])[:16],
                     'name': (a.get('name') or '').strip()[:40] or 'Abwesend',
@@ -414,28 +426,18 @@ def clean_once_absences(entries, now):
     return sorted(out, key=lambda a: a['from'])
 
 
-def absence_week_rows(settings, now):
-    """Wochenplan der Abwesenheiten für die Wochenübersicht (static/js/absence_week.js) – wie in den
-    Einstellungen: Minuten ab Mitternacht, "pausiert", wenn die Pause jetzt gilt."""
-    now_s = now.strftime('%Y-%m-%dT%H:%M')
-    rows = []
-    for a in settings.plan_absences or []:
-        start, end = parse_hhmm(a.get('start'), None), parse_hhmm(a.get('end'), None)
-        if start is None or end is None:
-            continue
-        until, frm = a.get('pause_until') or '', a.get('pause_from') or ''
-        rows.append({'name': (a.get('name') or 'Abwesend').strip()[:40],
-                     'days': [int(d) for d in a.get('days') or [] if str(d).isdigit()],
-                     'start': start.hour * 60 + start.minute, 'end': end.hour * 60 + end.minute,
-                     'paused': bool(until and until > now_s and (not frm or frm <= now_s)),
-                     'nochange': bool(a.get('no_change_before'))})
-    return rows
-
-
 def parse_local_dt(value):
     """'2026-12-05T16:00' (datetime-local) → datetime, sonst None."""
     try:
         return datetime.strptime(str(value or '').strip()[:16], '%Y-%m-%dT%H:%M')
+    except ValueError:
+        return None
+
+
+def parse_local_date(value):
+    """'2026-12-05' (date) → date, sonst None."""
+    try:
+        return datetime.strptime(str(value or '').strip()[:10], '%Y-%m-%d').date()
     except ValueError:
         return None
 
@@ -860,7 +862,6 @@ def build_planner(settings, worker_state, spools, spool_err, save=True):
         'resources': result['resources'],
         'reels': reels,
         'absences': cfg.absences,
-        'absence_rows': absence_week_rows(settings, wall_now),
         # Abwesenheiten, in denen es jetzt gerade ist (ohne Verschiebung durch einen laufenden Druck) → „Bin da“
         'current_absences': current_absences(cfg.absences, wall_now),
         # „Bin da“ gilt gerade: Ende des Anwesenheitsfensters, sonst None
