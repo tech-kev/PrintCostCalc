@@ -78,7 +78,7 @@ def admin_required(f):
 
 @app.before_request
 def check_setup():
-    if request.endpoint in ('setup', 'static', 'service_worker', 'manifest'):
+    if request.endpoint in ('setup', 'static', 'service_worker', 'manifest', 'api_ping'):
         return
     if User.query.count() == 0 and request.endpoint != 'setup':
         return redirect(url_for('setup'))
@@ -1255,6 +1255,12 @@ def service_worker():
 @app.route('/manifest.json')
 def manifest():
     return app.send_static_file('manifest.json')
+
+
+@app.route('/api/ping')
+def api_ping():
+    """Erreichbarkeitsprüfung für das Banner (online.js), bewusst ohne Login und ohne Datenbank."""
+    return '', 204, {'Cache-Control': 'no-store'}
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────

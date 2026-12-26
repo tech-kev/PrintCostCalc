@@ -70,7 +70,7 @@ document.addEventListener('DOMContentLoaded', function () {
     var filamentTypes = ['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'Nylon', 'PC', 'Sonstige'];
 
     // Load filament types from Spoolman
-    if (hasSpoolman && navigator.onLine) {
+    if (hasSpoolman) {
         fetch('/api/spoolman/spools')
             .then(function (r) { return r.json(); })
             .then(function (data) {
@@ -449,14 +449,11 @@ document.addEventListener('DOMContentLoaded', function () {
     fileUpload.addEventListener('change', function () {
         var file = this.files[0];
         if (!file) return;
-        if (!navigator.onLine) {
-            fileStatus.innerHTML = '<span class="text-warning">Offline nicht verfügbar.</span>';
-            return;
-        }
         fileStatus.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm"></span> Analysiere...</span>';
         var fd = new FormData();
         fd.append('file', file);
         fetch('/api/parse-file', { method: 'POST', body: fd })
+            .catch(function () { throw new Error('Server nicht erreichbar.'); })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 if (data.error) { statusText('text-danger', data.error); return; }

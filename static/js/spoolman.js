@@ -18,14 +18,12 @@ document.addEventListener('DOMContentLoaded', function () {
     var detectedType = '';
 
     // Preload spools
-    if (navigator.onLine) {
-        fetch('/api/spoolman/spools')
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-                if (Array.isArray(data)) cachedSpools = data;
-            })
-            .catch(function () { });
-    }
+    fetch('/api/spoolman/spools')
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+            if (Array.isArray(data)) cachedSpools = data;
+        })
+        .catch(function () { });
 
     // Listen for custom event from calculator.js
     document.addEventListener('openSpoolman', function (e) {

@@ -33,7 +33,7 @@
 | 🔗 | **Spoolman-Integration** | Filamente direkt aus Spoolman laden inkl. Ort und Preis |
 | 📂 | **Drucker-Dateien (FTP)** | 3MF-Dateien automatisch vom Bambu Lab Drucker abrufen |
 | 📄 | **PDF-Export** | Übersichtliche Kostenaufstellung als PDF |
-| 📱 | **PWA** | Offline-fähig, installierbar auf dem Homescreen |
+| 📱 | **PWA** | Zuletzt geöffnete Seiten auch ohne Verbindung lesbar, installierbar auf dem Homescreen |
 | 📦 | **3MF/GCode-Parsing** | Druckzeit, Gewicht und Vorschaubild automatisch auslesen |
 | 💰 | **Endpreis anpassen** | Manuelles Aufrunden auf 50ct oder 1€ |
 | 💾 | **Import / Export** | Kalkulationen, Profile und Einstellungen als JSON sichern und wiederherstellen |
