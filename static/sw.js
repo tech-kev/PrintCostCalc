@@ -1,4 +1,4 @@
-var CACHE_NAME = 'printcostcalc-v5';
+var CACHE_NAME = 'printcostcalc-v6';
 var STATIC_ASSETS = [
     '/',
     '/static/css/style.css',
@@ -6,6 +6,7 @@ var STATIC_ASSETS = [
     '/static/js/sync.js',
     '/static/js/spoolman.js',
     '/static/js/theme.js',
+    '/static/js/online.js',
     '/static/icons/icon.svg',
     '/manifest.json',
     'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css',
@@ -47,7 +48,7 @@ self.addEventListener('fetch', function (e) {
     if (url.pathname.startsWith('/api/')) {
         e.respondWith(
             fetch(e.request).catch(function () {
-                return new Response(JSON.stringify({ error: 'Offline' }), {
+                return new Response(JSON.stringify({ error: 'Server nicht erreichbar.' }), {
                     headers: { 'Content-Type': 'application/json' },
                     status: 503
                 });

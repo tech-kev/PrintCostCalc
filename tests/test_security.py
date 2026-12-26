@@ -318,3 +318,8 @@ def test_gcode_thumbnail_still_found():
     r = _parse_gcode(content)
     assert r['preview_image_base64'] == 'QUJDREVG'
     assert r['printing_time_hours'] == 1 and r['printing_time_minutes'] == 2
+
+
+def test_ping_works_without_login(client):
+    r = client.get('/api/ping')
+    assert r.status_code == 204 and r.headers['Cache-Control'] == 'no-store'
