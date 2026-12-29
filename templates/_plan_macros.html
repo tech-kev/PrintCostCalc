@@ -33,7 +33,7 @@
 {%- set sp = spool_by_id.get(f.spoolman_spool_id) if f.spoolman_spool_id else none -%}
 {%- set same = f.plate.filaments|selectattr('spoolman_spool_id', 'equalto', f.spoolman_spool_id)|rejectattr('id', 'equalto', f.id)|list if f.spoolman_spool_id else [] -%}
 {%- set tip -%}
-Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f'|format(f.used_g or 0) }} g – {{ ml[0] }}
+Filament {{ f.slicer_filament_id }}: {{ f.material }} · Slicer-Farbe #{{ f.color }} · {{ '%.1f'|format(f.used_g or 0) }} g – {{ ml[0] }}
 {%- if sp %} – Ort {{ sp.location or '–' }}: {{ sp.name }}{% if sp.archived %} (archiviert){% endif %}{% endif %}
 {%- set refill = refill_for(f.spoolman_spool_id) if f.spoolman_spool_id else none %}
 {%- set rsp = spool_by_id.get(refill) if refill else none %}
@@ -42,7 +42,8 @@ Filament {{ f.slicer_filament_id }}: {{ f.material }} #{{ f.color }} · {{ '%.1f
 {%- endset -%}
 <button type="button" class="btn btn-sm plan-chip border-{{ ml[1] }} {{ 'plan-chip-warn' if f.match_state in ('auto_unsicher', 'vorschlag', 'keine') }}"
         data-filament-id="{{ f.id }}" title="{{ tip|trim }}">
-    {{ color_dot([f.color] if f.color else [], 14) }}
+    {#- Farbe der zugeordneten Spule wie im Planer; ohne Spule (oder ohne Farbe in Spoolman) die aus dem Slicer #}
+    {{ color_dot(sp.colors if sp and sp.colors else ([f.color] if f.color else []), 14) }}
     {%- if f.spool_location %}<span class="plan-loc">{{ f.spool_location }}</span>{% endif %}
     {%- set refill = refill_for(f.spoolman_spool_id) if f.spoolman_spool_id else none %}
     {%- if refill %}{% set rsp = spool_by_id.get(refill) %}<span class="plan-loc text-body-secondary">+{{ (rsp.location if rsp and rsp.location else '#' ~ refill) }}</span>{% endif %}

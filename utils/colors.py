@@ -119,6 +119,8 @@ _NAMED = [
     # Holz- und Erdtöne (z. B. PLA Wood), sonst landen sie bei Grau
     ('Dunkelbraun', '5C4033'), ('Hellbraun', 'A67B5B'), ('Graubraun', '8E8468'), ('Sand', 'C2B280'),
     ('Oliv', '808000'),
+    # Dunkles Blaugrün, landete sonst bei Grau
+    ('Petrol', '007080'),
 ]
 
 

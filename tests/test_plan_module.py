@@ -2004,3 +2004,35 @@ def test_present_now_during_once_absence_keeps_it(setup_db, client):
     assert [a['id'] for a in Settings.query.first().plan_absences_once] == ['jetzt', 'spaeter']
     s.plan_absences_once, s.plan_present = [], {}
     db.session.commit()
+
+
+def test_chip_shows_color_of_assigned_spool(setup_db, client, spool_list):
+    """Der Punkt im Chip zeigt die zugeordnete Spule, nicht die Farbe, mit der gesliced wurde."""
+    import re
+
+    from models import db
+    from utils.plan_store import assign_spool
+    pf = add_file('deckel.gcode.3mf', [{'index': 1, 'prediction': 600, 'weight': 17, 'filaments': [fil(1, '#007D98')]}])
+    f = pf.plates[0].filaments[0]
+    login(client)
+
+    def dot():
+        html = client.get('/plan').get_data(as_text=True)
+        chip = re.search(rf'<button[^>]*data-filament-id="{f.id}".*?</button>', html, re.S).group(0)
+        assert 'Slicer-Farbe #007D98' in chip
+        return re.search(r'background:#(\w{6})', chip).group(1)
+
+    f.spoolman_spool_id, f.spool_location, f.match_state = None, '', 'keine'
+    db.session.commit()
+    assert dot() == '007D98', 'ohne Spule bleibt die Slicer-Farbe'
+    black = next(s for s in spool_list if s['location'] == '5')
+    assign_spool(f, black)
+    db.session.commit()
+    assert dot() == black['colors'][0] != '007D98'
+
+
+def test_color_name_petrol():
+    from utils.colors import color_name
+    assert [color_name(c) for c in ('007D98', '008080')] == ['Petrol', 'Petrol']
+    assert [color_name(c) for c in ('0086D6', '0078BF', '0056B8')] == ['Blau'] * 3
+    assert [color_name(c) for c in ('808080', '5F6367', '5B6579')] == ['Grau'] * 3
