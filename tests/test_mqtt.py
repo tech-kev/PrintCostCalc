@@ -255,6 +255,8 @@ def test_transitions():
     # Bei bestehender Verbindung: neuer Name, aber noch das Ende des vorigen Drucks
     assert transition({'key': k, 'state': 'FINISH'}, job('FINISH', 'benchy')) is None
     assert transition({'key': k, 'state': 'FAILED'}, job('FAILED', 'benchy')) is None
+    # Ende mit geleertem gcode_file gehört trotzdem zum laufenden Druck
+    assert transition({'key': k, 'state': 'RUNNING'}, dict(job('FINISH'), gcode_file='')) == 'finish'
 
 
 # ── Mit Datenbank: Ereignisse setzen Plate-Status ────────────────────────
@@ -325,6 +327,24 @@ def test_finish_while_disconnected_counts_once(plan_db, flask_app):
     p1, p2 = plan_db.plates
     db.session.refresh(p2)
     assert p2.status == 'gedruckt' and p2.printed_count == 1 and p1.status == 'offen'
+
+
+def test_partial_report_after_reconnect_decides_nothing(plan_db, flask_app):
+    """Nach einer Neuverbindung kommt zuerst nur der neue Name: noch kein Ende – der volle Bericht entscheidet."""
+    from models import db
+    from utils.bambu_mqtt import MqttService
+    p2 = plan_db.plates[1]
+    for final, status in (('PREPARE', 'offen'), ('FINISH', 'gedruckt')):
+        svc = MqttService(flask_app)
+        svc.state = {'print': {'gcode_state': 'FINISH', 'subtask_name': 'anderer', 'gcode_file': '/data/Metadata/plate_2.gcode'}}
+        svc.tracker = {'key': ['anderer', '/data/Metadata/plate_2.gcode'], 'state': 'FINISH', 'plate_id': None}
+        svc.handle_report({'print': {'subtask_name': '11+5+1_fuchs'}})
+        db.session.refresh(p2)
+        assert p2.status == 'offen'
+        svc.handle_report({'print': {'gcode_state': final, 'subtask_name': '11+5+1_fuchs',
+                                     'gcode_file': '/data/Metadata/plate_2.gcode'}})
+        db.session.refresh(p2)
+        assert p2.status == status
 
 
 def test_service_handles_reports(plan_db, flask_app):

@@ -263,9 +263,11 @@ def transition(prev, job, fresh=False):
     if state == 'RUNNING':
         return 'start' if (not same or pstate not in ('RUNNING', 'PAUSE')) else None
     if state in ('FINISH', 'FAILED'):
-        # gleicher Auftrag: nur nach einem beobachteten aktiven Zustand;
+        # gleicher Auftrag: nur nach einem beobachteten aktiven Zustand (nur der Name zählt – manche Drucker
+        # leeren gcode_file mit dem Ende);
         # anderer Auftrag: lief komplett, während keine Verbindung bestand
-        if (same and pstate in ACTIVE_STATES) or (fresh and not same and key[0]):
+        same_name = (prev.get('key') or [None])[0] == key[0]
+        if (same_name and pstate in ACTIVE_STATES) or (fresh and not same and key[0]):
             return 'finish' if state == 'FINISH' else 'failed'
         return None
     if state == 'IDLE' and same and pstate in ('RUNNING', 'PAUSE'):
@@ -584,11 +586,16 @@ class MqttService:
             job = extract_job(self.state)
             ams = extract_ams(self.state)
             nozzle = extract_nozzle(self.state)
-            event = transition(self.tracker, job, self._fresh) if job['gcode_state'] else None
-            # Erst der vollständige Bericht (Antwort auf pushall) beendet "fresh" – davor können schon
+            # "fresh" gilt für den ersten vollständigen Bericht (Antwort auf pushall) – davor können schon
             # einzelne geänderte Werte eintreffen
             reported = payload.get('print')
-            if isinstance(reported, dict) and 'gcode_state' in reported and 'subtask_name' in reported:
+            full = isinstance(reported, dict) and 'gcode_state' in reported and 'subtask_name' in reported
+            event = transition(self.tracker, job, self._fresh and full) if job['gcode_state'] else None
+            # Teilbericht vor dem vollständigen: ein mögliches Ende mit neuem Namen noch offen lassen
+            undecided = (self._fresh and not full and not event and self.tracker is not None
+                         and job['gcode_state'] in ('FINISH', 'FAILED')
+                         and (self.tracker.get('key') or [None])[0] != job['subtask_name'])
+            if full:
                 self._fresh = False
             job_stamp = (job['gcode_state'], job['subtask_name'], job['gcode_file'], job['plate_idx'])
             if job_stamp != self._job_stamp:
@@ -606,7 +613,7 @@ class MqttService:
                         logger.exception("MQTT-Ereignis %s konnte nicht verarbeitet werden", event)
                         from utils.worker import record_error
                         record_error(self.app, f'Druckerüberwachung: {e}')
-                if job['gcode_state']:
+                if job['gcode_state'] and not undecided:
                     self.tracker = {'key': [job['subtask_name'], job['gcode_file']], 'state': job['gcode_state'],
                                     'plate_id': plate_id if event else (self.tracker or {}).get('plate_id')}
                 ams_stamp = json.dumps(ams, sort_keys=True) if ams is not None else None
