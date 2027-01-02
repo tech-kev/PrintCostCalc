@@ -12,6 +12,7 @@ from utils import plan_view as view
 from utils.colors import color_name, norm_hex
 from utils.nozzle import as_key as nozzle_as_key, nozzle_label
 from utils.plan_match import color_cost, material_key, suggestion_key, suggestions_for
+from utils.security import log_safe
 from utils.spoolman import get_spools_cached, needs_empty_reel, reel_summary
 
 logger = logging.getLogger(__name__)
@@ -378,6 +379,13 @@ def file_rematch(fid):
     return jsonify({'status': 'ok'})
 
 
+def _log_plate(action, p):
+    """Änderungen von Hand festhalten – sonst sind sie später nicht von Meldungen des Druckers zu unterscheiden."""
+    logger.info("Von Hand (%s): %s → Plate %s (%s): Status %s, %s/%s gedruckt, %s Ausschuss",
+                log_safe(current_user.username), action, p.id, log_safe(view.plate_label(p), 200), p.status,
+                p.printed_count or 0, p.quantity or 1, p.scrap_count or 0)
+
+
 @bp.route('/api/plan/plates/<int:pid>', methods=['PATCH'])
 @login_required
 def plate_update(pid):
@@ -390,6 +398,7 @@ def plate_update(pid):
         # Manuell gestartet (z. B. ohne MQTT): andere "druckt" beenden
         for other in PlanPlate.query.filter(PlanPlate.status == 'druckt', PlanPlate.id != p.id).all():
             store.set_plate_status(other, 'gedruckt')
+            _log_plate('andere Plate gestartet', other)
     store.set_plate_status(p, status, all_copies=bool(d.get('all_copies', status == 'gedruckt')))
     if status == 'druckt' and d.get('ams_after') is not None:
         actual = _ams_apply_keys(d.get('ams_after'))
@@ -397,6 +406,7 @@ def plate_update(pid):
             store.record_ams_start(p, actual)
     store.get_queue().updated_at = store.utcnow()
     db.session.commit()
+    _log_plate(f'Status {status}', p)
     return jsonify({'status': 'ok'})
 
 
@@ -416,6 +426,7 @@ def plate_counts(pid):
         return jsonify({'error': 'Ungültige Zahl'}), 400
     store.get_queue().updated_at = store.utcnow()
     db.session.commit()
+    _log_plate({'printed': '1 gedruckt', 'scrap': 'Ausschuss'}.get(d.get('action'), 'Anzahl/Kommentar'), p)
     return jsonify({'status': 'ok', 'quantity': p.quantity, 'printed': p.printed_count, 'scrap': p.scrap_count,
                     'plate_status': p.status})
 

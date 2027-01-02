@@ -114,7 +114,7 @@ def _security_headers(response):
 
 def _csrf_failed(error):
     from flask import flash, redirect, url_for
-    logger.warning("CSRF-Prüfung fehlgeschlagen: %s %s (%s)", request.method, request.path, error.description)
+    logger.warning("CSRF-Prüfung fehlgeschlagen: %s %s (%s)", request.method, log_safe(request.path, 200), error.description)
     message = 'Sitzung abgelaufen oder Anfrage ungültig – bitte die Seite neu laden und erneut versuchen.'
     if request.path.startswith('/api/') or request.is_json or request.accept_mimetypes.best == 'application/json':
         return jsonify({'error': message}), 400

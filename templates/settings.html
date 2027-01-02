@@ -268,6 +268,36 @@
         </div>
         {% endif %}
 
+        <!-- Diagnose -->
+        <div class="card shadow-sm mt-4" id="diagnose">
+            <div class="card-body">
+                <h5 class="card-title mb-3"><i class="bi bi-bug"></i> Diagnose-Zugriff</h5>
+                {% if new_diag_token %}
+                <div class="alert alert-success">
+                    <div class="fw-semibold mb-1">Neuer Token – wird nur jetzt angezeigt</div>
+                    {# user-select-all: ein Klick markiert den ganzen Token #}
+                    <code class="user-select-all text-break text-reset" id="diagToken">{{ new_diag_token }}</code>
+                    <div class="small mt-1">Antippen markiert ihn komplett.</div>
+                </div>
+                {% endif %}
+                <div class="small mb-3">{% if settings.diag_token_hash %}<span class="badge text-bg-success">An</span>
+                    Token vom {{ to_local(settings.diag_token_created_at).strftime('%d.%m.%Y %H:%M') }}{% else %}<span class="badge text-bg-secondary">Aus</span>{% endif %}</div>
+                <div class="d-flex flex-wrap gap-2">
+                    <form method="post" action="{{ url_for('diag_token') }}#diagnose"
+                          {% if settings.diag_token_hash %}data-confirm="Neuen Token erzeugen? Der bisherige gilt dann nicht mehr."{% endif %}><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-outline-primary"><i class="bi bi-key"></i> {{ 'Neuen Token erzeugen' if settings.diag_token_hash else 'Einschalten und Token erzeugen' }}</button>
+                    </form>
+                    {% if settings.diag_token_hash %}
+                    <form method="post" action="{{ url_for('diag_token') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" name="action" value="revoke" class="btn btn-outline-danger"><i class="bi bi-x-lg"></i> Ausschalten</button>
+                    </form>
+                    {% endif %}
+                </div>
+                <div class="form-text mt-2">Für die Fehlersuche: Mit dem Token lassen sich Zustand, Druckplanung und Logs unter
+                    <code>/api/diag</code> abrufen – nur lesend und ohne Zugangsdaten. Die Logs enthalten Benutzernamen und IP-Adressen.</div>
+            </div>
+        </div>
+
         <!-- Import / Export -->
         <div class="card shadow-sm mt-4">
             <div class="card-body">

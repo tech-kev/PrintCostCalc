@@ -261,6 +261,11 @@ def _m019_oidc_login(conn):
     create_tables_if_missing(conn, OidcIdentity)
 
 
+def _m020_diagnose(conn):
+    add_column_if_missing(conn, 'settings', 'diag_token_hash', "VARCHAR(64) DEFAULT ''")
+    add_column_if_missing(conn, 'settings', 'diag_token_created_at', 'TIMESTAMP')
+
+
 MIGRATIONS = [
     (1, 'Spalten-Ergänzungen bis v1.0.1', _m001_legacy_columns),
     (2, 'Worker-Status', _m002_worker_state),
@@ -281,6 +286,7 @@ MIGRATIONS = [
     (17, 'Druckplanung: Düse (Durchmesser, Flussart) je Plate', _m017_duese_je_plate),
     (18, 'Druckplanung: Zeit und Gewicht je Düsenwechsel', _m018_duesenwechsel_einstellungen),
     (19, 'Login über OIDC (Authentik): Verknüpfung Konto ↔ (issuer, sub)', _m019_oidc_login),
+    (20, 'Diagnose-Schnittstelle: Token', _m020_diagnose),
 ]
 
 
