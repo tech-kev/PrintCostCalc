@@ -10,6 +10,13 @@ Kein Portainer-Deploy: Kevin installiert per `install.sh` auf seinem Host und ak
 Ablauf: Branch → Commit → Push → PR → nach `main` mergen (`gh pr merge <nr> -R tech-kev/printcostcalc --merge --delete-branch`).
 Bei Tickets ersetzt „gemergt, Kevin fährt `update.sh`“ den Deploy-Schritt.
 
+## Diagnose der echten Installation
+
+Bei Fehlermeldungen zuerst nachsehen, was wirklich passiert ist: `/api/diag` (nur lesend, Endpunkte siehe README „Diagnose-Schnittstelle“).
+`source ~/.key/keys` liefert `PCC_URL` und `PCC_DIAG_TOKEN` (nie ausgeben):
+`curl -s -H "Authorization: Bearer $PCC_DIAG_TOKEN" "$PCC_URL/api/diag/logs?q=Drucker%20meldet"`
+Fehlen die Variablen, muss Kevin in den Einstellungen unter „Diagnose-Zugriff“ einen Token erzeugen.
+
 ## Tests
 
 - Unit/Integration: `tests/run_unit.sh` (Docker, Python 3.10 + 3.13). Die Laufzeit-Tests „50 Plates unter 2 s“ dürfen auf der ausgelasteten VM knapp scheitern.

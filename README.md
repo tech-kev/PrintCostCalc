@@ -181,6 +181,25 @@ FTP-Sync und Druckerüberwachung laufen in **genau einem** Hintergrund-Worker. A
 
 ---
 
+### Diagnose-Schnittstelle
+
+Für die Fehlersuche lässt sich der Zustand der App nur lesend abrufen. Ab Werk ist das aus; unter **Einstellungen → Diagnose-Zugriff** erzeugt ein Admin einen Token (er wird nur einmal angezeigt, gespeichert wird nur sein Hash).
+
+```bash
+curl -H "Authorization: Bearer $PCC_DIAG_TOKEN" "$PCC_URL/api/diag/logs?q=Drucker%20meldet&limit=50"
+```
+
+| Endpunkt | Inhalt | Parameter |
+|---|---|---|
+| `/api/diag` | Übersicht der Endpunkte | — |
+| `/api/diag/state` | Version, Worker, MQTT, letzter Druckerbericht, laufende Plates | — |
+| `/api/diag/events` | Protokoll der Druckerüberwachung (Start, Ende, Abbruch, nicht zuordenbar) | `limit`, `plate`, `kind`, `q` |
+| `/api/diag/plates` | Plates mit Status, Zählern, Zeiten und Spulen, zuletzt geänderte zuerst | `limit`, `q`, `status` |
+| `/api/diag/plan` | Plan, AMS-Zuordnung, letzter Berechnungsstand | — |
+| `/api/diag/logs` | Logzeilen als Text | `limit`, `level`, `q`, `since` (`2027-01-02 12:00`), `process` (`web`, `printsync`) |
+
+Die Logs liegen in `instance/logs/` (je Prozess höchstens 4 × 1 MB). Darin steht jeder Statuswechsel, den der Drucker meldet, und jede Statusänderung von Hand. Zeiten in den Logs sind Serverzeit, alle anderen UTC.
+
 ## Login über Authentik (OIDC)
 
 Optional meldet man sich per OpenID Connect an, zum Beispiel über [Authentik](https://goauthentik.io). Ab Werk ist das aus. Der Passwort-Login bleibt immer als Notzugang erhalten.
@@ -405,6 +424,7 @@ PrintCostCalc ist für den Betrieb im Heimnetz gebaut, lässt sich aber auch hin
 - **CSRF:** Alle ändernden Anfragen (Formulare und API) brauchen ein CSRF-Token. Formulare enthalten es als verstecktes Feld, `fetch()`-Aufrufe der App senden es automatisch im Header `X-CSRFToken`.
 - **Header:** Content-Security-Policy mit Nonce für Skripte (keine Inline-Handler), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, bei HTTPS HSTS.
 - **Rechte:** Einstellungen, Druckerprofile (anlegen/ändern/löschen), Verbindungstests, Update und Benutzerverwaltung nur für Admins. Kalkulationen sind pro Benutzer getrennt; die Druckplanung ist bewusst gemeinsam.
+- **Diagnose-Schnittstelle:** ab Werk aus, nur lesend, nur mit Token im `Authorization`-Header. Zugriffscode, Seriennummer und Schlüssel werden nie ausgegeben.
 - **Ausgehende Verbindungen:** Spoolman-URL (nur `http`/`https`) und Drucker-Adresse dürfen im LAN und auf `localhost` liegen; gesperrt sind Link-Local (inkl. Cloud-Metadaten `169.254.169.254`), Multicast, `0.0.0.0` und reservierte Bereiche. Fehlermeldungen geben keine Antworttexte der Gegenseite weiter.
 - **Dateien:** Hochgeladene 3MF-/G-Code-Dateien werden mit Größengrenzen für entpackte Inhalte (ZIP-Bomben) und linear laufender Auswertung gelesen.
 - **Drucker-FTP:** Bambu-Drucker nutzen ein selbstsigniertes Zertifikat, das nicht geprüft werden kann. Die Verbindung ist verschlüsselt, aber nicht gegen einen Angreifer im selben Netz geschützt – den Drucker daher in ein vertrauenswürdiges LAN/VLAN hängen.

@@ -14,6 +14,7 @@ env/
 
 # SQLite database
 instance/*.db
+instance/logs/
 
 # IDE
 .vscode/

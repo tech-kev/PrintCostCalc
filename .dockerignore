@@ -12,6 +12,7 @@ __pycache__/
 *.3mf
 *.gcode
 instance/*.db
+instance/logs/
 .vscode/
 .idea/
 instance/secret_key

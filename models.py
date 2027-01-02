@@ -52,6 +52,9 @@ class Settings(db.Model):
     ftp_host = db.Column(db.String(256), default='')
     ftp_access_code = db.Column(db.String(256), default='')
     ftp_sync_enabled = db.Column(db.Boolean, default=False)
+    # Diagnose-Schnittstelle (diag_routes.py): SHA-256 des Tokens, leer = aus
+    diag_token_hash = db.Column(db.String(64), default='')
+    diag_token_created_at = db.Column(db.DateTime, nullable=True)
     # Druckplanung
     printer_serial = db.Column(db.String(64), default='')
     mqtt_enabled = db.Column(db.Boolean, default=False)

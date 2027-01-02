@@ -35,6 +35,7 @@ login_manager.login_message = 'Bitte melde dich an.'
 login_manager.login_message_category = 'warning'
 
 
+import diag_routes  # noqa: E402
 import oidc_routes  # noqa: E402
 import plan_routes  # noqa: E402
 
@@ -50,6 +51,7 @@ def _static_cache_buster(endpoint, values):
 
 plan_routes.register(app)
 oidc_routes.register(app)
+diag_routes.register(app)
 
 
 @login_manager.user_loader
@@ -524,6 +526,29 @@ def settings_page():
         app.logger.info("Settings saved by user '%s'", log_safe(current_user.username))
         flash('Einstellungen gespeichert.', 'success')
         return redirect(url_for('settings_page'))
+    return _render_settings(s)
+
+
+@app.route('/settings/diag-token', methods=['POST'])
+@admin_required
+def diag_token():
+    """Token der Diagnose-Schnittstelle erzeugen (wird nur in dieser Antwort angezeigt) oder löschen."""
+    s = get_settings()
+    if request.form.get('action') == 'revoke':
+        diag_routes.revoke_token(s)
+        db.session.commit()
+        app.logger.info("Diagnose-Zugriff ausgeschaltet von '%s'", log_safe(current_user.username))
+        flash('Diagnose-Zugriff ausgeschaltet.', 'success')
+        return redirect(url_for('settings_page'))
+    token = diag_routes.create_token(s)
+    db.session.commit()
+    app.logger.info("Diagnose-Token erzeugt von '%s'", log_safe(current_user.username))
+    response = app.make_response(_render_settings(s, new_diag_token=token))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def _render_settings(s, new_diag_token=None):
     from utils.worker import get_state, worker_alive
     ws = get_state()
     from utils.plan_view import to_local
@@ -533,6 +558,7 @@ def settings_page():
         upd = {'available': updater.available(), 'version': updater.version(app.root_path),
                'status': updater.status(app.root_path)}
     return render_template('settings.html', settings=s, ws=ws, worker_alive=worker_alive(ws), update=upd,
+                           new_diag_token=new_diag_token,
                            to_local=lambda d: to_local(d, s))
 
 
@@ -1455,7 +1481,13 @@ init_database(app, db)
 # Hintergrund-Worker (FTP-Sync, später MQTT). Läuft systemweit nur einmal (Dateisperre).
 # ftp_worker.py setzt PCC_WORKER_MODE=standalone und startet den Worker selbst,
 # CLI-Werkzeuge (manage_users.py) setzen PCC_WORKER_MODE=off.
-if os.environ.get('PCC_WORKER_MODE', 'auto') == 'auto':
+# Logdatei je Prozess für die Diagnose-Schnittstelle (nicht für CLI-Werkzeuge und Tests)
+_worker_mode = os.environ.get('PCC_WORKER_MODE', 'auto')
+if _worker_mode in ('auto', 'standalone'):
+    from utils import applog
+    applog.setup(app, 'printsync' if _worker_mode == 'standalone' else 'web')
+
+if _worker_mode == 'auto':
     from utils.worker import start_worker_thread
     start_worker_thread(app, process_name='web')
 

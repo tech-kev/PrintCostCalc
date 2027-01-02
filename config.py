@@ -10,10 +10,12 @@ MIN_SECRET_KEY_LENGTH = 16
 
 
 def _engine_options(uri):
+    # hide_parameters: Fehlermeldungen (Log, Diagnose) enthalten sonst die Werte der Abfrage, also auch
+    # Zugriffscode, Passwort-Hashes oder Tokens
     if uri.startswith('sqlite'):
         # timeout: Web- und Worker-Prozess schreiben ggf. gleichzeitig in dieselbe SQLite-Datei
-        return {'connect_args': {'check_same_thread': False, 'timeout': 30}}
-    return {}
+        return {'hide_parameters': True, 'connect_args': {'check_same_thread': False, 'timeout': 30}}
+    return {'hide_parameters': True}
 
 
 def load_secret_key(instance_dir, env_value=None):
