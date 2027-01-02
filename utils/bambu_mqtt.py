@@ -240,13 +240,17 @@ def match_subtask(subtask_name, gcode_file, candidates, remaining_s=None, durati
     return fid, plate, by_time
 
 
-def transition(prev, job):
+def transition(prev, job, fresh=False):
     """Statusübergang bestimmen.
 
     prev: {'key': [subtask, gcode_file], 'state': 'RUNNING'} oder None (noch nie gesehen)
+    fresh: erster vollständiger Bericht nach einem Verbindungsaufbau
     Rückgabe: Ereignis 'start' | 'finish' | 'failed' | None
     Ein FINISH/FAILED, der schon beim ersten Kontakt anliegt, löst nichts aus – er kann von
     einem Druck stammen, der lange vor dem Start dieses Programms lief.
+    Beim Start eines neuen Drucks meldet der Drucker zuerst den neuen Namen und erst Sekunden später
+    PREPARE – dazwischen steht noch das FINISH/FAILED des vorigen Drucks. Ein Ende mit neuem Namen zählt
+    deshalb nur direkt nach einem Verbindungsaufbau.
     """
     state = job.get('gcode_state') or ''
     key = [job.get('subtask_name') or '', job.get('gcode_file') or '']
@@ -260,8 +264,8 @@ def transition(prev, job):
         return 'start' if (not same or pstate not in ('RUNNING', 'PAUSE')) else None
     if state in ('FINISH', 'FAILED'):
         # gleicher Auftrag: nur nach einem beobachteten aktiven Zustand;
-        # anderer Auftrag: lief, während keine Verbindung bestand
-        if (same and pstate in ACTIVE_STATES) or (not same and key[0]):
+        # anderer Auftrag: lief komplett, während keine Verbindung bestand
+        if (same and pstate in ACTIVE_STATES) or (fresh and not same and key[0]):
             return 'finish' if state == 'FINISH' else 'failed'
         return None
     if state == 'IDLE' and same and pstate in ('RUNNING', 'PAUSE'):
@@ -434,6 +438,8 @@ class MqttService:
         self._lock = threading.Lock()
         self.state = {}
         self.tracker = None
+        self._fresh = True          # noch kein vollständiger Bericht seit dem Verbindungsaufbau
+        self._job_stamp = None
         self._last_write = 0.0
         self._ams_stamp = None
         self._nozzle_stamp = None
@@ -509,6 +515,7 @@ class MqttService:
                     flags['refused'] = str(reason_code)
                     return
                 flags['connected'] = True
+                self._fresh = True
                 self.connect_count += 1
                 c.subscribe(f'device/{serial}/report')
                 # Einzige Anfrage an den Drucker: vollständigen Status anfordern.
@@ -577,7 +584,18 @@ class MqttService:
             job = extract_job(self.state)
             ams = extract_ams(self.state)
             nozzle = extract_nozzle(self.state)
-            event = transition(self.tracker, job) if job['gcode_state'] else None
+            event = transition(self.tracker, job, self._fresh) if job['gcode_state'] else None
+            # Erst der vollständige Bericht (Antwort auf pushall) beendet "fresh" – davor können schon
+            # einzelne geänderte Werte eintreffen
+            reported = payload.get('print')
+            if isinstance(reported, dict) and 'gcode_state' in reported and 'subtask_name' in reported:
+                self._fresh = False
+            job_stamp = (job['gcode_state'], job['subtask_name'], job['gcode_file'], job['plate_idx'])
+            if job_stamp != self._job_stamp:
+                self._job_stamp = job_stamp
+                logger.info("Drucker meldet: Status %s, Auftrag %r, Datei %r, plate_idx %r, Fortschritt %s %% → %s",
+                            job['gcode_state'] or '–', job['subtask_name'], job['gcode_file'], job['plate_idx'],
+                            job['mc_percent'], event or 'kein Ereignis')
             plate_id = None
             with self.app.app_context():
                 if event:
@@ -602,7 +620,8 @@ class MqttService:
                         tp = db.session.get(PlanPlate, self.tracker['plate_id'])
                         if tp is None or tp.status != 'druckt':
                             self.tracker['plate_id'] = None
-                    if (not event and job['gcode_state'] in ACTIVE_STATES and self.tracker
+                    # Nicht schon bei PREPARE: gcode_file (Plate) kann dann noch vom vorigen Druck stammen
+                    if (not event and job['gcode_state'] in ('RUNNING', 'PAUSE') and self.tracker
                             and not self.tracker.get('plate_id')):
                         # Läuft ohne Zuordnung: von Hand zugeordnet oder jetzt zuordenbar → übernehmen
                         try:

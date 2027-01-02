@@ -251,7 +251,10 @@ def test_transitions():
     assert transition({'key': k, 'state': 'RUNNING'}, job('IDLE')) == 'failed'
     assert transition({'key': k, 'state': 'FINISH'}, job('RUNNING', 'benchy')) == 'start'
     # Druck lief komplett, während keine Verbindung bestand
-    assert transition({'key': k, 'state': 'FINISH'}, job('FINISH', 'benchy')) == 'finish'
+    assert transition({'key': k, 'state': 'FINISH'}, job('FINISH', 'benchy'), fresh=True) == 'finish'
+    # Bei bestehender Verbindung: neuer Name, aber noch das Ende des vorigen Drucks
+    assert transition({'key': k, 'state': 'FINISH'}, job('FINISH', 'benchy')) is None
+    assert transition({'key': k, 'state': 'FAILED'}, job('FAILED', 'benchy')) is None
 
 
 # ── Mit Datenbank: Ereignisse setzen Plate-Status ────────────────────────
@@ -285,6 +288,43 @@ def plan_db(app_ctx, monkeypatch):
     plan_file = ingest_parse_result(pf, _parse_3mf(make_3mf(plates)))
     yield plan_file
     sm.clear_cache()
+
+
+@pytest.mark.parametrize('old_end', ['FINISH', 'FAILED'])
+def test_new_job_name_before_prepare_is_no_finish(plan_db, flask_app, old_end):
+    """Wie am 02.01.2027: Name des neuen Drucks kommt, während Status und Plate noch vom vorigen stammen."""
+    from models import PlanPrintEvent, db
+    from utils.bambu_mqtt import MqttService
+    svc = MqttService(flask_app, write_interval=0)
+    svc.handle_report({'print': {'gcode_state': 'RUNNING', 'subtask_name': 'Ultimate Bug catcher',
+                                 'gcode_file': '/data/Metadata/plate_1.gcode'}})
+    svc.handle_report({'print': {'gcode_state': old_end, 'mc_percent': 100}})
+    svc.handle_report({'print': {'subtask_name': '11+5+1_fuchs'}})
+    svc.handle_report({'print': {'gcode_state': 'PREPARE', 'mc_percent': 0}})
+    svc.handle_report({'print': {'gcode_file': '/data/Metadata/plate_2.gcode'}})
+    svc.handle_report({'print': {'gcode_state': 'RUNNING'}})
+    p1, p2 = plan_db.plates
+    db.session.refresh(p1)
+    db.session.refresh(p2)
+    assert (p1.status, p1.printed_count, p1.scrap_count) == ('offen', 0, 0)
+    assert p2.status == 'druckt'
+    assert [e.kind for e in PlanPrintEvent.query.filter(PlanPrintEvent.plate_id.isnot(None))] == ['start']
+
+
+def test_finish_while_disconnected_counts_once(plan_db, flask_app):
+    """Druck lief komplett ohne Verbindung: erst der vollständige Bericht danach zählt, und nur einmal."""
+    from models import db
+    from utils.bambu_mqtt import MqttService
+    svc = MqttService(flask_app)
+    svc.tracker = {'key': ['anderer', '/data/Metadata/plate_1.gcode'], 'state': 'FINISH', 'plate_id': None}
+    svc.handle_report({'print': {'wifi_signal': '-38dBm'}})     # Teilbericht vor der pushall-Antwort
+    full = {'print': {'gcode_state': 'FINISH', 'subtask_name': '11+5+1_fuchs',
+                      'gcode_file': '/data/Metadata/plate_2.gcode'}}
+    svc.handle_report(full)
+    svc.handle_report(full)
+    p1, p2 = plan_db.plates
+    db.session.refresh(p2)
+    assert p2.status == 'gedruckt' and p2.printed_count == 1 and p1.status == 'offen'
 
 
 def test_service_handles_reports(plan_db, flask_app):
